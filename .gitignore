@@ -1,0 +1,27 @@
+# 本地持久化数据（含 API Key 等敏感信息，禁止提交）
+data/
+**/data/
+*.tmp.*
+
+# 运行时日志与进程 PID
+logs/
+**/logs/
+*.log
+*.pid
+.omnidesk.pid
+.modelhub.pid
+**/.modelhub.pid
+
+# 压缩包与依赖
+*.zip
+node_modules/
+
+# 环境变量与敏感配置
+.env
+.env.*
+
+# 系统与编辑器临时文件
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

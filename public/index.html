@@ -1,0 +1,1710 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>OmniDesk · 个人全能工作台</title>
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+  <link rel="icon" type="image/x-icon" href="/favicon.ico" />
+  <link rel="shortcut icon" href="/favicon.ico" />
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- ==================== 左侧功能侧栏 ==================== -->
+    <aside class="app-sidebar" aria-label="功能模块导航">
+      <div class="sidebar-brand">
+        <img src="/favicon.svg" alt="OmniDesk" width="34" height="34" style="border-radius:9px; flex-shrink:0;" />
+        <div style="min-width:0;">
+          <div class="sidebar-title truncate">OmniDesk</div>
+          <div class="sidebar-subtitle truncate">个人全能工作台</div>
+        </div>
+      </div>
+
+      <nav id="sidebar-nav" class="sidebar-nav">
+        <div class="sidebar-group-label">功能模块</div>
+        <button type="button" class="sidebar-item" data-module="models" data-active="true">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 2L2 7l10 5 10-5-10-5z"></path>
+            <path d="M2 17l10 5 10-5"></path>
+            <path d="M2 12l10 5 10-5"></path>
+          </svg>
+          <span class="sidebar-item-text">模型管理</span>
+          <span id="sidebar-models-count" class="badge-count">0</span>
+        </button>
+        <button type="button" class="sidebar-item" data-module="vpn" data-active="false">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="10"></circle>
+            <line x1="2" y1="12" x2="22" y2="12"></line>
+            <path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"></path>
+          </svg>
+          <span class="sidebar-item-text">VPN 订阅管理</span>
+          <span id="sidebar-vpn-count" class="badge-count">0</span>
+        </button>
+        <button type="button" class="sidebar-item" data-module="software" data-active="false">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="2" y="3" width="20" height="14" rx="2" ry="2"></rect>
+            <line x1="8" y1="21" x2="16" y2="21"></line>
+            <line x1="12" y1="17" x2="12" y2="21"></line>
+          </svg>
+          <span class="sidebar-item-text">软件订阅 / 购买</span>
+          <span id="sidebar-software-count" class="badge-count">0</span>
+        </button>
+        <button type="button" class="sidebar-item" data-module="assets" data-active="false">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"></path>
+            <polyline points="3.27 6.96 12 12.01 20.73 6.96"></polyline>
+            <line x1="12" y1="22.08" x2="12" y2="12"></line>
+          </svg>
+          <span class="sidebar-item-text">物品购买展台</span>
+          <span id="sidebar-assets-count" class="badge-count">0</span>
+        </button>
+        <button type="button" class="sidebar-item" data-module="memos" data-active="false">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
+            <polyline points="14 2 14 8 20 8"></polyline>
+            <line x1="16" y1="13" x2="8" y2="13"></line>
+            <line x1="16" y1="17" x2="8" y2="17"></line>
+            <polyline points="10 9 9 9 8 9"></polyline>
+          </svg>
+          <span class="sidebar-item-text">随手记 (Memos)</span>
+          <span id="sidebar-memos-count" class="badge-count">0</span>
+        </button>
+        <div class="sidebar-group-label" style="margin-top:8px;">系统设置</div>
+        <button type="button" class="sidebar-item" data-module="settings" data-active="false">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="3"></circle>
+            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
+          </svg>
+          <span class="sidebar-item-text">配置管理</span>
+        </button>
+      </nav>
+
+      <div class="sidebar-footer">
+        <span class="storage-pill" id="storage-badge" title="数据实时写入本地磁盘并自动备份" style="max-width:100%;">
+          <span class="dot dot-online"></span>
+          <span id="storage-path-text" class="truncate">本地持久化：data/models.json</span>
+        </span>
+      </div>
+    </aside>
+
+    <!-- ==================== 右侧主工作区 ==================== -->
+    <div class="app-main-wrap">
+      <header class="topbar">
+        <div class="topbar-inner">
+          <div class="row" style="min-width:0; gap:10px;">
+            <nav id="main-nav" class="nav-wrap" aria-label="模型管理子导航">
+              <button data-tab="models" data-active="true" class="tab-btn">
+                模型库 <span id="nav-count" class="badge-count">0</span>
+              </button>
+              <button data-tab="parser" data-active="false" class="tab-btn">文本智能解析</button>
+              <button data-tab="playground" data-active="false" class="tab-btn">测试工坊</button>
+              <button data-tab="compare" data-active="false" class="tab-btn">多模型对比</button>
+              <button data-tab="benchmark" data-active="false" class="tab-btn">TPS / 首字测速</button>
+            </nav>
+            <div id="vpn-topbar-title" class="hidden row" style="gap:8px;">
+              <strong style="font-size:15px;">VPN 订阅管理</strong>
+              <span class="text-xs text-muted">同机场多账号聚合管理 · 订阅实时拉取检测 · 本地持久化</span>
+            </div>
+            <div id="software-topbar-title" class="hidden row" style="gap:8px;">
+              <strong style="font-size:15px;">软件订阅 / 购买记录</strong>
+              <span class="text-xs text-muted">订阅续费提醒 · 买断授权码管理 · 年/月均支出统计</span>
+            </div>
+            <div id="assets-topbar-title" class="hidden row" style="gap:8px;">
+              <strong style="font-size:15px;">物品购买展台</strong>
+              <span class="text-xs text-muted">高清实物陈列 · 专属待办提醒（保养/保险）· 实时折价与日均成本</span>
+            </div>
+            <div id="memos-topbar-title" class="hidden row" style="gap:8px;">
+              <strong style="font-size:15px;">随手记 (Memos)</strong>
+              <span class="text-xs text-muted">本地时间线笔记 · #标签 · 交互待办 · 图片与文件附件 · 日历回顾</span>
+            </div>
+            <div id="settings-topbar-title" class="hidden row" style="gap:8px;">
+              <strong style="font-size:15px;">配置管理</strong>
+              <span class="text-xs text-muted">指定全局 AI 助手模型 · 图片搜索通道 · 本地存储与日志状态</span>
+            </div>
+          </div>
+
+          <div class="row" style="flex-shrink:0;">
+            <button id="btn-privacy-mask" class="btn btn-secondary btn-xs" title="遮罩/显示敏感信息（15 秒无操作自动遮罩）">已遮罩 · 点击显示</button>
+            <button id="btn-theme" class="btn btn-outline btn-xs" title="切换浅色 / 深色主题">切换主题</button>
+          </div>
+        </div>
+      </header>
+
+      <main class="container">
+    <!-- ==================== TAB 1: MODELS ==================== -->
+    <section id="view-models" class="section">
+      <div class="stats-grid">
+        <div class="card">
+          <div class="stat-label">已配置模型</div>
+          <div class="row-between">
+            <span id="stat-total" class="stat-val tabular">0</span>
+            <span id="stat-sources" class="stat-sub">0 个来源</span>
+          </div>
+        </div>
+        <div class="card">
+          <div class="stat-label">在线可用</div>
+          <div class="row-between">
+            <span id="stat-online" class="stat-val tabular text-success">0</span>
+            <span id="stat-failed" class="stat-sub text-error">0 异常</span>
+          </div>
+        </div>
+        <div class="card">
+          <div class="stat-label">平均首字延迟 (TTFT)</div>
+          <div class="row-between">
+            <span id="stat-avg-ttft" class="stat-val tabular">--</span>
+            <span class="stat-sub">ms</span>
+          </div>
+        </div>
+        <div class="card">
+          <div class="stat-label">平均生成速度 (TPS)</div>
+          <div class="row-between">
+            <span id="stat-avg-tps" class="stat-val tabular">--</span>
+            <span class="stat-sub">tok/s</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="card row-between">
+        <div class="row" style="flex:1; min-width:220px;">
+          <input id="search-models" type="text" placeholder="搜索显示名、模型ID、来源、URL..." style="max-width:260px;" />
+          <select id="filter-type" style="width:auto;">
+            <option value="all">全部类型</option>
+            <option value="chat">对话文本</option>
+            <option value="vision">视觉多模态</option>
+            <option value="embedding">Embedding</option>
+            <option value="rerank">Rerank</option>
+            <option value="image">图片生成</option>
+            <option value="tts">语音合成 (TTS)</option>
+            <option value="stt">语音识别 (STT)</option>
+          </select>
+          <select id="filter-status" style="width:auto;">
+            <option value="all">全部状态</option>
+            <option value="online">仅看可用</option>
+            <option value="error">仅看异常</option>
+            <option value="untested">未检测</option>
+          </select>
+          <select id="filter-source" style="width:auto;">
+            <option value="all">全部来源</option>
+          </select>
+        </div>
+
+        <div class="row">
+          <button id="btn-select-all-models" class="btn btn-outline">全选</button>
+          <button id="btn-share-selected" class="btn btn-secondary" disabled>分享已选 (0)</button>
+          <button id="btn-check-duplicates" class="btn btn-outline">检查重复</button>
+          <button id="btn-check-all" class="btn btn-secondary">一键全部测活</button>
+          <button id="btn-goto-parser" class="btn btn-secondary">粘贴文本解析</button>
+          <button id="btn-export-json" class="btn btn-outline">导出 JSON</button>
+          <label class="btn btn-outline" style="cursor:pointer;">
+            导入 JSON
+            <input id="input-import-json" type="file" accept=".json" class="hidden" />
+          </label>
+          <button id="btn-add-model" class="btn btn-primary">+ 添加模型</button>
+        </div>
+      </div>
+
+      <div id="models-grid" class="models-grid"></div>
+      <div id="models-empty" class="card hidden" style="text-align:center; padding:40px 16px;">
+        <div class="fw-600">没有找到匹配的模型配置</div>
+        <div class="text-xs text-muted" style="margin-top:6px;">点击右上角「+ 添加模型」或「粘贴文本解析」批量导入。</div>
+      </div>
+    </section>
+
+    <!-- ==================== TAB 2: SMART TEXT PARSER ==================== -->
+    <section id="view-parser" class="section hidden">
+      <div class="card col">
+        <div class="row-between">
+          <div>
+            <div class="fw-600">文本智能解析导入</div>
+            <div class="text-xs text-muted">直接粘贴微信聊天记录、记事本、.env 或 curl 命令，自动提取 URL、Key、模型名、来源和额度，保存至本地磁盘。</div>
+          </div>
+          <div class="row">
+            <span class="text-xs text-muted">示例：</span>
+            <button data-sample="notes" class="btn btn-secondary btn-xs sample-btn">杂乱备忘录</button>
+            <button data-sample="env" class="btn btn-secondary btn-xs sample-btn">.env 格式</button>
+            <button data-sample="curl" class="btn btn-secondary btn-xs sample-btn">curl 命令</button>
+          </div>
+        </div>
+
+        <textarea id="parser-input" rows="7" class="mono" placeholder="在这里粘贴任意包含 API 配置的文字，支持一次粘贴多组..."></textarea>
+
+        <div class="row-between">
+          <label class="row text-xs text-muted" style="cursor:pointer;">
+            <input id="parser-split-models" type="checkbox" checked />
+            单段包含多个模型名时自动拆分为多条配置
+          </label>
+          <div class="row">
+            <button id="btn-clear-parser" class="btn btn-outline">清空</button>
+            <button id="btn-run-parse" class="btn btn-primary">立即解析</button>
+          </div>
+        </div>
+      </div>
+
+      <div id="parser-results-card" class="card col hidden">
+        <div class="row-between">
+          <div class="row">
+            <span class="fw-600">解析预览</span>
+            <span id="parser-count-badge" class="tag">0 条</span>
+            <span class="text-xs text-muted">可直接修改字段后一键写入本地库</span>
+          </div>
+          <button id="btn-import-parsed" class="btn btn-primary">导入选中的配置</button>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th style="width:32px;"><input id="parser-check-all" type="checkbox" checked /></th>
+                <th>显示名字</th>
+                <th>模型 ID</th>
+                <th>API Base URL</th>
+                <th>API Key</th>
+                <th>来源</th>
+                <th>额度</th>
+                <th style="width:64px;">状态</th>
+              </tr>
+            </thead>
+            <tbody id="parser-tbody"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== TAB 3: PLAYGROUND ==================== -->
+    <section id="view-playground" class="section hidden">
+      <div class="card col">
+        <div class="row-between">
+          <div class="row" style="flex:1; min-width:220px;">
+            <label class="text-xs text-muted">当前模型</label>
+            <select id="pg-model" style="max-width:380px;"></select>
+          </div>
+          <div class="row text-xs">
+            <label class="row" style="cursor:pointer;"><input id="pg-stream" type="checkbox" checked /> 流式输出</label>
+            <label class="row" style="cursor:pointer;"><input id="pg-thinking" type="checkbox" checked /> 解析思考过程</label>
+            <button id="btn-toggle-params" class="btn btn-outline btn-xs">参数设置</button>
+          </div>
+        </div>
+
+        <div class="row" style="overflow-x:auto; flex-wrap:nowrap;">
+          <button data-mode="chat" data-active="true" class="mode-pill">对话 / 补全</button>
+          <button data-mode="json" data-active="false" class="mode-pill">JSON 输出</button>
+          <button data-mode="vision" data-active="false" class="mode-pill">图像理解 (Vision)</button>
+          <button data-mode="embedding" data-active="false" class="mode-pill">向量化 (Embedding)</button>
+          <button data-mode="rerank" data-active="false" class="mode-pill">重排 (Rerank)</button>
+          <button data-mode="image" data-active="false" class="mode-pill">图片生成 (Image)</button>
+          <button data-mode="tts" data-active="false" class="mode-pill">语音合成 (TTS)</button>
+          <button data-mode="stt" data-active="false" class="mode-pill">语音识别 (STT)</button>
+          <button data-mode="tools" data-active="false" class="mode-pill">工具调用 (Tools)</button>
+        </div>
+
+        <div id="pg-params-panel" class="hidden divider-top col">
+          <div class="form-grid-4 text-xs">
+            <div>
+              <div class="row-between"><span class="text-muted">Temperature</span><span id="pg-temp-val" class="mono">0.7</span></div>
+              <input id="pg-temp" type="range" min="0" max="2" step="0.1" value="0.7" />
+            </div>
+            <div>
+              <div class="row-between"><span class="text-muted">Top P</span><span id="pg-topp-val" class="mono">1.00</span></div>
+              <input id="pg-topp" type="range" min="0" max="1" step="0.05" value="1" />
+            </div>
+            <div>
+              <div class="row-between"><span class="text-muted">Max Tokens</span><span id="pg-maxtok-val" class="mono">1024</span></div>
+              <input id="pg-maxtok" type="range" min="64" max="8192" step="64" value="1024" />
+            </div>
+            <div>
+              <div class="text-muted" style="margin-bottom:4px;">补全接口类型</div>
+              <select id="pg-endpoint-type">
+                <option value="chat">Chat Completions (/chat/completions)</option>
+                <option value="completions">Legacy Completions (/completions)</option>
+              </select>
+            </div>
+          </div>
+          <div class="form-grid-2 text-xs">
+            <div>
+              <div class="text-muted" style="margin-bottom:4px;">思考过程 API 控制参数（发给模型的真实参数）</div>
+              <select id="pg-thinking-param">
+                <option value="default">默认（不额外传参，由模型自行决定）</option>
+                <option value="enable_thinking_false">关闭思考：enable_thinking: false（Qwen3 / 硅基 / 百炼 / 息壤）</option>
+                <option value="enable_thinking_true">开启思考：enable_thinking: true（Qwen3 / 硅基 / 百炼 / 息壤）</option>
+                <option value="thinking_disabled">关闭思考：thinking: {"type":"disabled"}（豆包 / GLM / DeepSeek）</option>
+                <option value="thinking_enabled">开启思考：thinking: {"type":"enabled"}（豆包 / GLM / DeepSeek）</option>
+                <option value="reasoning_effort_none">关闭推理：reasoning_effort: "none"（OpenAI 协议）</option>
+                <option value="reasoning_effort_low">低推理强度：reasoning_effort: "low"（OpenAI 协议）</option>
+              </select>
+            </div>
+            <div>
+              <div class="text-muted" style="margin-bottom:4px;">System Prompt</div>
+              <input id="pg-system" type="text" value="你是一个专业、简洁、乐于助人的 AI 助手。" />
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="pg-grid">
+        <div class="card col">
+          <div class="row-between">
+            <span class="text-xs fw-600">快捷测试用例</span>
+            <button id="btn-gen-random-case" class="btn btn-outline btn-xs">随机换一个</button>
+          </div>
+          <div id="pg-presets" class="row"></div>
+
+          <div id="extra-vision" class="hidden col" style="padding:10px; border-radius:8px; background:var(--surface-2); border:1px solid var(--border);">
+            <div class="row-between">
+              <span class="text-xs fw-600">图片输入</span>
+              <div class="row">
+                <button id="btn-gen-test-img" class="btn btn-secondary btn-xs">生成内置测试图</button>
+                <label class="btn btn-outline btn-xs" style="cursor:pointer;">上传图片<input id="vision-file" type="file" accept="image/*" class="hidden" /></label>
+              </div>
+            </div>
+            <input id="vision-url" type="text" placeholder="或输入图片 URL (https://...)" />
+            <div id="vision-preview-wrap" class="hidden">
+              <img id="vision-preview" alt="预览" style="max-height:150px; border-radius:8px; border:1px solid var(--border);" />
+            </div>
+          </div>
+
+          <div id="extra-tts" class="hidden form-grid-2 text-xs" style="padding:10px; border-radius:8px; background:var(--surface-2); border:1px solid var(--border);">
+            <div>
+              <div class="text-muted" style="margin-bottom:4px;">音色 (Voice)</div>
+              <select id="tts-voice">
+                <option value="alloy">alloy</option>
+                <option value="echo">echo</option>
+                <option value="fable">fable</option>
+                <option value="onyx">onyx</option>
+                <option value="nova">nova</option>
+                <option value="shimmer">shimmer</option>
+              </select>
+            </div>
+            <div>
+              <div class="text-muted" style="margin-bottom:4px;">语速 (<span id="tts-speed-val">1.0</span>x)</div>
+              <input id="tts-speed" type="range" min="0.5" max="2.0" step="0.1" value="1.0" />
+            </div>
+          </div>
+
+          <div id="extra-stt" class="hidden col text-xs" style="padding:10px; border-radius:8px; background:var(--surface-2); border:1px solid var(--border);">
+            <div class="row-between">
+              <span class="fw-600">音频文件 / 录音</span>
+              <div class="row">
+                <button id="btn-gen-test-audio" class="btn btn-secondary btn-xs">生成示例音频</button>
+                <button id="btn-record-audio" class="btn btn-outline btn-xs">麦克风录音</button>
+                <label class="btn btn-outline btn-xs" style="cursor:pointer;">上传音频<input id="stt-file" type="file" accept="audio/*" class="hidden" /></label>
+              </div>
+            </div>
+            <div id="stt-file-status" class="text-muted">尚未选择音频文件</div>
+            <audio id="stt-audio-preview" controls class="hidden" style="width:100%; height:34px;"></audio>
+          </div>
+
+          <div id="extra-tools" class="hidden col">
+            <div class="row-between">
+              <span class="text-xs text-muted">Tools 定义 (JSON)</span>
+              <button id="btn-reset-tools" class="btn btn-outline btn-xs">重置默认工具</button>
+            </div>
+            <textarea id="pg-tools-json" rows="6" class="mono"></textarea>
+          </div>
+
+          <div id="extra-embedding" class="hidden col text-xs" style="padding:10px; border-radius:8px; background:var(--surface-2); border:1px solid var(--border);">
+            <div class="fw-600">Embedding 向量化设置</div>
+            <div class="text-muted">下方输入框每行作为一条待向量化文本；输入 2 条以上文本时将自动计算两两余弦相似度。</div>
+            <div class="form-grid-2">
+              <div>
+                <div class="text-muted" style="margin-bottom:4px;">输出维度 dimensions（可选，留空用默认）</div>
+                <input id="emb-dimensions" type="number" min="64" max="8192" placeholder="例如：1024" />
+              </div>
+              <div>
+                <div class="text-muted" style="margin-bottom:4px;">编码格式 encoding_format</div>
+                <select id="emb-encoding">
+                  <option value="float">float</option>
+                  <option value="base64">base64</option>
+                </select>
+              </div>
+            </div>
+          </div>
+
+          <div id="extra-rerank" class="hidden col text-xs" style="padding:10px; border-radius:8px; background:var(--surface-2); border:1px solid var(--border);">
+            <div class="fw-600">Rerank 文档重排设置</div>
+            <div class="form-grid-2">
+              <div>
+                <div class="text-muted" style="margin-bottom:4px;">返回条数 top_n</div>
+                <input id="rerank-topn" type="number" min="1" max="50" value="3" />
+              </div>
+              <div>
+                <label class="row text-muted" style="cursor:pointer; margin-top:20px;">
+                  <input id="rerank-return-docs" type="checkbox" checked /> return_documents: true
+                </label>
+              </div>
+            </div>
+            <div>
+              <div class="text-muted" style="margin-bottom:4px;">候选文档列表（每行一条文档）</div>
+              <textarea id="rerank-docs" rows="4" placeholder="每行一条候选文档...">北京今天晴转多云，气温 18 到 26 度，微风适合出行。
+Python 是一种广泛用于人工智能和后端开发的高级编程语言。
+大模型 Rerank 重排模型用于对向量检索召回的文档进行相关性精排。
+西红柿炒鸡蛋是一道经典的家常菜，制作简单营养丰富。</textarea>
+            </div>
+          </div>
+
+          <div id="extra-image" class="hidden form-grid-2 text-xs" style="padding:10px; border-radius:8px; background:var(--surface-2); border:1px solid var(--border);">
+            <div>
+              <div class="text-muted" style="margin-bottom:4px;">图片尺寸 (size)</div>
+              <select id="img-size">
+                <option value="1024x1024">1024x1024</option>
+                <option value="1024x1792">1024x1792 (竖图)</option>
+                <option value="1792x1024">1792x1024 (横图)</option>
+                <option value="512x512">512x512</option>
+              </select>
+            </div>
+            <div>
+              <div class="text-muted" style="margin-bottom:4px;">生成数量 (n)</div>
+              <input id="img-n" type="number" min="1" max="4" value="1" />
+            </div>
+          </div>
+
+          <div id="pg-prompt-wrap" class="col" style="flex:1;">
+            <label id="pg-prompt-label" class="text-xs text-muted">测试提示词 (User Prompt)</label>
+            <textarea id="pg-prompt" rows="6" placeholder="输入测试内容..." style="flex:1; min-height:120px;"></textarea>
+          </div>
+
+          <div class="row-between">
+            <span id="pg-mode-hint" class="text-xs text-muted truncate">通过本地无跨域代理转发请求</span>
+            <div class="row">
+              <button id="btn-pg-stop" class="btn btn-danger hidden">停止</button>
+              <button id="btn-pg-run" class="btn btn-primary">发送测试</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="card col">
+          <div class="row-between" style="padding-bottom:10px; border-bottom:1px solid var(--border);">
+            <div class="row text-xs tabular">
+              <span class="row" style="gap:6px;"><span id="pg-status-dot" class="dot dot-idle"></span><strong id="pg-status-text">就绪</strong></span>
+              <span class="text-muted">TTFT: <strong id="pg-ttft">--</strong></span>
+              <span class="text-muted">TPS: <strong id="pg-tps">--</strong></span>
+              <span class="text-muted">Tokens: <strong id="pg-tokens">--</strong></span>
+              <span class="text-muted">耗时: <strong id="pg-total-ms">--</strong></span>
+            </div>
+            <div class="row">
+              <button id="btn-pg-copy" class="btn btn-outline btn-xs">复制结果</button>
+              <button id="btn-pg-raw" class="btn btn-outline btn-xs">协议检视器</button>
+            </div>
+          </div>
+
+          <details id="pg-thinking-box" open class="think-box hidden">
+            <summary class="row-between" style="cursor:pointer; list-style:none;">
+              <span class="fw-600 text-muted">思考过程 (Reasoning / Thinking)</span>
+              <span id="pg-thinking-meta" class="mono text-xs text-muted"></span>
+            </summary>
+            <div id="pg-thinking-content" class="think-content"></div>
+          </details>
+
+          <div id="pg-output-area" class="output-box">
+            <div class="text-xs text-muted" style="text-align:center; padding:64px 0;">选择模型并点击「发送测试」查看实时流式输出与速度指标</div>
+          </div>
+
+          <pre id="pg-raw-box" class="code-block hidden" style="max-height:180px;"></pre>
+        </div>
+      </div>
+
+      <!-- 协议调试与学习检视器 -->
+      <div id="pg-inspector-card" class="card col">
+        <div class="row-between" style="flex-wrap:wrap; gap:8px;">
+          <div class="row" style="gap:8px; flex-wrap:wrap;">
+            <span class="text-xs fw-600">API 请求 / 响应协议检视器</span>
+            <div class="row" style="gap:4px;">
+              <button type="button" data-insp-tab="request" data-active="true" class="btn btn-secondary btn-xs insp-tab-btn">请求报文 (可编辑)</button>
+              <button type="button" data-insp-tab="response" data-active="false" class="btn btn-outline btn-xs insp-tab-btn">原始响应 (Raw)</button>
+              <button type="button" data-insp-tab="fields" data-active="false" class="btn btn-outline btn-xs insp-tab-btn">思考字段拆解</button>
+              <button type="button" data-insp-tab="examples" data-active="false" class="btn btn-outline btn-xs insp-tab-btn">已保存示例 <span id="insp-examples-count" class="badge-count">0</span></button>
+            </div>
+          </div>
+          <div class="row" style="gap:6px; flex-wrap:wrap;">
+            <button type="button" id="btn-insp-toggle-key" class="btn btn-outline btn-xs">显示完整 Key</button>
+            <button type="button" id="btn-insp-copy-curl" class="btn btn-outline btn-xs">复制 cURL</button>
+            <button type="button" id="btn-insp-copy-body" class="btn btn-outline btn-xs">复制当前内容</button>
+          </div>
+        </div>
+
+        <!-- Tab 1: Request (Editable JSON + Save Example) -->
+        <div id="insp-pane-request" class="col" style="gap:8px;">
+          <div id="insp-req-meta" class="inspector-meta mono text-xs"></div>
+          <div id="insp-param-guide" class="param-guide-row text-xs"></div>
+          <div class="row-between" style="flex-wrap:wrap; gap:6px;">
+            <div class="row text-xs" style="gap:6px;">
+              <span class="fw-600">请求 JSON Body（可直接修改任意参数测试）</span>
+              <span id="insp-custom-badge" class="tag" style="font-size:11px;">跟随上方表单</span>
+            </div>
+            <div class="row" style="gap:6px;">
+              <button type="button" id="btn-insp-format" class="btn btn-outline btn-xs">格式化 JSON</button>
+              <button type="button" id="btn-insp-reset" class="btn btn-outline btn-xs">重置为表单生成</button>
+              <button type="button" id="btn-insp-send-custom" class="btn btn-primary btn-xs">按此 JSON 发送</button>
+              <button type="button" id="btn-insp-open-save" class="btn btn-secondary btn-xs">保存为调用示例</button>
+            </div>
+          </div>
+          <div id="insp-save-bar" class="hidden row" style="gap:6px; padding:8px; border-radius:8px; background:var(--surface-2); border:1px solid var(--border); flex-wrap:wrap;">
+            <input id="insp-ex-title" type="text" placeholder="示例名称，如：Qwen3 关闭思考调用" style="flex:1; min-width:180px;" />
+            <input id="insp-ex-notes" type="text" placeholder="说明（可选），如：enable_thinking=false" style="flex:1; min-width:180px;" />
+            <button type="button" id="btn-insp-confirm-save" class="btn btn-primary btn-xs">确认保存</button>
+            <button type="button" id="btn-insp-cancel-save" class="btn btn-outline btn-xs">取消</button>
+          </div>
+          <textarea id="insp-req-editor" rows="12" class="mono code-block" style="width:100%; resize:vertical; font-size:12px; line-height:1.5;" spellcheck="false"></textarea>
+        </div>
+
+        <!-- Tab 2: Raw Response -->
+        <div id="insp-pane-response" class="col hidden" style="gap:8px;">
+          <div id="insp-res-meta" class="inspector-meta mono text-xs">尚未发送请求，点击上方「发送测试」后在此查看原始响应报文（SSE / JSON）。</div>
+          <pre id="insp-res-code" class="code-block" style="max-height:320px;">暂无响应数据</pre>
+        </div>
+
+        <!-- Tab 3: Reasoning vs Content Fields -->
+        <div id="insp-pane-fields" class="col hidden" style="gap:8px;">
+          <div id="insp-fields-diag" class="inspector-meta text-xs">尚未发送请求，发送后将自动识别思考过程位于 reasoning_content、reasoning 还是 content 的 &lt;think&gt; 标签内。</div>
+          <div class="form-grid-2">
+            <div class="col" style="gap:4px;">
+              <div class="text-xs fw-600 text-muted">思考字段原文 (<span id="insp-think-field-name" class="mono">未检测到</span>)</div>
+              <pre id="insp-field-thinking" class="code-block" style="max-height:240px; min-height:100px;">（空）</pre>
+            </div>
+            <div class="col" style="gap:4px;">
+              <div class="text-xs fw-600 text-muted">正文 content 字段原文 (<span id="insp-content-field-name" class="mono">delta.content / message.content</span>)</div>
+              <pre id="insp-field-content" class="code-block" style="max-height:240px; min-height:100px;">（空）</pre>
+            </div>
+          </div>
+        </div>
+
+        <!-- Tab 4: Saved Examples -->
+        <div id="insp-pane-examples" class="col hidden" style="gap:8px;">
+          <div class="text-xs text-muted">已保存到本地磁盘（data/examples.json）的调用示例，可随时一键加载回编辑器运行或复制 cURL：</div>
+          <div id="insp-examples-list" class="col" style="gap:8px;">
+            <div class="text-xs text-muted" style="padding:16px; text-align:center;">暂无保存的调用示例，可在「请求报文」Tab 点击「保存为调用示例」</div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== TAB 4: COMPARE ==================== -->
+    <section id="view-compare" class="section hidden">
+      <div class="card col">
+        <div class="row-between">
+          <div>
+            <div class="fw-600">多模型同题并发对比</div>
+            <div class="text-xs text-muted">勾选多个模型，同时发送相同问题，横向对比回答质量、首字延迟 (TTFT) 和吞吐速度 (TPS)。</div>
+          </div>
+          <div class="row">
+            <button id="btn-cmp-select-all" class="btn btn-secondary btn-xs">全选</button>
+            <button id="btn-cmp-clear-sel" class="btn btn-outline btn-xs">清空</button>
+          </div>
+        </div>
+
+        <div id="cmp-model-list" class="row"></div>
+
+        <div class="row text-xs">
+          <span class="text-muted">快速对比题：</span>
+          <button data-cmp-preset="logic" class="btn btn-secondary btn-xs cmp-preset-btn">逻辑陷阱题</button>
+          <button data-cmp-preset="code" class="btn btn-secondary btn-xs cmp-preset-btn">算法代码题</button>
+          <button data-cmp-preset="copywriting" class="btn btn-secondary btn-xs cmp-preset-btn">文案润色</button>
+          <button data-cmp-preset="translate" class="btn btn-secondary btn-xs cmp-preset-btn">技术翻译</button>
+        </div>
+
+        <div class="row" style="align-items:stretch;">
+          <textarea id="cmp-prompt" rows="3" style="flex:1; min-width:220px;">9.11 和 9.9 哪个大？请简明扼要地解释原因，并给出一个容易让人混淆的类似例子。</textarea>
+          <div class="col" style="width:140px; justify-content:space-between;">
+            <div class="row text-xs">
+              <span class="text-muted">Max:</span>
+              <input id="cmp-maxtok" type="number" value="512" min="64" max="4096" style="width:82px;" />
+            </div>
+            <div class="row">
+              <button id="btn-cmp-stop" class="btn btn-danger hidden" style="flex:1;">停止</button>
+              <button id="btn-cmp-run" class="btn btn-primary" style="flex:1;">开始对比</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div id="cmp-summary" class="card row text-xs hidden"></div>
+      <div id="cmp-grid" class="cmp-grid"></div>
+    </section>
+
+    <!-- ==================== TAB 5: BENCHMARK ==================== -->
+    <section id="view-benchmark" class="section hidden">
+      <div class="card col">
+        <div class="row-between">
+          <div>
+            <div class="fw-600">模型速度基准测试 (TPS &amp; 首 Token 延迟)</div>
+            <div class="text-xs text-muted">实时测量各模型首字延迟与吞吐速度，测速结果自动持久化到本地数据文件。</div>
+          </div>
+          <div class="row">
+            <button id="btn-bench-stop" class="btn btn-danger hidden">停止测速</button>
+            <button id="btn-bench-run" class="btn btn-primary">开始测速</button>
+          </div>
+        </div>
+
+        <div class="form-grid-3 text-xs">
+          <div>
+            <div class="text-muted" style="margin-bottom:4px;">测速提示词模板</div>
+            <select id="bench-preset">
+              <option value="standard">标准长文测吞吐 (推荐 ~250 tokens)</option>
+              <option value="ttft">极短响应测首字延迟 (TTFT 优先)</option>
+              <option value="code">代码生成测速 (Python 快速排序)</option>
+            </select>
+          </div>
+          <div>
+            <div class="text-muted" style="margin-bottom:4px;">每个模型测试轮次</div>
+            <select id="bench-rounds">
+              <option value="1">1 轮 (快速)</option>
+              <option value="2">2 轮 (取平均值)</option>
+              <option value="3">3 轮 (更稳定)</option>
+            </select>
+          </div>
+          <div>
+            <div class="text-muted" style="margin-bottom:4px;">执行方式</div>
+            <select id="bench-mode">
+              <option value="serial">串行逐个测试 (更精准)</option>
+              <option value="parallel">并发同时测试 (更快)</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="col">
+          <div class="row-between text-xs">
+            <span class="text-muted">选择参与测速的模型：</span>
+            <button id="btn-bench-toggle-all" class="btn btn-outline btn-xs">全选 / 取消</button>
+          </div>
+          <div id="bench-model-list" class="row"></div>
+        </div>
+      </div>
+
+      <div id="bench-charts-wrap" class="charts-grid hidden">
+        <div class="card col">
+          <div class="row-between">
+            <span class="text-xs fw-600">生成速度排行 · TPS (Tokens/s)</span>
+            <span class="text-xs text-muted">越高越快</span>
+          </div>
+          <div id="chart-tps" class="col"></div>
+        </div>
+        <div class="card col">
+          <div class="row-between">
+            <span class="text-xs fw-600">首字延迟排行 · TTFT (ms)</span>
+            <span class="text-xs text-muted">越低越快</span>
+          </div>
+          <div id="chart-ttft" class="col"></div>
+        </div>
+      </div>
+
+      <div class="card col">
+        <div class="row-between">
+          <span class="text-xs fw-600">测速结果明细</span>
+          <span id="bench-progress" class="text-xs text-muted">尚未运行测速</span>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>模型</th>
+                <th>来源</th>
+                <th>状态</th>
+                <th>TTFT 首字延迟</th>
+                <th>TPS 生成速度</th>
+                <th>输出 Tokens</th>
+                <th>总耗时</th>
+              </tr>
+            </thead>
+            <tbody id="bench-tbody">
+              <tr><td colspan="7" style="text-align:center; padding:28px;" class="text-muted">点击上方「开始测速」获取各模型真实速度数据</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== MODULE 2: VPN 订阅管理 ==================== -->
+    <section id="view-vpn" class="section hidden">
+      <div class="stats-grid">
+        <div class="card">
+          <div class="stat-label">机场 / 订阅总数</div>
+          <div class="row-between">
+            <span id="vpn-stat-total" class="stat-val tabular">0</span>
+            <span id="vpn-stat-airports" class="stat-sub">0 个机场</span>
+          </div>
+        </div>
+        <div class="card">
+          <div class="stat-label">近期需续费 (7天内)</div>
+          <div class="row-between">
+            <span id="vpn-stat-soon" class="stat-val tabular text-warning">0</span>
+            <span id="vpn-stat-expired" class="stat-sub">0 已过期</span>
+          </div>
+        </div>
+        <div class="card">
+          <div class="stat-label">最近测活通畅</div>
+          <div class="row-between">
+            <span id="vpn-stat-ok" class="stat-val tabular text-success">0</span>
+            <span class="stat-sub">条订阅</span>
+          </div>
+        </div>
+        <div class="card">
+          <div class="stat-label">当前系统代理</div>
+          <div class="row-between">
+            <span id="vpn-stat-proxy" class="mono text-xs fw-600 truncate">检测中...</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="card row-between" style="flex-wrap:wrap; gap:8px;">
+        <div class="row" style="flex:1; min-width:220px;">
+          <input id="vpn-search" type="text" placeholder="搜索机场名、网址、账号、优惠码、备注..." style="max-width:280px;" />
+          <select id="vpn-filter-status" style="width:auto;">
+            <option value="all">全部状态</option>
+            <option value="active">未过期</option>
+            <option value="soon">7天内到期/续费</option>
+            <option value="expired">已过期</option>
+          </select>
+        </div>
+        <div class="row">
+          <button type="button" id="btn-vpn-add" class="btn btn-primary">+ 添加机场 / 订阅</button>
+        </div>
+      </div>
+
+      <div id="vpn-groups-wrap" class="col" style="gap:14px;"></div>
+      <div id="vpn-empty" class="card hidden" style="text-align:center; padding:44px 16px;">
+        <div class="fw-600">暂无 VPN 订阅配置</div>
+        <div class="text-xs text-muted" style="margin-top:6px;">点击右上角「+ 添加机场 / 订阅」开始管理，同一个机场的多个账号与订阅会自动聚合在同一栏中展示。</div>
+      </div>
+    </section>
+
+    <!-- ==================== MODULE 3: 软件订阅 / 购买记录 ==================== -->
+    <section id="view-software" class="section hidden">
+      <div class="stats-grid">
+        <div class="card">
+          <div class="stat-label">已记录软件</div>
+          <div class="row-between">
+            <span id="sw-stat-total" class="stat-val tabular">0</span>
+            <span id="sw-stat-active" class="stat-sub">0 使用中</span>
+          </div>
+        </div>
+        <div class="card">
+          <div class="stat-label">订阅折算月均支出</div>
+          <div class="row-between">
+            <span id="sw-stat-monthly" class="stat-val tabular">¥0</span>
+            <span class="stat-sub">估算/月</span>
+          </div>
+        </div>
+        <div class="card">
+          <div class="stat-label">买断累计投入</div>
+          <div class="row-between">
+            <span id="sw-stat-lifetime" class="stat-val tabular">¥0</span>
+            <span class="stat-sub">一次性授权</span>
+          </div>
+        </div>
+        <div class="card">
+          <div class="stat-label">30天内到期 / 续费</div>
+          <div class="row-between">
+            <span id="sw-stat-soon" class="stat-val tabular text-warning">0</span>
+            <span class="stat-sub">项提醒</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="card row-between" style="flex-wrap:wrap; gap:8px;">
+        <div class="row" style="flex:1; min-width:220px;">
+          <input id="sw-search" type="text" placeholder="搜索软件名、分类、账号、备注..." style="max-width:260px;" />
+          <select id="sw-filter-plan" style="width:auto;">
+            <option value="all">全部计费方式</option>
+            <option value="subscription">周期订阅</option>
+            <option value="lifetime">一次性买断</option>
+          </select>
+        </div>
+        <div class="row">
+          <button type="button" id="btn-sw-add" class="btn btn-primary">+ 添加软件记录</button>
+        </div>
+      </div>
+
+      <div id="sw-grid" class="models-grid"></div>
+      <div id="sw-empty" class="card hidden" style="text-align:center; padding:44px 16px;">
+        <div class="fw-600">暂无软件订阅 / 购买记录</div>
+        <div class="text-xs text-muted" style="margin-top:6px;">点击「+ 添加软件记录」管理常用付费软件、授权码与续费日期。</div>
+      </div>
+    </section>
+
+    <!-- ==================== MODULE 4: 物品购买展台 ==================== -->
+    <section id="view-assets" class="section hidden">
+      <div class="stats-grid">
+        <div class="card">
+          <div class="stat-label">展台物品总数</div>
+          <div class="row-between">
+            <span id="ast-stat-total" class="stat-val tabular">0</span>
+            <span id="ast-stat-using" class="stat-sub">0 件在用</span>
+          </div>
+        </div>
+        <div class="card">
+          <div class="stat-label">购入总原值</div>
+          <div class="row-between">
+            <span id="ast-stat-cost" class="stat-val tabular">¥0</span>
+            <span class="stat-sub">历史投入</span>
+          </div>
+        </div>
+        <div class="card">
+          <div class="stat-label">当前估算总残值</div>
+          <div class="row-between">
+            <span id="ast-stat-value" class="stat-val tabular text-success">¥0</span>
+            <span id="ast-stat-dep" class="stat-sub">折旧 ¥0</span>
+          </div>
+        </div>
+        <div class="card">
+          <div class="stat-label">待处理物品待办</div>
+          <div class="row-between">
+            <span id="ast-stat-todos" class="stat-val tabular text-warning">0</span>
+            <span class="stat-sub">保养/保险/提醒</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="card row-between" style="flex-wrap:wrap; gap:8px;">
+        <div class="row" style="flex:1; min-width:220px;">
+          <input id="ast-search" type="text" placeholder="搜索物品名、持有人、存放位置、待办..." style="max-width:260px;" />
+          <select id="ast-filter-cat" style="width:auto;">
+            <option value="all">全部分类</option>
+            <option value="数码电子">数码电子</option>
+            <option value="汽车出行">汽车出行</option>
+            <option value="家电家居">家电家居</option>
+            <option value="摄影影音">摄影影音</option>
+            <option value="穿戴配饰">穿戴配饰</option>
+            <option value="其他">其他</option>
+          </select>
+          <select id="ast-filter-owner" style="width:auto;">
+            <option value="all">全部持有人</option>
+          </select>
+        </div>
+        <div class="row">
+          <button type="button" id="btn-ast-add" class="btn btn-primary">+ 添加展台物品</button>
+        </div>
+      </div>
+
+      <div id="ast-showcase-grid" class="assets-showcase-grid"></div>
+      <div id="ast-empty" class="card hidden" style="text-align:center; padding:48px 16px;">
+        <div class="fw-600">展台还是空的</div>
+        <div class="text-xs text-muted" style="margin-top:6px;">点击「+ 添加展台物品」录入你的 iPhone、iPad、汽车或高价值装备，支持高清图片展示、折价计算与专属待办（如保养、交保险费）。</div>
+      </div>
+    </section>
+
+    <!-- ==================== MODULE 5: 随手记 (Memos) ==================== -->
+    <section id="view-memos" class="section hidden">
+      <div class="memos-layout">
+        <!-- 左侧：快速发布框 + 时间线动态流 -->
+        <div class="memos-main col" style="gap:14px;">
+          <div id="memo-composer" class="card col memo-composer-card">
+            <textarea id="memo-input" rows="4" placeholder="记下此刻的想法、灵感或待办... 支持 #标签、- [ ] 待办、Markdown、直接 Ctrl+V 粘贴截图或拖拽文件（Ctrl+Enter 发送）"></textarea>
+
+            <div id="memo-draft-attachments" class="memo-att-preview hidden"></div>
+
+            <div class="row-between" style="flex-wrap:wrap; gap:8px; padding-top:6px; border-top:1px dashed var(--border);">
+              <div class="row" style="gap:4px; flex-wrap:wrap;">
+                <button type="button" id="btn-memo-ins-tag" class="btn btn-outline btn-xs" title="插入 #标签"># 标签</button>
+                <button type="button" id="btn-memo-ins-todo" class="btn btn-outline btn-xs" title="插入待办事项">☑ 待办</button>
+                <button type="button" id="btn-memo-ins-code" class="btn btn-outline btn-xs" title="插入代码块">&lt;/&gt; 代码</button>
+                <label class="btn btn-outline btn-xs" style="cursor:pointer;" title="上传图片（也支持直接粘贴截图）">
+                  🖼 图片
+                  <input id="memo-img-input" type="file" accept="image/*" multiple class="hidden" />
+                </label>
+                <label class="btn btn-outline btn-xs" style="cursor:pointer;" title="上传 PDF/文档/压缩包等任意文件">
+                  📎 文件
+                  <input id="memo-file-input" type="file" multiple class="hidden" />
+                </label>
+                <select id="memo-ai-mode" style="width:auto; padding:3px 6px; font-size:11px;" title="选择 AI 优化方式">
+                  <option value="polish">AI 润色整理</option>
+                  <option value="todo">AI 转待办</option>
+                  <option value="summary">AI 精简要点</option>
+                  <option value="tags">AI 推荐标签</option>
+                </select>
+                <button type="button" id="btn-memo-ai-opt" class="btn btn-secondary btn-xs" title="调用配置管理中的 AI 助手优化当前输入">✨ AI 优化</button>
+              </div>
+              <div class="row" style="gap:6px;">
+                <input id="memo-date-input" type="date" title="记录所属日期（默认今天，可补记往日）" style="width:132px; padding:4px 8px; font-size:12px;" />
+                <button type="button" id="btn-memo-submit" class="btn btn-primary btn-xs">记录下来</button>
+              </div>
+            </div>
+
+            <!-- AI 优化结果建议区（绝不自动覆盖原文，支持局部选中复制或一键替换） -->
+            <div id="memo-ai-result-box" class="ai-fill-box hidden" style="margin-top:8px;">
+              <div class="row-between" style="flex-wrap:wrap; gap:6px;">
+                <span id="memo-ai-result-meta" class="text-xs fw-600" style="color:var(--primary,#2563eb);">AI 优化建议（可直接鼠标选中部分文字复制，或一键替换）</span>
+                <div class="row" style="gap:4px; flex-wrap:wrap;">
+                  <button type="button" id="btn-memo-ai-replace" class="btn btn-primary btn-xs">替换我的输入</button>
+                  <button type="button" id="btn-memo-ai-undo" class="btn btn-outline btn-xs hidden">撤销替换</button>
+                  <button type="button" id="btn-memo-ai-append" class="btn btn-secondary btn-xs">追加到末尾</button>
+                  <button type="button" id="btn-memo-ai-copy" class="btn btn-outline btn-xs">复制全部</button>
+                  <button type="button" id="btn-memo-ai-close" class="btn btn-outline btn-xs">&times;</button>
+                </div>
+              </div>
+              <textarea id="memo-ai-output" rows="4" readonly style="width:100%; font-size:13px; line-height:1.6; background:var(--surface); border:1px solid var(--border); border-radius:8px; padding:8px; resize:vertical;"></textarea>
+            </div>
+          </div>
+
+          <!-- 激活筛选状态条 -->
+          <div id="memo-active-filters" class="hidden row-between card" style="padding:8px 12px;">
+            <div id="memo-filter-pills" class="row text-xs" style="gap:6px; flex-wrap:wrap;"></div>
+            <button type="button" id="btn-memo-clear-filter" class="btn btn-outline btn-xs">清除全部筛选</button>
+          </div>
+
+          <!-- 时间线主体 -->
+          <div id="memo-timeline" class="col" style="gap:16px;"></div>
+          <div id="memo-empty" class="card hidden" style="text-align:center; padding:48px 16px;">
+            <div class="fw-600">还没有匹配的随手记</div>
+            <div class="text-xs text-muted" style="margin-top:6px;">在上方输入框写下第一条想法，输入 #标签 或 - [ ] 待办，也可以直接 Ctrl+V 粘贴截图。</div>
+          </div>
+        </div>
+
+        <!-- 右侧：搜索 + 快捷筛选 + 月度活跃日历 + 标签云 -->
+        <aside class="memos-side col" style="gap:14px;">
+          <div class="card col" style="gap:8px;">
+            <input id="memo-search" type="text" placeholder="搜索正文、#标签、文件名..." />
+            <div class="row" style="gap:6px; flex-wrap:wrap;">
+              <button type="button" data-mview="all" class="btn btn-secondary btn-xs memo-quick-btn">全部</button>
+              <button type="button" data-mview="todo" class="btn btn-outline btn-xs memo-quick-btn">含未完成待办</button>
+              <button type="button" data-mview="media" class="btn btn-outline btn-xs memo-quick-btn">含图/文件</button>
+              <button type="button" data-mview="pinned" class="btn btn-outline btn-xs memo-quick-btn">已置顶</button>
+            </div>
+          </div>
+
+          <!-- 月度交互日历 -->
+          <div class="card col" style="gap:8px;">
+            <div class="row-between">
+              <strong id="memo-cal-title" class="text-xs">2026年12月</strong>
+              <div class="row" style="gap:4px;">
+                <button type="button" id="btn-cal-prev" class="btn btn-outline btn-xs">&lt;</button>
+                <button type="button" id="btn-cal-today" class="btn btn-outline btn-xs">今</button>
+                <button type="button" id="btn-cal-next" class="btn btn-outline btn-xs">&gt;</button>
+              </div>
+            </div>
+            <div class="memo-cal-weekdays text-xs text-muted">
+              <span>一</span><span>二</span><span>三</span><span>四</span><span>五</span><span>六</span><span>日</span>
+            </div>
+            <div id="memo-cal-grid" class="memo-cal-grid"></div>
+            <div class="row-between text-xs text-muted" style="font-size:11px;">
+              <span id="memo-cal-summary">点击日期查看当天记录</span>
+              <span>颜色越深记录越多</span>
+            </div>
+          </div>
+
+          <!-- 标签云 -->
+          <div class="card col" style="gap:8px;">
+            <div class="row-between">
+              <strong class="text-xs"># 标签索引</strong>
+              <span id="memo-tags-count" class="text-xs text-muted">0 个</span>
+            </div>
+            <div id="memo-tags-cloud" class="row" style="gap:6px; flex-wrap:wrap;">
+              <span class="text-xs text-muted">暂无标签（正文输入 #标签 自动生成）</span>
+            </div>
+          </div>
+        </aside>
+      </div>
+    </section>
+
+    <!-- ==================== MODULE 6: 配置管理 ==================== -->
+    <section id="view-settings" class="section hidden">
+      <div class="card col" style="gap:14px; max-width:760px;">
+        <div>
+          <div class="fw-600" style="font-size:15px;">全局 AI 助手配置</div>
+          <div class="text-xs text-muted" style="margin-top:4px;">选择一个已添加且可用的对话模型作为本项目内置 AI 助手，用于 4 个模块的「AI 一键智能填表」与物品搜图关键词生成。</div>
+        </div>
+
+        <div class="col text-xs" style="gap:6px;">
+          <label class="text-muted">AI 助手模型（仅列出可对话模型）</label>
+          <div class="row" style="gap:8px; flex-wrap:wrap;">
+            <select id="cfg-assistant-model" style="flex:1; min-width:240px;"></select>
+            <button type="button" id="btn-cfg-test-ai" class="btn btn-secondary">测试 AI 助手</button>
+            <button type="button" id="btn-cfg-save" class="btn btn-primary">保存配置</button>
+          </div>
+          <div id="cfg-test-status" class="modal-test-result hidden" style="margin-top:4px;"></div>
+        </div>
+
+        <div class="divider-top col text-xs" style="gap:8px;">
+          <div class="fw-600">物品高清图片自动搜图设置</div>
+          <label class="row text-muted" style="cursor:pointer;">
+            <input id="cfg-img-proxy" type="checkbox" /> 搜图与自动下载图片时走系统代理（默认国内直连更快；若搜海外产品图失败可勾选）
+          </label>
+        </div>
+
+        <div class="divider-top col text-xs" style="gap:6px;">
+          <div class="fw-600">本地运行与存储状态</div>
+          <div id="cfg-system-info" class="inspector-meta mono">加载中...</div>
+        </div>
+      </div>
+
+      <!-- 方案 B：敏感字段加密金库管理卡片 -->
+      <div class="card col" style="gap:14px; max-width:760px;">
+        <div class="row-between" style="flex-wrap:wrap; gap:8px;">
+          <div>
+            <div class="fw-600" style="font-size:15px;">敏感字段加密金库（scrypt + AES-256-GCM · 防 F12 偷窥）</div>
+            <div class="text-xs text-muted" style="margin-top:4px;">开启后，磁盘中的 API Key、模型 URL/ID、VPN 账号/密码/订阅链接、软件账号/授权码全部加密存储；锁定时后端不下发明文，按 F12 也看不到。</div>
+          </div>
+          <span id="vault-cfg-badge" class="tag">检测中...</span>
+        </div>
+
+        <!-- 未开启时显示：首次设置主密码 -->
+        <div id="vault-setup-panel" class="col text-xs" style="gap:8px;">
+          <div class="form-grid-2">
+            <div>
+              <div class="text-muted" style="margin-bottom:4px;">设置主密码 *（至少 4 位，绝不落盘，请牢记）</div>
+              <input id="vault-setup-pwd1" type="password" placeholder="输入主密码" />
+            </div>
+            <div>
+              <div class="text-muted" style="margin-bottom:4px;">确认主密码 *</div>
+              <input id="vault-setup-pwd2" type="password" placeholder="再次输入主密码" />
+            </div>
+          </div>
+          <div class="row-between" style="flex-wrap:wrap; gap:8px;">
+            <label class="row text-muted" style="gap:6px;">
+              <span>无操作自动上锁时间：</span>
+              <select id="vault-setup-autolock" style="width:auto;">
+                <option value="15" selected>15 秒（高安全）</option>
+                <option value="60">60 秒（1 分钟）</option>
+                <option value="300">300 秒（5 分钟）</option>
+                <option value="900">900 秒（15 分钟）</option>
+              </select>
+            </label>
+            <button type="button" id="btn-vault-enable" class="btn btn-primary">开启加密并立即加密现有数据</button>
+          </div>
+        </div>
+
+        <!-- 已开启时显示：锁定/解锁、修改主密码、关闭加密 -->
+        <div id="vault-manage-panel" class="hidden col text-xs" style="gap:10px;">
+          <div class="row" style="gap:8px; flex-wrap:wrap;">
+            <button type="button" id="btn-vault-open-unlock" class="btn btn-primary btn-xs">输入主密码解锁</button>
+            <button type="button" id="btn-vault-lock-now" class="btn btn-secondary btn-xs">立即锁定金库</button>
+            <label class="row text-muted" style="gap:6px; margin-left:auto;">
+              <span>自动上锁：</span>
+              <select id="vault-manage-autolock" style="width:auto;">
+                <option value="15">15 秒</option>
+                <option value="60">1 分钟</option>
+                <option value="300">5 分钟</option>
+                <option value="900">15 分钟</option>
+              </select>
+            </label>
+          </div>
+
+          <div class="divider-top col" style="gap:6px;">
+            <div class="fw-600">修改主密码 / 关闭加密</div>
+            <div class="form-grid-2">
+              <input id="vault-old-pwd" type="password" placeholder="输入当前主密码" />
+              <input id="vault-new-pwd" type="password" placeholder="输入新主密码（修改密码时填写）" />
+            </div>
+            <div class="row" style="gap:8px;">
+              <button type="button" id="btn-vault-change-pwd" class="btn btn-outline btn-xs">更换主密码并重加密</button>
+              <button type="button" id="btn-vault-disable" class="btn btn-danger btn-xs">验证当前密码并关闭加密（还原明文）</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+      </main>
+    </div>
+  </div>
+
+  <!-- ==================== MODAL ==================== -->
+  <div id="model-modal" class="modal-backdrop hidden">
+    <div class="modal-card col">
+      <div class="row-between" style="padding-bottom:10px; border-bottom:1px solid var(--border);">
+        <h2 id="modal-title" style="margin:0; font-size:15px;">添加模型配置</h2>
+        <button id="btn-close-modal" class="btn btn-outline btn-xs">&times;</button>
+      </div>
+
+      <form id="model-form" class="col text-xs">
+        <div class="ai-fill-box">
+          <div class="row-between">
+            <span class="fw-600" style="color:var(--primary,#2563eb);">AI 智能填表（粘贴一段文字，自动识别所有字段）</span>
+            <button type="button" class="btn btn-primary btn-xs ai-fill-btn" data-ai-target="model">AI 识别并填充</button>
+          </div>
+          <textarea id="ai-input-model" rows="2" placeholder="直接粘贴厂商文档、聊天记录、URL+Key+额度说明，例如：硅基流动 Qwen3 额度50元 baseUrl https://... key sk-..."></textarea>
+        </div>
+        <input type="hidden" id="f-id" />
+        <div class="form-grid-2">
+          <div>
+            <div class="text-muted" style="margin-bottom:4px;">显示名字 *</div>
+            <input id="f-displayName" type="text" required placeholder="例如：DeepSeek-R1 / BGE-M3" />
+          </div>
+          <div>
+            <div class="text-muted" style="margin-bottom:4px;">模型类型 *</div>
+            <select id="f-modelType">
+              <option value="chat">对话 / 推理文本 (Chat)</option>
+              <option value="vision">图像理解 / 多模态 (Vision)</option>
+              <option value="embedding">向量模型 (Embedding)</option>
+              <option value="rerank">重排模型 (Rerank)</option>
+              <option value="image">图片生成模型 (Image)</option>
+              <option value="tts">语音合成模型 (TTS)</option>
+              <option value="stt">语音识别模型 (STT)</option>
+            </select>
+          </div>
+        </div>
+
+        <div>
+          <div class="text-muted" style="margin-bottom:4px;">模型名字 (Model ID) *</div>
+          <input id="f-modelName" type="text" required class="mono" placeholder="例如：deepseek-reasoner / bge-m3 / bge-reranker-v2-m3" />
+        </div>
+
+        <div>
+          <div class="text-muted" style="margin-bottom:4px;">API Base URL *（填到 /v1 或完整 /chat/completions 均可）</div>
+          <input id="f-baseUrl" type="text" required class="mono" placeholder="例如：https://api.deepseek.com/v1 或 https://.../v1/chat/completions" />
+          <div id="f-url-preview-box" class="url-preview-box">
+            <span class="url-preview-label">实际请求预览 (POST)：</span>
+            <code id="f-url-preview" class="mono url-preview-val">--</code>
+          </div>
+        </div>
+
+        <div>
+          <div class="text-muted" style="margin-bottom:4px;">API Key *</div>
+          <input id="f-apiKey" type="text" required class="mono" placeholder="sk-..." />
+        </div>
+
+        <div class="form-grid-2">
+          <div>
+            <div class="text-muted" style="margin-bottom:4px;">来源 (从哪来的)</div>
+            <input id="f-source" type="text" list="source-presets" placeholder="例如：硅基流动 / 公益中转" />
+            <datalist id="source-presets">
+              <option value="OpenAI 官方"></option>
+              <option value="DeepSeek 官方"></option>
+              <option value="OpenRouter"></option>
+              <option value="硅基流动"></option>
+              <option value="阿里云百炼"></option>
+              <option value="火山引擎"></option>
+              <option value="Groq"></option>
+              <option value="公益站 / 中转站"></option>
+              <option value="本地 Ollama"></option>
+            </datalist>
+          </div>
+          <div>
+            <div class="text-muted" style="margin-bottom:4px;">额度 / 余额</div>
+            <input id="f-quota" type="text" placeholder="例如：$15 / 100万Tokens / 免费" />
+          </div>
+        </div>
+
+        <div>
+          <div class="text-muted" style="margin-bottom:4px;">来源地址 URL (可选，点击卡片来源标签可在新窗口打开控制台/官网)</div>
+          <input id="f-sourceUrl" type="text" class="mono" placeholder="例如：https://platform.deepseek.com 或购买/中转站网址" />
+        </div>
+
+        <div class="form-grid-2">
+          <div>
+            <div class="text-muted" style="margin-bottom:4px;">添加日期</div>
+            <input id="f-createdAt" type="date" />
+          </div>
+          <div>
+            <div class="text-muted" style="margin-bottom:4px;">到期日期 (可选)</div>
+            <input id="f-expiresAt" type="date" />
+          </div>
+        </div>
+
+        <div>
+          <div class="text-muted" style="margin-bottom:4px;">备注 (可选)</div>
+          <input id="f-notes" type="text" placeholder="例如：限速 60 RPM，账号信息等" />
+        </div>
+
+        <div class="col" style="gap:6px;">
+          <div class="row-between" style="flex-wrap:wrap; gap:6px;">
+            <label class="row text-muted" style="cursor:pointer;">
+              <input id="f-useProxy" type="checkbox" /> 走系统代理（海外模型勾选，国内模型建议不勾选）
+            </label>
+            <span id="f-proxy-hint" class="text-xs mono text-muted"></span>
+          </div>
+          <label class="row text-muted" style="cursor:pointer;">
+            <input id="f-isDemo" type="checkbox" /> 模拟演示模型（不请求外部网络）
+          </label>
+        </div>
+
+        <div id="modal-dup-hint" class="modal-test-result hidden"></div>
+        <div id="modal-test-result" class="modal-test-result hidden"></div>
+
+        <div class="row-between divider-top">
+          <button type="button" id="btn-modal-test" class="btn btn-secondary">测试连通性</button>
+          <div class="row">
+            <button type="button" id="btn-cancel-modal" class="btn btn-outline">取消</button>
+            <button type="submit" class="btn btn-primary">保存到本地库</button>
+          </div>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- ==================== SHARE MODAL ==================== -->
+  <div id="share-modal" class="modal-backdrop hidden">
+    <div class="modal-card col" style="max-width:640px;">
+      <div class="row-between" style="padding-bottom:10px; border-bottom:1px solid var(--border);">
+        <h2 id="share-modal-title" style="margin:0; font-size:15px;">分享模型配置 (JSON)</h2>
+        <button id="btn-close-share" class="btn btn-outline btn-xs">&times;</button>
+      </div>
+
+      <div class="row-between text-xs" style="flex-wrap:wrap; gap:8px;">
+        <span id="share-summary" class="text-muted">已选择 0 个模型，仅导出必要调用信息（可直接用于导入 JSON）</span>
+        <label class="row text-muted" style="cursor:pointer;">
+          <input id="share-include-key" type="checkbox" checked /> 包含 API Key
+        </label>
+      </div>
+
+      <textarea id="share-json-output" rows="14" class="mono code-block" readonly style="width:100%; font-size:12px; line-height:1.5; resize:vertical;"></textarea>
+
+      <div class="row-between divider-top">
+        <span class="text-xs text-muted">提示：接收方可直接在本工具点击「导入 JSON」或粘贴至「文本智能解析」</span>
+        <div class="row">
+          <button type="button" id="btn-share-download" class="btn btn-outline">下载 .json</button>
+          <button type="button" id="btn-share-copy" class="btn btn-primary">一键复制 JSON</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== DUPLICATE CHECK MODAL ==================== -->
+  <div id="dup-modal" class="modal-backdrop hidden">
+    <div class="modal-card col" style="max-width:660px;">
+      <div class="row-between" style="padding-bottom:10px; border-bottom:1px solid var(--border);">
+        <h2 style="margin:0; font-size:15px;">重复模型检查与清理</h2>
+        <button id="btn-close-dup" class="btn btn-outline btn-xs">&times;</button>
+      </div>
+      <div id="dup-summary" class="text-xs text-muted"></div>
+      <div id="dup-list" class="col" style="gap:10px; max-height:420px; overflow-y:auto;"></div>
+      <div class="row-between divider-top">
+        <span class="text-xs text-muted">说明：完全重复 = 同地址 + 同模型 ID + 同 API Key</span>
+        <div class="row">
+          <button type="button" id="btn-dup-auto-clean" class="btn btn-danger hidden">一键清理完全重复项</button>
+          <button type="button" id="btn-dup-ok" class="btn btn-outline">关闭</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 底部悬浮批量操作栏（选中卡片后自动浮现） -->
+  <div id="floating-share-bar" class="floating-bar hidden">
+    <div class="row" style="gap:10px;">
+      <span class="floating-count-badge" id="floating-share-count">0</span>
+      <span class="text-xs fw-600">个模型已选中</span>
+      <span class="text-xs text-muted">（点击卡片任意空白处即可快速选/取消）</span>
+    </div>
+    <div class="row" style="gap:6px;">
+      <button type="button" id="btn-float-select-all" class="btn btn-outline btn-xs">全选当前</button>
+      <button type="button" id="btn-float-clear" class="btn btn-outline btn-xs">清空选择</button>
+      <button type="button" id="btn-float-share" class="btn btn-primary btn-xs">分享 JSON</button>
+    </div>
+  </div>
+
+  <!-- ==================== VPN ADD / EDIT MODAL ==================== -->
+  <div id="vpn-modal" class="modal-backdrop hidden">
+    <div class="modal-card col" style="max-width:620px; max-height:92vh; overflow-y:auto;">
+      <div class="row-between" style="padding-bottom:10px; border-bottom:1px solid var(--border);">
+        <h2 id="vpn-modal-title" style="margin:0; font-size:15px;">添加 VPN 订阅</h2>
+        <button id="btn-close-vpn-modal" class="btn btn-outline btn-xs">&times;</button>
+      </div>
+
+      <form id="vpn-form" class="col text-xs">
+        <div class="ai-fill-box">
+          <div class="row-between">
+            <span class="fw-600" style="color:var(--primary,#2563eb);">AI 智能填表（粘贴机场订单/订阅信息，自动填充）</span>
+            <button type="button" class="btn btn-primary btn-xs ai-fill-btn" data-ai-target="vpn">AI 识别并填充</button>
+          </div>
+          <textarea id="ai-input-vpn" rows="2" placeholder="例如：XX云机场 官网 https://... 账号 abc@qq.com 密码123 国内订阅 https://... 每月15元 下月20号到期 优惠码SAVE10"></textarea>
+        </div>
+        <input type="hidden" id="vf-id" />
+        <div class="form-grid-2">
+          <div>
+            <div class="text-muted" style="margin-bottom:4px;">机场名称 *（同名/同网址自动归为一栏）</div>
+            <input id="vf-airportName" type="text" required list="vpn-airport-presets" placeholder="例如：XX云机场" />
+            <datalist id="vpn-airport-presets"></datalist>
+          </div>
+          <div>
+            <div class="text-muted" style="margin-bottom:4px;">账号 / 套餐标识（区分同机场不同订阅）</div>
+            <input id="vf-accountLabel" type="text" placeholder="例如：主号-月付 / 备用号-不限时" />
+          </div>
+        </div>
+
+        <div>
+          <div class="text-muted" style="margin-bottom:4px;">机场地址 URL（官网/控制台，点击可新窗口打开）</div>
+          <input id="vf-airportUrl" type="text" class="mono" placeholder="例如：https://example.com" />
+        </div>
+
+        <div class="form-grid-2">
+          <div>
+            <div class="text-muted" style="margin-bottom:4px;">用户名 / 邮箱 (可选)</div>
+            <input id="vf-username" type="text" class="mono" placeholder="选填" />
+          </div>
+          <div>
+            <div class="text-muted" style="margin-bottom:4px;">密码 (可选)</div>
+            <input id="vf-password" type="text" class="mono" placeholder="选填" />
+          </div>
+        </div>
+
+        <div>
+          <div class="text-muted" style="margin-bottom:4px;">订阅地址（国内可用）</div>
+          <input id="vf-subUrlDirect" type="text" class="mono" placeholder="https://... (国内直连可拉取的订阅链接)" />
+        </div>
+
+        <div>
+          <div class="text-muted" style="margin-bottom:4px;">订阅地址（代理可用）</div>
+          <input id="vf-subUrlProxy" type="text" class="mono" placeholder="https://... (需走代理拉取的订阅链接)" />
+        </div>
+
+        <div class="form-grid-2">
+          <div>
+            <div class="text-muted" style="margin-bottom:4px;">创建日</div>
+            <input id="vf-createdAt" type="date" />
+          </div>
+          <div>
+            <div class="text-muted" style="margin-bottom:4px;">到期日</div>
+            <input id="vf-expiresAt" type="date" />
+          </div>
+        </div>
+
+        <div class="form-grid-2">
+          <div>
+            <div class="text-muted" style="margin-bottom:4px;">再次订阅循环周期</div>
+            <select id="vf-renewCycle">
+              <option value="manual">手动指定下次日期</option>
+              <option value="monthly">每月循环 (+1个月)</option>
+              <option value="quarterly">每季循环 (+3个月)</option>
+              <option value="halfyearly">每半年循环 (+6个月)</option>
+              <option value="yearly">每年循环 (+1年)</option>
+            </select>
+          </div>
+          <div>
+            <div class="text-muted" style="margin-bottom:4px;">再次订阅日期（选循环后自动推算，也可手选）</div>
+            <input id="vf-nextRenewAt" type="date" />
+          </div>
+        </div>
+
+        <div class="form-grid-2">
+          <div>
+            <div class="text-muted" style="margin-bottom:4px;">价格</div>
+            <input id="vf-price" type="text" placeholder="例如：¥15/月 或 ¥120/年" />
+          </div>
+          <div>
+            <div class="text-muted" style="margin-bottom:4px;">优惠码 (可选)</div>
+            <input id="vf-couponCode" type="text" class="mono" placeholder="例如：SAVE20" />
+          </div>
+        </div>
+
+        <div>
+          <div class="text-muted" style="margin-bottom:4px;">备注 (可选)</div>
+          <input id="vf-notes" type="text" placeholder="例如：200G/月，支持流媒体解锁" />
+        </div>
+
+        <div class="row-between divider-top">
+          <span class="text-xs text-muted">保存至本地 data/vpn-subs.json（不会被 Git 提交）</span>
+          <div class="row">
+            <button type="button" id="btn-cancel-vpn-modal" class="btn btn-outline">取消</button>
+            <button type="submit" class="btn btn-primary">保存订阅</button>
+          </div>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- ==================== VPN FETCH & INSPECT MODAL ==================== -->
+  <div id="vpn-fetch-modal" class="modal-backdrop hidden">
+    <div class="modal-card col" style="max-width:760px; max-height:92vh;">
+      <div class="row-between" style="padding-bottom:10px; border-bottom:1px solid var(--border);">
+        <h2 id="vpn-fetch-title" style="margin:0; font-size:15px;">订阅拉取检测与内容查看</h2>
+        <button id="btn-close-vpn-fetch" class="btn btn-outline btn-xs">&times;</button>
+      </div>
+
+      <div class="row-between text-xs" style="flex-wrap:wrap; gap:8px;">
+        <div class="row" style="gap:8px; flex-wrap:wrap;">
+          <label class="row" style="gap:4px;">
+            <span class="text-muted">拉取链接:</span>
+            <select id="vpn-fetch-url-kind" style="width:auto;">
+              <option value="direct">国内可用订阅地址</option>
+              <option value="proxy">代理可用订阅地址</option>
+            </select>
+          </label>
+          <label class="row text-muted" style="cursor:pointer;">
+            <input id="vpn-fetch-use-proxy" type="checkbox" /> 通过系统代理拉取
+          </label>
+        </div>
+        <div class="row" style="gap:6px;">
+          <button type="button" id="btn-vpn-do-fetch" class="btn btn-primary btn-xs">立即拉取检查</button>
+          <button type="button" id="btn-vpn-copy-content" class="btn btn-outline btn-xs">复制内容</button>
+        </div>
+      </div>
+
+      <div id="vpn-fetch-meta" class="inspector-meta text-xs mono">请选择拉取方式并点击「立即拉取检查」</div>
+
+      <div class="row-between text-xs" style="flex-wrap:wrap; gap:6px;">
+        <div class="row" style="gap:4px;">
+          <button type="button" data-vtab="nodes" class="btn btn-secondary btn-xs vpn-view-tab">节点列表预览</button>
+          <button type="button" data-vtab="decoded" class="btn btn-outline btn-xs vpn-view-tab">解码后完整内容</button>
+          <button type="button" data-vtab="raw" class="btn btn-outline btn-xs vpn-view-tab">原始返回内容</button>
+        </div>
+        <input id="vpn-node-filter" type="text" placeholder="过滤节点名称/关键词..." style="max-width:200px; padding:4px 8px;" />
+      </div>
+
+      <div id="vpn-fetch-nodes-box" class="code-block" style="max-height:320px; overflow-y:auto; white-space:pre-wrap;">尚未拉取</div>
+      <pre id="vpn-fetch-decoded-box" class="code-block hidden" style="max-height:320px; overflow-y:auto;">尚未拉取</pre>
+      <pre id="vpn-fetch-raw-box" class="code-block hidden" style="max-height:320px; overflow-y:auto;">尚未拉取</pre>
+    </div>
+  </div>
+
+  <!-- ==================== SOFTWARE ADD / EDIT MODAL ==================== -->
+  <div id="software-modal" class="modal-backdrop hidden">
+    <div class="modal-card col" style="max-width:580px; max-height:92vh; overflow-y:auto;">
+      <div class="row-between" style="padding-bottom:10px; border-bottom:1px solid var(--border);">
+        <h2 id="sw-modal-title" style="margin:0; font-size:15px;">添加软件订阅 / 购买记录</h2>
+        <button id="btn-close-sw-modal" class="btn btn-outline btn-xs">&times;</button>
+      </div>
+      <form id="sw-form" class="col text-xs">
+        <div class="ai-fill-box">
+          <div class="row-between">
+            <span class="fw-600" style="color:var(--primary,#2563eb);">AI 智能填表（粘贴账单邮件/扣款通知，自动填充）</span>
+            <button type="button" class="btn btn-primary btn-xs ai-fill-btn" data-ai-target="software">AI 识别并填充</button>
+          </div>
+          <textarea id="ai-input-software" rows="2" placeholder="例如：今天买了 Cursor Pro 20美元/月，绑定邮箱 xxx@gmail.com，开启了自动续费，下个月今天续费"></textarea>
+        </div>
+        <input type="hidden" id="sf-id" />
+        <div class="form-grid-2">
+          <div>
+            <div class="text-muted" style="margin-bottom:4px;">软件名称 *</div>
+            <input id="sf-name" type="text" required placeholder="例如：JetBrains / Cursor Pro / 1Password" />
+          </div>
+          <div>
+            <div class="text-muted" style="margin-bottom:4px;">分类</div>
+            <select id="sf-category">
+              <option value="开发工具">开发工具</option>
+              <option value="AI 效率">AI 效率</option>
+              <option value="效率工具">效率工具</option>
+              <option value="影音设计">影音设计</option>
+              <option value="云存储">云存储</option>
+              <option value="系统安全">系统安全</option>
+              <option value="其他">其他</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="form-grid-2">
+          <div>
+            <div class="text-muted" style="margin-bottom:4px;">计费方式</div>
+            <select id="sf-planType">
+              <option value="subscription">周期订阅</option>
+              <option value="lifetime">一次性买断</option>
+            </select>
+          </div>
+          <div>
+            <div class="text-muted" style="margin-bottom:4px;">续费周期</div>
+            <select id="sf-billingCycle">
+              <option value="monthly">每月</option>
+              <option value="quarterly">每季</option>
+              <option value="yearly" selected>每年</option>
+              <option value="once">买断（无需续费）</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="form-grid-2">
+          <div>
+            <div class="text-muted" style="margin-bottom:4px;">价格</div>
+            <div class="row" style="gap:6px;">
+              <select id="sf-currency" style="width:72px;">
+                <option value="¥">¥ RMB</option>
+                <option value="$">$ USD</option>
+              </select>
+              <input id="sf-price" type="number" step="0.01" min="0" placeholder="例如：140" style="flex:1;" />
+            </div>
+          </div>
+          <div>
+            <div class="text-muted" style="margin-bottom:4px;">状态</div>
+            <select id="sf-status">
+              <option value="active">使用中</option>
+              <option value="paused">已停用 / 已退订</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="form-grid-2">
+          <div>
+            <div class="text-muted" style="margin-bottom:4px;">购买 / 订阅日期</div>
+            <input id="sf-purchaseDate" type="date" />
+          </div>
+          <div>
+            <div class="text-muted" style="margin-bottom:4px;">到期 / 下次续费日 (买断可留空)</div>
+            <input id="sf-expiresAt" type="date" />
+          </div>
+        </div>
+
+        <div class="form-grid-2">
+          <div>
+            <div class="text-muted" style="margin-bottom:4px;">绑定账号 / 邮箱 (受隐私遮罩)</div>
+            <input id="sf-account" type="text" class="mono" placeholder="选填" />
+          </div>
+          <div>
+            <div class="text-muted" style="margin-bottom:4px;">激活码 / License Key (受隐私遮罩)</div>
+            <input id="sf-licenseKey" type="text" class="mono" placeholder="选填" />
+          </div>
+        </div>
+
+        <div>
+          <div class="text-muted" style="margin-bottom:4px;">官网 / 账单管理地址 (可选)</div>
+          <input id="sf-websiteUrl" type="text" class="mono" placeholder="https://..." />
+        </div>
+
+        <div>
+          <div class="text-muted" style="margin-bottom:4px;">备注 (可选)</div>
+          <input id="sf-notes" type="text" placeholder="例如：支付宝自动扣款 / 家庭车 6 人" />
+        </div>
+
+        <label class="row text-muted" style="cursor:pointer;">
+          <input id="sf-autoRenew" type="checkbox" /> 已开启自动续费（卡片高亮提醒）
+        </label>
+
+        <div class="row-between divider-top">
+          <span class="text-xs text-muted">保存至本地 data/software-subs.json</span>
+          <div class="row">
+            <button type="button" id="btn-cancel-sw-modal" class="btn btn-outline">取消</button>
+            <button type="submit" class="btn btn-primary">保存记录</button>
+          </div>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- ==================== ASSET ADD / EDIT MODAL ==================== -->
+  <div id="asset-modal" class="modal-backdrop hidden">
+    <div class="modal-card col" style="max-width:620px; max-height:92vh; overflow-y:auto;">
+      <div class="row-between" style="padding-bottom:10px; border-bottom:1px solid var(--border);">
+        <h2 id="ast-modal-title" style="margin:0; font-size:15px;">添加展台物品</h2>
+        <button id="btn-close-ast-modal" class="btn btn-outline btn-xs">&times;</button>
+      </div>
+      <form id="ast-form" class="col text-xs">
+        <div class="ai-fill-box">
+          <div class="row-between" style="flex-wrap:wrap; gap:6px;">
+            <span class="fw-600" style="color:var(--primary,#2563eb);">AI 智能填表 + 自动搜高清图并下载</span>
+            <div class="row" style="gap:6px;">
+              <label class="row text-muted" style="cursor:pointer;"><input id="ai-asset-auto-img" type="checkbox" checked /> 自动搜高清图并下载</label>
+              <button type="button" class="btn btn-primary btn-xs ai-fill-btn" data-ai-target="asset">AI 识别并填充</button>
+            </div>
+          </div>
+          <textarea id="ai-input-asset" rows="2" placeholder="例如：去年双十一京东买的 iPhone 16 Pro Max 256G 沙漠钛金 9999元，我自己在用，放书房桌面，记个贴膜待办"></textarea>
+        </div>
+        <input type="hidden" id="af-id" />
+        <div class="form-grid-2">
+          <div>
+            <div class="text-muted" style="margin-bottom:4px;">物品名称 *</div>
+            <input id="af-name" type="text" required placeholder="例如：iPhone 16 Pro Max / 理想 L6 / iPad Pro" />
+          </div>
+          <div>
+            <div class="text-muted" style="margin-bottom:4px;">物品分类</div>
+            <select id="af-category">
+              <option value="数码电子">数码电子</option>
+              <option value="汽车出行">汽车出行</option>
+              <option value="家电家居">家电家居</option>
+              <option value="摄影影音">摄影影音</option>
+              <option value="穿戴配饰">穿戴配饰</option>
+              <option value="其他">其他</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="col" style="gap:6px; padding:10px; border-radius:8px; background:var(--surface-2); border:1px solid var(--border);">
+          <div class="row-between" style="flex-wrap:wrap; gap:6px;">
+            <span class="fw-600">物品高清图片（自动搜图下载 / 网络 URL / 本地上传）</span>
+            <div class="row" style="gap:6px;">
+              <button type="button" id="btn-af-search-img" class="btn btn-primary btn-xs">搜高清图并下载</button>
+              <label class="btn btn-secondary btn-xs" style="cursor:pointer;">
+                本地上传
+                <input id="af-image-file" type="file" accept="image/png,image/jpeg,image/webp,image/gif" class="hidden" />
+              </label>
+            </div>
+          </div>
+          <input id="af-imageUrl" type="text" class="mono" placeholder="粘贴高清图片 URL，或点击「搜高清图并下载」自动提取下载到本地" />
+          <div id="af-img-candidates-wrap" class="hidden col" style="gap:4px;">
+            <div class="text-muted" style="font-size:11px;">候选高清图（点击任意一张自动下载保存到本地）：</div>
+            <div id="af-img-candidates" class="img-cand-grid"></div>
+          </div>
+          <div id="af-img-preview-wrap" class="hidden" style="margin-top:4px;">
+            <img id="af-img-preview" alt="预览" style="width:100%; max-height:190px; object-fit:cover; border-radius:8px; border:1px solid var(--border);" />
+          </div>
+        </div>
+
+        <div class="form-grid-2">
+          <div>
+            <div class="text-muted" style="margin-bottom:4px;">持有人 *</div>
+            <input id="af-owner" type="text" required value="我" placeholder="例如：我 / 家人 / 父母" />
+          </div>
+          <div>
+            <div class="text-muted" style="margin-bottom:4px;">存放位置</div>
+            <input id="af-location" type="text" placeholder="例如：书房桌面 / 地下车库 B2-108" />
+          </div>
+        </div>
+
+        <div class="form-grid-2">
+          <div>
+            <div class="text-muted" style="margin-bottom:4px;">购入价格 (¥ 元)</div>
+            <input id="af-price" type="number" step="0.01" min="0" placeholder="例如：9999" />
+          </div>
+          <div>
+            <div class="text-muted" style="margin-bottom:4px;">购买日期</div>
+            <input id="af-purchaseDate" type="date" />
+          </div>
+        </div>
+
+        <div class="form-grid-2">
+          <div>
+            <div class="text-muted" style="margin-bottom:4px;">预计使用年限（用于自动折价计算）</div>
+            <input id="af-lifespanYears" type="number" step="0.5" min="0.5" max="30" value="3" placeholder="数码默认3年 / 汽车8年" />
+          </div>
+          <div>
+            <div class="text-muted" style="margin-bottom:4px;">手动二手估值 (¥ 可选，留空自动折价)</div>
+            <input id="af-estimatedValue" type="number" step="1" min="0" placeholder="留空按年限自动算残值" />
+          </div>
+        </div>
+
+        <div class="form-grid-2">
+          <div>
+            <div class="text-muted" style="margin-bottom:4px;">质保到期日 (可选)</div>
+            <input id="af-warrantyUntil" type="date" />
+          </div>
+          <div>
+            <div class="text-muted" style="margin-bottom:4px;">使用状态</div>
+            <select id="af-status">
+              <option value="using">在用</option>
+              <option value="idle">闲置</option>
+              <option value="sold">已出 / 已退役</option>
+            </select>
+          </div>
+        </div>
+
+        <div>
+          <div class="text-muted" style="margin-bottom:4px;">备注 (可选，如序列号/车牌号/购买渠道)</div>
+          <input id="af-notes" type="text" placeholder="例如：京东自营 256G 沙漠钛金 / 车牌京A·XXXXX" />
+        </div>
+
+        <div class="row-between divider-top">
+          <span class="text-xs text-muted">保存后可在展台卡片下方随时添加保养、保险等专属待办</span>
+          <div class="row">
+            <button type="button" id="btn-cancel-ast-modal" class="btn btn-outline">取消</button>
+            <button type="submit" class="btn btn-primary">保存到展台</button>
+          </div>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- 金库主密码解锁弹窗 -->
+  <div id="vault-unlock-modal" class="modal-backdrop hidden" style="z-index:75;">
+    <div class="modal-card col" style="max-width:400px;">
+      <div class="row-between" style="padding-bottom:10px; border-bottom:1px solid var(--border);">
+        <h2 style="margin:0; font-size:15px;">解锁敏感字段金库</h2>
+        <button id="btn-close-vault-unlock" class="btn btn-outline btn-xs">&times;</button>
+      </div>
+      <div class="text-xs text-muted">金库已锁定，当前页面与浏览器 F12 中均不含任何明文 Key/密码/URL。输入主密码即可临时解密使用。</div>
+      <form id="vault-unlock-form" class="col" style="gap:10px;">
+        <input id="vault-unlock-pwd" type="password" required placeholder="请输入金库主密码（回车解锁）" autocomplete="current-password" />
+        <div id="vault-unlock-err" class="text-xs text-error hidden"></div>
+        <div class="row" style="justify-content:flex-end; gap:6px;">
+          <button type="button" id="btn-cancel-vault-unlock" class="btn btn-outline">取消</button>
+          <button type="submit" class="btn btn-primary">解锁金库</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- 全屏高清图片灯箱 -->
+  <div id="memo-lightbox" class="modal-backdrop hidden" style="z-index:80; cursor:zoom-out;">
+    <img id="memo-lightbox-img" alt="高清大图" style="max-width:92vw; max-height:90vh; border-radius:10px; box-shadow:0 20px 60px rgba(0,0,0,0.65);" />
+  </div>
+
+  <div id="toast-container" class="toast-wrap"></div>
+  <script src="/app.js"></script>
+  <script src="/vpn.js"></script>
+  <script src="/assets.js"></script>
+  <script src="/ai-assistant.js"></script>
+  <script src="/memos.js"></script>
+</body>
+</html>

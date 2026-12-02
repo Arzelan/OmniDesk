@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <defs>
+    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#2563eb"/>
+      <stop offset="55%" stop-color="#4f46e5"/>
+      <stop offset="100%" stop-color="#7c3aed"/>
+    </linearGradient>
+    <linearGradient id="glow" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.98"/>
+      <stop offset="100%" stop-color="#dbeafe" stop-opacity="0.92"/>
+    </linearGradient>
+  </defs>
+  <rect x="2" y="2" width="60" height="60" rx="15" fill="url(#bg)"/>
+  <!-- 四个圆角功能模块块 + 中心连接核，象征 OmniDesk 全能工作台 -->
+  <rect x="14" y="14" width="15" height="15" rx="4.5" fill="url(#glow)"/>
+  <rect x="35" y="14" width="15" height="15" rx="4.5" fill="url(#glow)" fill-opacity="0.82"/>
+  <rect x="14" y="35" width="15" height="15" rx="4.5" fill="url(#glow)" fill-opacity="0.82"/>
+  <rect x="35" y="35" width="15" height="15" rx="7.5" fill="#38bdf8"/>
+</svg>

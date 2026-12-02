@@ -1,0 +1,2405 @@
+#!/usr/bin/env node
+/**
+ * OmniDesk - 个人全能工作台 (本地持久化 + 无跨域代理服务端)
+ * 零外部依赖，仅需 Node.js 18+
+ */
+
+const http = require('http');
+const https = require('https');
+const crypto = require('crypto');
+const fs = require('fs');
+const path = require('path');
+const { Readable } = require('stream');
+const { execFileSync } = require('child_process');
+
+const PORT = Number(process.env.PORT || 3456);
+const HOST = process.env.HOST || '127.0.0.1';
+const ROOT_DIR = __dirname;
+const PUBLIC_DIR = path.join(ROOT_DIR, 'public');
+const DATA_DIR = path.join(ROOT_DIR, 'data');
+const DATA_FILE = path.join(DATA_DIR, 'models.json');
+const BACKUP_FILE = path.join(DATA_DIR, 'models.backup.json');
+const EXAMPLES_FILE = path.join(DATA_DIR, 'examples.json');
+const VPN_SUBS_FILE = path.join(DATA_DIR, 'vpn-subs.json');
+const SOFTWARE_FILE = path.join(DATA_DIR, 'software-subs.json');
+const ASSETS_FILE = path.join(DATA_DIR, 'assets.json');
+const SETTINGS_FILE = path.join(DATA_DIR, 'settings.json');
+const MEMOS_FILE = path.join(DATA_DIR, 'memos.json');
+const UPLOADS_DIR = path.join(DATA_DIR, 'uploads');
+const MEMO_FILES_DIR = path.join(DATA_DIR, 'memo-files');
+const LOGS_DIR = path.join(ROOT_DIR, 'logs');
+const APP_LOG_FILE = path.join(LOGS_DIR, 'app.log');
+const APP_LOG_ARCHIVE = path.join(LOGS_DIR, 'app.log.1');
+// 日志总容量严格控制在 50MB 以内：主文件 25MB + 归档文件 25MB 自动轮转
+const LOG_MAX_FILE_BYTES = 25 * 1024 * 1024;
+
+const DEFAULT_MODELS = [
+  {
+    id: 'demo-deepseek-r1',
+    displayName: 'DeepSeek-R1 (演示)',
+    modelName: 'deepseek-reasoner',
+    baseUrl: 'https://api.deepseek.com/v1',
+    apiKey: 'sk-demo-deepseek-r1-8899aabb',
+    source: 'DeepSeek 官方',
+    quota: '¥50.00 余额',
+    notes: '内置演示模型：支持思考过程与流式输出，可直接体验或删除',
+    isDemo: true,
+    demoProfile: { ttft: 620, tps: 52, hasThinking: true },
+    status: 'online',
+    lastTtft: 615,
+    lastTps: 52.4,
+    lastError: '',
+    lastChecked: Date.now() - 120000
+  },
+  {
+    id: 'demo-gpt-4o',
+    displayName: 'GPT-4o (演示)',
+    modelName: 'gpt-4o',
+    baseUrl: 'https://api.openai.com/v1',
+    apiKey: 'sk-proj-demo-openai-4455ccdd',
+    source: 'OpenAI 官方',
+    quota: '$24.50 / $50',
+    notes: '内置演示模型：全能多模态（视觉/JSON/工具调用）',
+    isDemo: true,
+    demoProfile: { ttft: 320, tps: 82, hasThinking: false },
+    status: 'online',
+    lastTtft: 318,
+    lastTps: 81.9,
+    lastError: '',
+    lastChecked: Date.now() - 120000
+  },
+  {
+    id: 'demo-claude-37',
+    displayName: 'Claude 3.7 Sonnet (演示)',
+    modelName: 'anthropic/claude-3.7-sonnet',
+    baseUrl: 'https://openrouter.ai/api/v1',
+    apiKey: 'sk-or-v1-demo-claude-7766eeff',
+    source: 'OpenRouter',
+    quota: '$12.80 余额',
+    notes: '内置演示模型：代码与长文推理优秀',
+    isDemo: true,
+    demoProfile: { ttft: 480, tps: 66, hasThinking: true },
+    status: 'online',
+    lastTtft: 475,
+    lastTps: 66.2,
+    lastError: '',
+    lastChecked: Date.now() - 120000
+  },
+  {
+    id: 'demo-qwen-72b',
+    displayName: 'Qwen2.5-72B (演示)',
+    modelName: 'Qwen/Qwen2.5-72B-Instruct',
+    baseUrl: 'https://api.siliconflow.cn/v1',
+    apiKey: 'sk-demo-siliconflow-11223344',
+    source: '硅基流动',
+    quota: '免费 / 2000万 Tokens',
+    notes: '内置演示模型：首字快、吞吐高',
+    isDemo: true,
+    demoProfile: { ttft: 210, tps: 115, hasThinking: false },
+    status: 'online',
+    lastTtft: 214,
+    lastTps: 114.6,
+    lastError: '',
+    lastChecked: Date.now() - 120000
+  }
+];
+
+function ensureDataFile() {
+  if (!fs.existsSync(DATA_DIR)) {
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+  }
+  if (!fs.existsSync(DATA_FILE)) {
+    writeModels(DEFAULT_MODELS);
+  }
+}
+
+function readModels() {
+  ensureDataFile();
+  try {
+    const raw = fs.readFileSync(DATA_FILE, 'utf8');
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch (err) {
+    console.error('[OmniDesk] 读取 models.json 失败，尝试从备份恢复:', err.message);
+    if (fs.existsSync(BACKUP_FILE)) {
+      try {
+        const bak = JSON.parse(fs.readFileSync(BACKUP_FILE, 'utf8'));
+        if (Array.isArray(bak)) return bak;
+      } catch (_) {}
+    }
+    return [];
+  }
+}
+
+function writeModels(models) {
+  if (!fs.existsSync(DATA_DIR)) {
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+  }
+  const content = JSON.stringify(models, null, 2);
+  const tmpFile = `${DATA_FILE}.tmp.${process.pid}.${Date.now()}`;
+  fs.writeFileSync(tmpFile, content, 'utf8');
+  if (fs.existsSync(DATA_FILE)) {
+    try {
+      fs.copyFileSync(DATA_FILE, BACKUP_FILE);
+    } catch (_) {}
+  }
+  fs.renameSync(tmpFile, DATA_FILE);
+}
+
+function readExamples() {
+  if (!fs.existsSync(EXAMPLES_FILE)) return [];
+  try {
+    const parsed = JSON.parse(fs.readFileSync(EXAMPLES_FILE, 'utf8'));
+    return Array.isArray(parsed) ? parsed : [];
+  } catch (_) {
+    return [];
+  }
+}
+
+function writeExamples(examples) {
+  if (!fs.existsSync(DATA_DIR)) {
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+  }
+  const tmpFile = `${EXAMPLES_FILE}.tmp.${process.pid}.${Date.now()}`;
+  fs.writeFileSync(tmpFile, JSON.stringify(examples, null, 2), 'utf8');
+  fs.renameSync(tmpFile, EXAMPLES_FILE);
+}
+
+function readVpnSubs() {
+  if (!fs.existsSync(VPN_SUBS_FILE)) return [];
+  try {
+    const parsed = JSON.parse(fs.readFileSync(VPN_SUBS_FILE, 'utf8'));
+    return Array.isArray(parsed) ? parsed : [];
+  } catch (_) {
+    return [];
+  }
+}
+
+function writeVpnSubs(subs) {
+  if (!fs.existsSync(DATA_DIR)) {
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+  }
+  const tmpFile = `${VPN_SUBS_FILE}.tmp.${process.pid}.${Date.now()}`;
+  fs.writeFileSync(tmpFile, JSON.stringify(subs, null, 2), 'utf8');
+  fs.renameSync(tmpFile, VPN_SUBS_FILE);
+}
+
+function readJsonArrayFile(filePath) {
+  if (!fs.existsSync(filePath)) return [];
+  try {
+    const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+    return Array.isArray(parsed) ? parsed : [];
+  } catch (_) {
+    return [];
+  }
+}
+
+function writeJsonArrayFile(filePath, arr) {
+  if (!fs.existsSync(DATA_DIR)) {
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+  }
+  const tmpFile = `${filePath}.tmp.${process.pid}.${Date.now()}`;
+  fs.writeFileSync(tmpFile, JSON.stringify(arr, null, 2), 'utf8');
+  fs.renameSync(tmpFile, filePath);
+}
+
+function readSettings() {
+  const defaults = {
+    assistantModelId: '',
+    imageSearchUseProxy: false,
+    vault: {
+      enabled: false,
+      salt: '',
+      verifyToken: '',
+      autoLockSeconds: 15
+    }
+  };
+  if (!fs.existsSync(SETTINGS_FILE)) return defaults;
+  try {
+    const parsed = JSON.parse(fs.readFileSync(SETTINGS_FILE, 'utf8'));
+    if (!parsed || typeof parsed !== 'object') return defaults;
+    return {
+      ...defaults,
+      ...parsed,
+      vault: { ...defaults.vault, ...(parsed.vault && typeof parsed.vault === 'object' ? parsed.vault : {}) }
+    };
+  } catch (_) {
+    return defaults;
+  }
+}
+
+function writeSettings(settings) {
+  if (!fs.existsSync(DATA_DIR)) {
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+  }
+  const tmpFile = `${SETTINGS_FILE}.tmp.${process.pid}.${Date.now()}`;
+  fs.writeFileSync(tmpFile, JSON.stringify(settings, null, 2), 'utf8');
+  fs.renameSync(tmpFile, SETTINGS_FILE);
+}
+
+// =========================================================================
+// 方案 B：敏感字段加密金库（scrypt + AES-256-GCM）& 防 F12 服务端脱敏下发
+// =========================================================================
+const ENC_PREFIX = 'enc:v1:';
+const VAULT_VERIFY_PLAIN = 'OMNIDESK_VAULT_VERIFIED_V1';
+const LOCKED_PLACEHOLDER = '•••••••• (已锁定)';
+const MODEL_SENSITIVE_FIELDS = ['apiKey', 'baseUrl', 'modelName'];
+const VPN_SENSITIVE_FIELDS = ['username', 'password', 'subUrlDirect', 'subUrlProxy'];
+const SOFTWARE_SENSITIVE_FIELDS = ['account', 'licenseKey'];
+
+const vaultRuntime = {
+  key: null, // Buffer(32) 仅驻留内存，绝不落盘
+  unlockedUntil: 0
+};
+
+function deriveVaultKey(password, saltHex) {
+  return crypto.scryptSync(String(password), Buffer.from(saltHex, 'hex'), 32, { N: 16384, r: 8, p: 1 });
+}
+
+function encryptText(plain, key) {
+  const str = String(plain ?? '');
+  if (!str || str.startsWith(ENC_PREFIX)) return str;
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
+  const ct = Buffer.concat([cipher.update(str, 'utf8'), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  return `${ENC_PREFIX}${iv.toString('base64')}:${tag.toString('base64')}:${ct.toString('base64')}`;
+}
+
+function decryptText(val, key) {
+  const str = String(val ?? '');
+  if (!str.startsWith(ENC_PREFIX)) return str;
+  const parts = str.slice(ENC_PREFIX.length).split(':');
+  if (parts.length !== 3) throw new Error('密文格式异常');
+  const iv = Buffer.from(parts[0], 'base64');
+  const tag = Buffer.from(parts[1], 'base64');
+  const ct = Buffer.from(parts[2], 'base64');
+  const decipher = crypto.createDecipheriv('aes-256-gcm', key, iv);
+  decipher.setAuthTag(tag);
+  return Buffer.concat([decipher.update(ct), decipher.final()]).toString('utf8');
+}
+
+function isVaultEnabled() {
+  return Boolean(readSettings().vault?.enabled);
+}
+
+function lockVault() {
+  if (vaultRuntime.key) {
+    vaultRuntime.key.fill(0);
+    vaultRuntime.key = null;
+  }
+  vaultRuntime.unlockedUntil = 0;
+}
+
+function isVaultUnlocked() {
+  if (!isVaultEnabled()) return true;
+  if (!vaultRuntime.key) return false;
+  if (Date.now() > vaultRuntime.unlockedUntil) {
+    lockVault();
+    return false;
+  }
+  return true;
+}
+
+function touchVaultUnlock() {
+  if (!isVaultEnabled() || !vaultRuntime.key) return;
+  const sec = Math.max(10, Number(readSettings().vault?.autoLockSeconds) || 15);
+  vaultRuntime.unlockedUntil = Date.now() + sec * 1000;
+}
+
+function getVaultStatus() {
+  const s = readSettings();
+  const enabled = Boolean(s.vault?.enabled);
+  const autoLockSeconds = Math.max(10, Number(s.vault?.autoLockSeconds) || 15);
+  const unlocked = enabled ? isVaultUnlocked() : true;
+  const remainingSeconds = (enabled && unlocked)
+    ? Math.max(0, Math.ceil((vaultRuntime.unlockedUntil - Date.now()) / 1000))
+    : 0;
+  return { enabled, unlocked, autoLockSeconds, remainingSeconds };
+}
+
+function encryptRecordForDisk(rec, fields, key = vaultRuntime.key) {
+  if (!isVaultEnabled() || !key) return rec;
+  const out = { ...rec };
+  for (const f of fields) {
+    if (out[f]) out[f] = encryptText(out[f], key);
+  }
+  return out;
+}
+
+function decryptRecordFromDisk(rec, fields, key = vaultRuntime.key) {
+  if (!rec) return rec;
+  const out = { ...rec };
+  for (const f of fields) {
+    if (typeof out[f] === 'string' && out[f].startsWith(ENC_PREFIX)) {
+      if (!key) {
+        out[f] = LOCKED_PLACEHOLDER;
+      } else {
+        try { out[f] = decryptText(out[f], key); } catch (_) { out[f] = '[解密失败]'; }
+      }
+    }
+  }
+  return out;
+}
+
+function maskRecordForLockedClient(rec, fields) {
+  const out = { ...rec };
+  for (const f of fields) {
+    if (out[f]) out[f] = LOCKED_PLACEHOLDER;
+  }
+  return out;
+}
+
+// 统一对外下发：若金库已锁定，后端直接下发脱敏占位符，彻底防止 F12 查看 DOM/Network 泄露
+function prepareListForClient(list, fields) {
+  if (!isVaultEnabled()) return list;
+  if (!isVaultUnlocked()) {
+    return list.map(item => maskRecordForLockedClient(item, fields));
+  }
+  return list.map(item => decryptRecordFromDisk(item, fields, vaultRuntime.key));
+}
+
+function encryptAllSensitiveStores(key) {
+  const models = readModels().map(m => encryptRecordForDisk(m, MODEL_SENSITIVE_FIELDS, key));
+  writeModels(models);
+  const vpns = readVpnSubs().map(v => encryptRecordForDisk(v, VPN_SENSITIVE_FIELDS, key));
+  writeVpnSubs(vpns);
+  const sws = readJsonArrayFile(SOFTWARE_FILE).map(s => encryptRecordForDisk(s, SOFTWARE_SENSITIVE_FIELDS, key));
+  writeJsonArrayFile(SOFTWARE_FILE, sws);
+}
+
+function decryptAllSensitiveStores(key) {
+  const models = readModels().map(m => decryptRecordFromDisk(m, MODEL_SENSITIVE_FIELDS, key));
+  writeModels(models);
+  const vpns = readVpnSubs().map(v => decryptRecordFromDisk(v, VPN_SENSITIVE_FIELDS, key));
+  writeVpnSubs(vpns);
+  const sws = readJsonArrayFile(SOFTWARE_FILE).map(s => decryptRecordFromDisk(s, SOFTWARE_SENSITIVE_FIELDS, key));
+  writeJsonArrayFile(SOFTWARE_FILE, sws);
+}
+
+function verifyPasswordAndDerive(password) {
+  const s = readSettings();
+  if (!s.vault?.enabled || !s.vault.salt || !s.vault.verifyToken) {
+    throw new Error('加密金库尚未启用');
+  }
+  const key = deriveVaultKey(password, s.vault.salt);
+  let check = '';
+  try {
+    check = decryptText(s.vault.verifyToken, key);
+  } catch (_) {
+    throw new Error('主密码错误');
+  }
+  if (check !== VAULT_VERIFY_PLAIN) {
+    throw new Error('主密码错误');
+  }
+  return key;
+}
+
+function getLocalDateStr(d = new Date()) {
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
+function getLocalDateTimeStr(d = new Date()) {
+  const hh = String(d.getHours()).padStart(2, '0');
+  const mm = String(d.getMinutes()).padStart(2, '0');
+  const ss = String(d.getSeconds()).padStart(2, '0');
+  return `${getLocalDateStr(d)} ${hh}:${mm}:${ss}`;
+}
+
+// 脱敏序列化附加信息，防止 API Key 写入日志
+function sanitizeLogMeta(meta) {
+  if (!meta || typeof meta !== 'object') return '';
+  const clean = {};
+  for (const [k, v] of Object.entries(meta)) {
+    if (/key|token|secret|authorization|password/i.test(k)) continue;
+    if (v !== undefined && v !== '') clean[k] = v;
+  }
+  return Object.keys(clean).length ? ' ' + JSON.stringify(clean) : '';
+}
+
+// 滚动操作日志写入（单文件上限 25MB，保留 1 份归档 app.log.1，总计严格 <= 50MB）
+function writeAppLog(level, category, message, meta = null) {
+  try {
+    if (!fs.existsSync(LOGS_DIR)) {
+      fs.mkdirSync(LOGS_DIR, { recursive: true });
+    }
+    const line = `[${getLocalDateTimeStr()}] [${level}] [${category}] ${message}${sanitizeLogMeta(meta)}\n`;
+    const lineBytes = Buffer.byteLength(line, 'utf8');
+
+    if (fs.existsSync(APP_LOG_FILE)) {
+      const stat = fs.statSync(APP_LOG_FILE);
+      if (stat.size + lineBytes > LOG_MAX_FILE_BYTES) {
+        if (fs.existsSync(APP_LOG_ARCHIVE)) {
+          try { fs.unlinkSync(APP_LOG_ARCHIVE); } catch (_) {}
+        }
+        try { fs.renameSync(APP_LOG_FILE, APP_LOG_ARCHIVE); } catch (_) {}
+      }
+    }
+    fs.appendFileSync(APP_LOG_FILE, line, 'utf8');
+  } catch (_) {
+    // 日志写入失败不应阻塞主业务
+  }
+}
+
+function getAppLogSizeBytes() {
+  let total = 0;
+  for (const f of [APP_LOG_FILE, APP_LOG_ARCHIVE]) {
+    try {
+      if (fs.existsSync(f)) total += fs.statSync(f).size;
+    } catch (_) {}
+  }
+  return total;
+}
+
+function uid(prefix = 'm') {
+  return prefix + '-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 7);
+}
+
+// 仅清理首尾空格、多余末尾斜杠并补全协议头，保留用户填写的完整路径
+function normalizeBaseUrl(url) {
+  let u = String(url || '').trim().replace(/\/+$/, '');
+  if (u && !/^https?:\/\//i.test(u)) u = 'https://' + u;
+  return u;
+}
+
+// 智能拼接上游实际请求地址，兼容填到 /v1 或直接填完整端点路径（chat/embeddings/rerank/images/audio）
+function buildUpstreamUrl(baseUrl, endpointPath) {
+  const clean = normalizeBaseUrl(baseUrl);
+  if (!clean) return '';
+  const ep = String(endpointPath || '').trim();
+  if (!ep) return clean;
+  // 如果用户输入已以目标 endpoint 结尾，原样使用不重复拼接
+  const escapedEp = ep.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  if (new RegExp(`${escapedEp}$`, 'i').test(clean)) {
+    // 防止 /completions 误匹配 /chat/completions
+    if (!(ep === '/completions' && /\/chat\/completions$/i.test(clean))) {
+      return clean;
+    }
+  }
+  const stripped = clean
+    .replace(/\/chat\/completions$/i, '')
+    .replace(/\/completions$/i, '')
+    .replace(/\/embeddings$/i, '')
+    .replace(/\/rerank$/i, '')
+    .replace(/\/images\/generations$/i, '')
+    .replace(/\/audio\/(speech|transcriptions)$/i, '');
+  return `${stripped}${ep}`;
+}
+
+// 提取用于查重的规范化 Base URL（忽略大小写、末尾斜杠和常见端点后缀）
+function getCanonicalBaseUrl(url) {
+  return normalizeBaseUrl(url)
+    .replace(/\/chat\/completions$/i, '')
+    .replace(/\/completions$/i, '')
+    .replace(/\/embeddings$/i, '')
+    .replace(/\/rerank$/i, '')
+    .replace(/\/images\/generations$/i, '')
+    .replace(/\/audio\/(speech|transcriptions)$/i, '')
+    .replace(/\/+$/, '')
+    .toLowerCase();
+}
+
+// 完全重复指纹：同规范化 URL + 同模型 ID + 同 API Key
+function getExactDuplicateFingerprint(item) {
+  const base = getCanonicalBaseUrl(item.baseUrl || '');
+  const model = String(item.modelName || '').trim().toLowerCase();
+  const key = String(item.apiKey || '').trim();
+  return `${base}||${model}||${key}`;
+}
+
+function sendJson(res, status, data) {
+  const body = JSON.stringify(data);
+  res.writeHead(status, {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Cache-Control': 'no-store'
+  });
+  res.end(body);
+}
+
+function readBodyBuffer(req, maxBytes = 50 * 1024 * 1024) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let total = 0;
+    req.on('data', (chunk) => {
+      total += chunk.length;
+      if (total > maxBytes) {
+        reject(new Error('请求体过大'));
+        req.destroy();
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on('end', () => resolve(Buffer.concat(chunks)));
+    req.on('error', reject);
+  });
+}
+
+async function readJsonBody(req) {
+  const buf = await readBodyBuffer(req);
+  if (!buf.length) return {};
+  return JSON.parse(buf.toString('utf8'));
+}
+
+// 读取当前系统代理（优先环境变量，其次 Windows 注册表 Internet Settings），缓存 5 秒
+let _proxyCache = { ts: 0, url: '' };
+function getSystemProxyUrl(forceRefresh = false) {
+  const now = Date.now();
+  if (!forceRefresh && now - _proxyCache.ts < 5000) return _proxyCache.url;
+
+  let detected =
+    process.env.HTTPS_PROXY ||
+    process.env.https_proxy ||
+    process.env.HTTP_PROXY ||
+    process.env.http_proxy ||
+    '';
+
+  if (!detected && process.platform === 'win32') {
+    try {
+      const regPath = 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings';
+      const enableOut = execFileSync('reg', ['query', regPath, '/v', 'ProxyEnable'], {
+        encoding: 'utf8',
+        windowsHide: true,
+        timeout: 1500
+      });
+      if (/ProxyEnable\s+REG_DWORD\s+0x1/i.test(enableOut)) {
+        const serverOut = execFileSync('reg', ['query', regPath, '/v', 'ProxyServer'], {
+          encoding: 'utf8',
+          windowsHide: true,
+          timeout: 1500
+        });
+        const m = serverOut.match(/ProxyServer\s+REG_SZ\s+(.+)/i);
+        if (m && m[1]) {
+          let raw = m[1].trim();
+          // 兼容 "http=127.0.0.1:7890;https=127.0.0.1:7890" 格式
+          if (raw.includes('=')) {
+            const httpsMatch = raw.match(/https=([^;\s]+)/i);
+            const httpMatch = raw.match(/http=([^;\s]+)/i);
+            raw = (httpsMatch && httpsMatch[1]) || (httpMatch && httpMatch[1]) || '';
+          }
+          detected = raw;
+        }
+      }
+    } catch (_) {
+      detected = '';
+    }
+  }
+
+  detected = String(detected || '').trim();
+  if (detected && !/^https?:\/\//i.test(detected)) {
+    detected = 'http://' + detected;
+  }
+  _proxyCache = { ts: now, url: detected };
+  return detected;
+}
+
+// 零依赖通过 HTTP 代理（支持 HTTPS CONNECT 隧道）发起流式请求
+function requestViaHttpProxy(targetUrlStr, { method = 'POST', headers = {}, body = null, proxyUrlStr, signal }) {
+  return new Promise((resolve, reject) => {
+    const targetUrl = new URL(targetUrlStr);
+    const proxyUrl = new URL(proxyUrlStr);
+    const isHttps = targetUrl.protocol === 'https:';
+    const targetPort = Number(targetUrl.port || (isHttps ? 443 : 80));
+    const proxyPort = Number(proxyUrl.port || (proxyUrl.protocol === 'https:' ? 443 : 80));
+
+    let settled = false;
+    let activeReq = null;
+    let activeSocket = null;
+
+    const cleanupAbort = () => {
+      if (signal) signal.removeEventListener('abort', onAbort);
+    };
+    const fail = (err) => {
+      if (settled) return;
+      settled = true;
+      cleanupAbort();
+      reject(err);
+    };
+    const onAbort = () => {
+      const abortErr = new Error('The operation was aborted');
+      abortErr.name = 'AbortError';
+      if (activeReq) activeReq.destroy();
+      if (activeSocket) activeSocket.destroy();
+      fail(abortErr);
+    };
+    if (signal) {
+      if (signal.aborted) return onAbort();
+      signal.addEventListener('abort', onAbort, { once: true });
+    }
+
+    const proxyHeaders = {};
+    if (proxyUrl.username || proxyUrl.password) {
+      const auth = Buffer.from(
+        `${decodeURIComponent(proxyUrl.username)}:${decodeURIComponent(proxyUrl.password)}`
+      ).toString('base64');
+      proxyHeaders['Proxy-Authorization'] = `Basic ${auth}`;
+    }
+
+    const bodyBuf = body == null ? null : Buffer.isBuffer(body) ? body : Buffer.from(body, 'utf8');
+    const reqHeaders = { ...headers };
+    if (bodyBuf) reqHeaders['Content-Length'] = bodyBuf.length;
+
+    if (!isHttps) {
+      // HTTP 上游直接通过代理绝对路径转发
+      const req = http.request(
+        {
+          host: proxyUrl.hostname,
+          port: proxyPort,
+          method,
+          path: targetUrl.href,
+          headers: { ...proxyHeaders, ...reqHeaders, Host: targetUrl.host }
+        },
+        (proxyRes) => {
+          settled = true;
+          resolve(proxyRes);
+        }
+      );
+      activeReq = req;
+      req.on('error', fail);
+      if (bodyBuf) req.write(bodyBuf);
+      req.end();
+      return;
+    }
+
+    // HTTPS 上游：先与代理建立 CONNECT 隧道，再在隧道上发起 HTTPS 请求
+    const connectReq = http.request({
+      host: proxyUrl.hostname,
+      port: proxyPort,
+      method: 'CONNECT',
+      path: `${targetUrl.hostname}:${targetPort}`,
+      headers: {
+        Host: `${targetUrl.hostname}:${targetPort}`,
+        ...proxyHeaders
+      }
+    });
+    activeReq = connectReq;
+
+    connectReq.on('connect', (connectRes, socket) => {
+      activeSocket = socket;
+      if (connectRes.statusCode !== 200) {
+        socket.destroy();
+        return fail(new Error(`系统代理 CONNECT 握手失败 (HTTP ${connectRes.statusCode})`));
+      }
+
+      const httpsReq = https.request(
+        {
+          socket,
+          servername: targetUrl.hostname,
+          method,
+          path: `${targetUrl.pathname}${targetUrl.search}`,
+          headers: {
+            Host: targetUrl.host,
+            ...reqHeaders
+          }
+        },
+        (upstreamRes) => {
+          settled = true;
+          resolve(upstreamRes);
+        }
+      );
+      activeReq = httpsReq;
+      httpsReq.on('error', fail);
+      if (bodyBuf) httpsReq.write(bodyBuf);
+      httpsReq.end();
+    });
+
+    connectReq.on('error', fail);
+    connectReq.end();
+  });
+}
+
+// 解析 subscription-userinfo 响应头（upload=..; download=..; total=..; expire=..）
+function parseSubscriptionUserinfo(headerVal) {
+  if (!headerVal) return null;
+  const result = {};
+  for (const part of String(headerVal).split(';')) {
+    const [k, v] = part.split('=').map(s => (s || '').trim());
+    if (k && v && !Number.isNaN(Number(v))) {
+      result[k.toLowerCase()] = Number(v);
+    }
+  }
+  if (!Object.keys(result).length) return null;
+  const fmtBytes = (b) => {
+    if (!b || b <= 0) return '0 B';
+    const units = ['B', 'KB', 'MB', 'GB', 'TB'];
+    let i = 0;
+    let val = b;
+    while (val >= 1024 && i < units.length - 1) { val /= 1024; i++; }
+    return `${val.toFixed(val >= 100 ? 1 : 2)} ${units[i]}`;
+  };
+  const upload = result.upload || 0;
+  const download = result.download || 0;
+  const total = result.total || 0;
+  const used = upload + download;
+  const remaining = Math.max(0, total - used);
+  const expireDate = result.expire ? getLocalDateStr(new Date(result.expire * 1000)) : '';
+  return {
+    upload,
+    download,
+    used,
+    total,
+    remaining,
+    usedText: fmtBytes(used),
+    totalText: fmtBytes(total),
+    remainingText: fmtBytes(remaining),
+    expireDate,
+    raw: headerVal
+  };
+}
+
+// 解析拉取到的 VPN 订阅内容（兼容 Clash YAML / Base64 节点列表 / 纯文本）
+function parseVpnSubscriptionContent(rawText) {
+  const trimmed = String(rawText || '').trim();
+  const protoRegex = /^(vmess|vless|trojan|ss|ssr|hysteria|hysteria2|hy2|tuic|socks|http|wireguard):\/\//i;
+
+  // 1. Clash YAML 检测
+  if (/^\s*proxies\s*:/m.test(trimmed) || (/^\s*port\s*:/m.test(trimmed) && /^\s*proxy-groups\s*:/m.test(trimmed))) {
+    const names = [];
+    const nameRegex = /^\s*-\s*\{?\s*name\s*:\s*['"]?([^'",}\r\n]+)['"]?/gm;
+    let m;
+    while ((m = nameRegex.exec(trimmed)) !== null && names.length < 300) {
+      names.push(m[1].trim());
+    }
+    return {
+      format: 'Clash YAML',
+      nodeCount: names.length,
+      nodes: names,
+      decodedText: trimmed
+    };
+  }
+
+  // 2. 明文多行节点协议链接
+  const plainLines = trimmed.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
+  const plainProtoLines = plainLines.filter(l => protoRegex.test(l));
+  if (plainProtoLines.length > 0) {
+    const nodes = plainProtoLines.slice(0, 300).map((line, i) => extractNodeDisplayName(line, i));
+    return {
+      format: '节点链接列表 (明文)',
+      nodeCount: plainProtoLines.length,
+      nodes,
+      decodedText: trimmed
+    };
+  }
+
+  // 3. 尝试 Base64 解码（常见 V2Ray / SSR / Shadowrocket 订阅格式）
+  const compact = trimmed.replace(/\s+/g, '');
+  if (compact.length >= 16 && /^[A-Za-z0-9+/=_-]+$/.test(compact)) {
+    try {
+      const normalized = compact.replace(/-/g, '+').replace(/_/g, '/');
+      const decoded = Buffer.from(normalized, 'base64').toString('utf8').trim();
+      const decLines = decoded.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
+      const decProtoLines = decLines.filter(l => protoRegex.test(l));
+      if (decProtoLines.length > 0) {
+        const nodes = decProtoLines.slice(0, 300).map((line, i) => extractNodeDisplayName(line, i));
+        return {
+          format: 'Base64 订阅 (已自动解码)',
+          nodeCount: decProtoLines.length,
+          nodes,
+          decodedText: decoded
+        };
+      }
+    } catch (_) {}
+  }
+
+  return {
+    format: '纯文本 / 其他格式',
+    nodeCount: 0,
+    nodes: [],
+    decodedText: trimmed
+  };
+}
+
+function extractNodeDisplayName(uri, idx) {
+  try {
+    if (/^vmess:\/\//i.test(uri)) {
+      const b64 = uri.slice(8).trim();
+      const obj = JSON.parse(Buffer.from(b64, 'base64').toString('utf8'));
+      if (obj && obj.ps) return `vmess · ${obj.ps}`;
+    }
+    const hashIdx = uri.indexOf('#');
+    if (hashIdx !== -1) {
+      const proto = uri.split('://')[0];
+      return `${proto} · ${decodeURIComponent(uri.slice(hashIdx + 1))}`;
+    }
+  } catch (_) {}
+  return `节点 #${idx + 1}: ${uri.slice(0, 48)}`;
+}
+
+// 拉取 VPN 订阅内容（支持直连或走 Windows 系统代理，自动跟随最多 5 次重定向）
+async function fetchVpnSubscription(urlStr, { useProxy = false, userAgent = 'ClashForWindows/0.20.39' } = {}) {
+  const startMs = Date.now();
+  const cleanUrl = normalizeBaseUrl(urlStr);
+  if (!cleanUrl) throw new Error('订阅地址不能为空');
+
+  const controller = new AbortController();
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, 20000);
+
+  let route = 'direct';
+  let proxyUrl = '';
+  if (useProxy) {
+    proxyUrl = getSystemProxyUrl(true);
+    if (!proxyUrl) {
+      clearTimeout(timer);
+      throw new Error('已勾选「通过代理拉取」，但未检测到开启的 Windows 系统代理或 HTTPS_PROXY 环境变量');
+    }
+    route = proxyUrl;
+  }
+
+  try {
+    let currentUrl = cleanUrl;
+    let status = 0;
+    let resHeaders = {};
+    let bodyBuf = Buffer.alloc(0);
+
+    for (let redirectCount = 0; redirectCount <= 5; redirectCount++) {
+      const reqHeaders = {
+        'User-Agent': userAgent || 'ClashForWindows/0.20.39',
+        Accept: '*/*'
+      };
+
+      if (useProxy) {
+        const proxyRes = await requestViaHttpProxy(currentUrl, {
+          method: 'GET',
+          headers: reqHeaders,
+          body: null,
+          proxyUrlStr: proxyUrl,
+          signal: controller.signal
+        });
+        status = proxyRes.statusCode || 0;
+        resHeaders = proxyRes.headers || {};
+        if ([301, 302, 303, 307, 308].includes(status) && resHeaders.location && redirectCount < 5) {
+          proxyRes.resume();
+          currentUrl = new URL(resHeaders.location, currentUrl).href;
+          continue;
+        }
+        const chunks = [];
+        let totalLen = 0;
+        for await (const chunk of proxyRes) {
+          totalLen += chunk.length;
+          if (totalLen <= 2 * 1024 * 1024) chunks.push(chunk);
+        }
+        bodyBuf = Buffer.concat(chunks);
+        break;
+      } else {
+        const r = await fetch(currentUrl, {
+          method: 'GET',
+          headers: reqHeaders,
+          redirect: 'follow',
+          signal: controller.signal
+        });
+        status = r.status;
+        resHeaders = {};
+        r.headers.forEach((v, k) => { resHeaders[k.toLowerCase()] = v; });
+        const arrBuf = await r.arrayBuffer();
+        bodyBuf = Buffer.from(arrBuf.slice(0, 2 * 1024 * 1024));
+        break;
+      }
+    }
+
+    clearTimeout(timer);
+    const ms = Date.now() - startMs;
+    const rawText = bodyBuf.toString('utf8');
+    const parsed = parseVpnSubscriptionContent(rawText);
+    const userinfo = parseSubscriptionUserinfo(resHeaders['subscription-userinfo']);
+
+    const maxPreview = 120000;
+    return {
+      ok: status >= 200 && status < 300,
+      status,
+      ms,
+      route,
+      sizeBytes: bodyBuf.length,
+      contentType: resHeaders['content-type'] || '',
+      userinfo,
+      format: parsed.format,
+      nodeCount: parsed.nodeCount,
+      nodes: parsed.nodes,
+      decodedText: parsed.decodedText.length > maxPreview
+        ? parsed.decodedText.slice(0, maxPreview) + '\n... (内容过长，已截断前 120KB)'
+        : parsed.decodedText,
+      rawText: rawText.length > maxPreview
+        ? rawText.slice(0, maxPreview) + '\n... (原始内容过长，已截断前 120KB)'
+        : rawText
+    };
+  } catch (err) {
+    clearTimeout(timer);
+    if (timedOut) {
+      throw new Error('拉取订阅超时 (20s 无响应)，可尝试切换直连/系统代理');
+    }
+    const causeMsg = err.cause ? (err.cause.message || err.cause.code || String(err.cause)) : '';
+    throw new Error(`拉取订阅失败: ${err.message}${causeMsg ? ` [${causeMsg}]` : ''}`);
+  }
+}
+
+// 通用带代理支持的 GET/POST 请求工具（返回 { status, headers, buffer }）
+async function httpRequestBuffer(urlStr, { method = 'GET', headers = {}, body = null, useProxy = false, timeoutMs = 25000, maxBytes = 15 * 1024 * 1024 } = {}) {
+  const controller = new AbortController();
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, timeoutMs);
+
+  let proxyUrl = '';
+  if (useProxy) {
+    proxyUrl = getSystemProxyUrl(true);
+    if (!proxyUrl) {
+      clearTimeout(timer);
+      throw new Error('已开启走系统代理，但未检测到开启的 Windows 系统代理或 HTTPS_PROXY');
+    }
+  }
+
+  try {
+    let currentUrl = urlStr;
+    for (let i = 0; i <= 5; i++) {
+      if (useProxy) {
+        const proxyRes = await requestViaHttpProxy(currentUrl, {
+          method,
+          headers,
+          body,
+          proxyUrlStr: proxyUrl,
+          signal: controller.signal
+        });
+        const status = proxyRes.statusCode || 0;
+        const resHeaders = proxyRes.headers || {};
+        if ([301, 302, 303, 307, 308].includes(status) && resHeaders.location && i < 5) {
+          proxyRes.resume();
+          currentUrl = new URL(resHeaders.location, currentUrl).href;
+          continue;
+        }
+        const chunks = [];
+        let total = 0;
+        for await (const chunk of proxyRes) {
+          total += chunk.length;
+          if (total > maxBytes) throw new Error('响应内容超过最大限制');
+          chunks.push(chunk);
+        }
+        clearTimeout(timer);
+        return { status, headers: resHeaders, buffer: Buffer.concat(chunks) };
+      } else {
+        const r = await fetch(currentUrl, {
+          method,
+          headers,
+          body,
+          redirect: 'follow',
+          signal: controller.signal
+        });
+        const resHeaders = {};
+        r.headers.forEach((v, k) => { resHeaders[k.toLowerCase()] = v; });
+        const arrBuf = await r.arrayBuffer();
+        if (arrBuf.byteLength > maxBytes) throw new Error('响应内容超过最大限制');
+        clearTimeout(timer);
+        return { status: r.status, headers: resHeaders, buffer: Buffer.from(arrBuf) };
+      }
+    }
+    throw new Error('重定向次数过多');
+  } catch (err) {
+    clearTimeout(timer);
+    if (timedOut) throw new Error(`请求超时 (${Math.round(timeoutMs / 1000)}s)`);
+    throw err;
+  }
+}
+
+// 从模型返回文本中稳健提取 JSON 对象（自动剥离 <think> 和 markdown 代码块）
+function extractJsonObjectFromText(rawText) {
+  let s = String(rawText || '').trim();
+  s = s.replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
+  const fence = s.match(/```(?:json)?\s*([\s\S]*?)```/i);
+  if (fence && fence[1]) s = fence[1].trim();
+  try {
+    return JSON.parse(s);
+  } catch (_) {
+    const first = s.indexOf('{');
+    const last = s.lastIndexOf('}');
+    if (first !== -1 && last > first) {
+      return JSON.parse(s.slice(first, last + 1));
+    }
+    throw new Error('AI 返回的内容不是合法 JSON：' + s.slice(0, 180));
+  }
+}
+
+// AI 助手结构化提取（支持 model / vpn / software / asset 四个模块）
+async function callAssistantExtract(target, inputText, overrideModelId = '') {
+  const settings = readSettings();
+  const modelId = overrideModelId || settings.assistantModelId;
+  if (!modelId) {
+    throw new Error('请先在左侧「配置管理」中选择一个已有的对话模型作为 AI 助手');
+  }
+  let model = readModels().find(m => m.id === modelId);
+  if (!model) {
+    throw new Error('已配置的 AI 助手模型不存在，请在「配置管理」重新选择');
+  }
+  if (isVaultEnabled()) {
+    if (!isVaultUnlocked()) throw new Error('加密金库已锁定，请先输入主密码解锁后再使用 AI 助手');
+    model = decryptRecordFromDisk(model, MODEL_SENSITIVE_FIELDS, vaultRuntime.key);
+  }
+  if (model.isDemo) {
+    throw new Error('演示模型无法执行真实 AI 提取，请在「配置管理」选择真实可用的对话模型');
+  }
+
+  const today = getLocalDateStr();
+  const schemas = {
+    model: `提取 AI 模型 API 配置信息，严格输出 JSON 对象，字段如下（未提及的字段填空字符串 ""，布尔值默认 false）：
+{
+  "displayName": "简短易读的显示名字，如 DeepSeek-R1",
+  "modelType": "仅限 chat|vision|embedding|rerank|image|tts|stt 之一，默认 chat",
+  "modelName": "真实调用的 Model ID",
+  "baseUrl": "API Base URL（含协议头）",
+  "apiKey": "API Key",
+  "source": "来源平台名，如 DeepSeek 官方 / 硅基流动 / 电信",
+  "sourceUrl": "平台控制台或来源网址（可选）",
+  "quota": "额度或余额描述",
+  "createdAt": "YYYY-MM-DD，默认 ${today}",
+  "expiresAt": "YYYY-MM-DD，没有则空字符串",
+  "notes": "其他备注信息"
+}`,
+    vpn: `提取 VPN 机场订阅信息，严格输出 JSON 对象，字段如下（未提及填空字符串 ""）：
+{
+  "airportName": "机场名称",
+  "airportUrl": "机场官网地址 URL",
+  "accountLabel": "账号或套餐标识，如 主号-月付",
+  "username": "登录用户名或邮箱（可选）",
+  "password": "登录密码（可选）",
+  "subUrlDirect": "国内可用的订阅地址 URL",
+  "subUrlProxy": "代理可用的订阅地址 URL",
+  "createdAt": "YYYY-MM-DD，默认 ${today}",
+  "expiresAt": "到期日 YYYY-MM-DD",
+  "renewCycle": "仅限 manual|monthly|quarterly|halfyearly|yearly 之一",
+  "nextRenewAt": "下次续费日期 YYYY-MM-DD",
+  "price": "价格描述，如 ¥15/月",
+  "couponCode": "优惠码",
+  "notes": "套餐流量等备注"
+}`,
+    software: `提取软件订阅或买断购买记录，严格输出 JSON 对象，字段如下（未提及填空字符串 ""）：
+{
+  "name": "软件名称",
+  "category": "仅限 开发工具|AI 效率|效率工具|影音设计|云存储|系统安全|其他 之一",
+  "planType": "仅限 subscription|lifetime 之一（周期订阅或一次性买断）",
+  "billingCycle": "仅限 monthly|quarterly|yearly|once 之一",
+  "currency": "仅限 ¥|$ 之一",
+  "price": 0,
+  "purchaseDate": "购买日期 YYYY-MM-DD，默认 ${today}",
+  "expiresAt": "到期或下次续费日 YYYY-MM-DD（买断留空）",
+  "account": "绑定账号或邮箱",
+  "licenseKey": "激活码或 License Key",
+  "websiteUrl": "官网或账单地址",
+  "autoRenew": false,
+  "status": "active",
+  "notes": "备注"
+}`,
+    asset: `提取实物购买记录与物品待办信息，严格输出 JSON 对象，字段如下（未提及填空字符串 ""）：
+{
+  "name": "物品完整型号名称，如 iPhone 16 Pro Max 256G / 理想 L6 Pro",
+  "category": "仅限 数码电子|汽车出行|家电家居|摄影影音|穿戴配饰|其他 之一",
+  "owner": "持有人，未提及默认填 我",
+  "location": "存放位置，如 书房桌面 / 地下车库",
+  "price": 0,
+  "purchaseDate": "购买日期 YYYY-MM-DD（结合今天 ${today} 推算相对时间）",
+  "warrantyUntil": "质保到期日 YYYY-MM-DD（没有留空）",
+  "lifespanYears": 3,
+  "status": "仅限 using|idle|sold 之一，默认 using",
+  "notes": "颜色、配置、序列号、购买渠道等备注",
+  "imageSearchQuery": "用于搜索该物品高清官图/实拍图的精准搜索词（如 iPhone 16 Pro Max desert titanium official）",
+  "todos": [
+    { "title": "提到的保养/保险/年检/配件等待办事项", "dueDate": "YYYY-MM-DD 或空字符串" }
+  ]
+}`
+  };
+
+  const schemaPrompt = schemas[target];
+  if (!schemaPrompt) throw new Error('不支持的提取目标类型');
+
+  const upstreamUrl = buildUpstreamUrl(model.baseUrl, '/chat/completions');
+  const payload = {
+    model: model.modelName,
+    messages: [
+      {
+        role: 'system',
+        content: `你是一个精准的结构化信息提取助手。今天日期是 ${today}。请从用户提供的自然语言或杂乱文本中提取信息，严格只返回一个合法的 JSON 对象，不要包含任何多余解释文字。\n${schemaPrompt}`
+      },
+      { role: 'user', content: String(inputText || '').trim() }
+    ],
+    temperature: 0.1,
+    max_tokens: 1500,
+    stream: false
+  };
+
+  const startMs = Date.now();
+  const resp = await httpRequestBuffer(upstreamUrl, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${model.apiKey}`
+    },
+    body: JSON.stringify(payload),
+    useProxy: Boolean(model.useProxy),
+    timeoutMs: 35000
+  });
+
+  const text = resp.buffer.toString('utf8');
+  if (resp.status < 200 || resp.status >= 300) {
+    throw new Error(`AI 助手请求失败 (HTTP ${resp.status}): ${text.slice(0, 260)}`);
+  }
+  let data;
+  try { data = JSON.parse(text); } catch (_) {
+    throw new Error('AI 助手返回了非 JSON 响应：' + text.slice(0, 200));
+  }
+  const content = data?.choices?.[0]?.message?.content || '';
+  if (!content) throw new Error('AI 助手返回内容为空');
+
+  const extracted = extractJsonObjectFromText(content);
+  writeAppLog('INFO', 'AI_EXTRACT', `AI 结构化提取完成 (${target})`, {
+    model: model.displayName,
+    ms: Date.now() - startMs
+  });
+  return { extracted, modelName: model.displayName, ms: Date.now() - startMs };
+}
+
+// 随手记 AI 优化输入（润色整理 / 转待办 / 精简要点 / 推荐标签）
+async function callAssistantOptimizeMemo(inputText, mode = 'polish') {
+  const settings = readSettings();
+  const modelId = settings.assistantModelId;
+  if (!modelId) {
+    throw new Error('请先在左侧「配置管理」中选择一个可用的对话模型作为 AI 助手');
+  }
+  let model = readModels().find(m => m.id === modelId);
+  if (!model) {
+    throw new Error('已配置的 AI 助手模型不存在，请在「配置管理」重新选择');
+  }
+  if (isVaultEnabled()) {
+    if (!isVaultUnlocked()) throw new Error('加密金库已锁定，请先输入主密码解锁后再使用 AI 助手');
+    model = decryptRecordFromDisk(model, MODEL_SENSITIVE_FIELDS, vaultRuntime.key);
+  }
+  if (model.isDemo) {
+    throw new Error('演示模型无法执行真实 AI 优化，请在「配置管理」选择真实对话模型');
+  }
+
+  const modePrompts = {
+    polish: '请帮我润色并整理下面这段随手记：保持原意与个人口吻，理顺表达使其更清晰简洁；如果里面包含待办/计划，整理为 Markdown 的 "- [ ] 事项" 格式；最后在末尾补充 1~3 个贴切的 #标签。只输出整理后的正文，不要额外客套话。',
+    todo: '请将下面这段文字中的行动项和计划，整理为清晰的 Markdown 待办清单（每行以 "- [ ] " 开头），并在末尾补充 1~3 个贴切的 #标签。只输出待办内容，不要多余解释。',
+    summary: '请将下面这段随手记精简提炼为核心要点（使用简短的 Markdown 列表），并在末尾补充 1~3 个 #标签。只输出提炼后的内容。',
+    tags: '请根据下面这段随手记的内容，仅推荐 2~5 个最贴切的简短 #标签（例如 #工作 #想法/AI），用空格分隔，不要输出其他任何文字。'
+  };
+  const sysPrompt = modePrompts[mode] || modePrompts.polish;
+  const upstreamUrl = buildUpstreamUrl(model.baseUrl, '/chat/completions');
+  const payload = {
+    model: model.modelName,
+    messages: [
+      { role: 'system', content: sysPrompt },
+      { role: 'user', content: String(inputText || '').trim() }
+    ],
+    temperature: 0.3,
+    max_tokens: 1500,
+    stream: false
+  };
+
+  const startMs = Date.now();
+  const resp = await httpRequestBuffer(upstreamUrl, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${model.apiKey}`
+    },
+    body: JSON.stringify(payload),
+    useProxy: Boolean(model.useProxy),
+    timeoutMs: 35000
+  });
+  const text = resp.buffer.toString('utf8');
+  if (resp.status < 200 || resp.status >= 300) {
+    throw new Error(`AI 优化请求失败 (HTTP ${resp.status}): ${text.slice(0, 240)}`);
+  }
+  let data;
+  try { data = JSON.parse(text); } catch (_) {
+    throw new Error('AI 助手返回了非 JSON 响应');
+  }
+  let content = String(data?.choices?.[0]?.message?.content || '').trim();
+  content = content.replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
+  if (!content) throw new Error('AI 助手返回内容为空');
+
+  writeAppLog('INFO', 'AI_MEMO', `随手记 AI 优化完成 (${mode})`, { model: model.displayName, ms: Date.now() - startMs });
+  return { result: content, modelName: model.displayName, ms: Date.now() - startMs };
+}
+
+// 使用 Bing 图片搜索获取物品高清候选图片（国内直连可用，零外部依赖）
+async function searchProductImages(query, useProxy = false) {
+  const q = String(query || '').trim();
+  if (!q) throw new Error('搜索关键词不能为空');
+  const searchUrl = `https://cn.bing.com/images/async?q=${encodeURIComponent(q)}&first=0&count=14&mmasync=1`;
+  const resp = await httpRequestBuffer(searchUrl, {
+    method: 'GET',
+    headers: {
+      'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+      'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8'
+    },
+    useProxy,
+    timeoutMs: 15000
+  });
+  const html = resp.buffer.toString('utf8');
+  const results = [];
+  const seen = new Set();
+
+  // 解析 Bing HTML 中 m="{...}" 属性里的 murl / turl / t
+  const attrRegex = /\bm="([^"]+)"/g;
+  let m;
+  while ((m = attrRegex.exec(html)) !== null && results.length < 8) {
+    try {
+      const decoded = m[1]
+        .replace(/&quot;/g, '"')
+        .replace(/&amp;/g, '&')
+        .replace(/&#39;/g, "'");
+      const meta = JSON.parse(decoded);
+      const imgUrl = meta.murl || '';
+      if (!imgUrl || !/^https?:\/\//i.test(imgUrl) || seen.has(imgUrl)) continue;
+      seen.add(imgUrl);
+      results.push({
+        url: imgUrl,
+        thumb: meta.turl || imgUrl,
+        title: meta.t || q
+      });
+    } catch (_) {}
+  }
+  writeAppLog('INFO', 'ASSET_IMG', '搜索物品高清图片', { query: q, count: results.length, useProxy });
+  return results;
+}
+
+// 下载远程高清图片并保存到本地 data/uploads/ 目录
+async function downloadImageToUploads(imageUrl, useProxy = false) {
+  const cleanUrl = normalizeBaseUrl(imageUrl);
+  if (!cleanUrl || !/^https?:\/\//i.test(cleanUrl)) {
+    throw new Error('无效的图片地址');
+  }
+  const uObj = new URL(cleanUrl);
+  const resp = await httpRequestBuffer(cleanUrl, {
+    method: 'GET',
+    headers: {
+      'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+      Referer: `${uObj.protocol}//${uObj.host}/`,
+      Accept: 'image/avif,image/webp,image/apng,image/*,*/*;q=0.8'
+    },
+    useProxy,
+    timeoutMs: 20000,
+    maxBytes: 15 * 1024 * 1024
+  });
+  if (resp.status < 200 || resp.status >= 300) {
+    throw new Error(`下载图片失败 (HTTP ${resp.status})`);
+  }
+  const ct = String(resp.headers['content-type'] || '').toLowerCase();
+  if (!ct.includes('image/') && resp.buffer.length < 256) {
+    throw new Error('目标地址返回的不是有效图片文件');
+  }
+  let ext = 'jpg';
+  if (ct.includes('png')) ext = 'png';
+  else if (ct.includes('webp')) ext = 'webp';
+  else if (ct.includes('gif')) ext = 'gif';
+  else {
+    const extMatch = uObj.pathname.match(/\.(png|jpg|jpeg|webp|gif)$/i);
+    if (extMatch) ext = extMatch[1].toLowerCase() === 'jpeg' ? 'jpg' : extMatch[1].toLowerCase();
+  }
+  if (!fs.existsSync(UPLOADS_DIR)) fs.mkdirSync(UPLOADS_DIR, { recursive: true });
+  const fileName = `asset-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}.${ext}`;
+  fs.writeFileSync(path.join(UPLOADS_DIR, fileName), resp.buffer);
+  writeAppLog('INFO', 'ASSET_IMG', '自动下载高清图片到本地', { fileName, sizeKB: Math.round(resp.buffer.length / 1024), useProxy });
+  return { url: `/api/uploads/${fileName}`, fileName, sizeKB: Math.round(resp.buffer.length / 1024) };
+}
+
+// 从 Memo 正文中自动提取 #标签（支持中文、英文、数字、下划线和 / 嵌套标签）
+function extractMemoTags(content) {
+  const tags = new Set();
+  const str = String(content || '');
+  // 排除代码块里的 # 注释
+  const withoutCode = str.replace(/```[\s\S]*?```/g, '');
+  const re = /(?:^|[\s\u3000])#([^\s#`'"<>()[\]{}.,;:!?，。；：！？]+)/g;
+  let m;
+  while ((m = re.exec(withoutCode)) !== null) {
+    const t = m[1].replace(/\/+$/, '').trim();
+    if (t && !/^\d+$/.test(t)) tags.add(t);
+  }
+  return Array.from(tags);
+}
+
+function resolveUpstreamCredentials(meta) {
+  if (meta.modelId) {
+    const models = readModels();
+    let found = models.find((m) => m.id === meta.modelId);
+    if (found) {
+      if (isVaultEnabled()) {
+        if (!isVaultUnlocked()) {
+          const err = new Error('加密金库已锁定，请先输入主密码解锁后再调用模型');
+          err.statusCode = 423;
+          throw err;
+        }
+        found = decryptRecordFromDisk(found, MODEL_SENSITIVE_FIELDS, vaultRuntime.key);
+      }
+      return {
+        baseUrl: normalizeBaseUrl(meta.baseUrl && meta.baseUrl !== LOCKED_PLACEHOLDER ? meta.baseUrl : found.baseUrl),
+        apiKey: (meta.apiKey && meta.apiKey !== LOCKED_PLACEHOLDER) ? meta.apiKey : found.apiKey,
+        modelName: found.modelName,
+        useProxy: meta.useProxy !== undefined ? Boolean(meta.useProxy) : Boolean(found.useProxy)
+      };
+    }
+  }
+  return {
+    baseUrl: normalizeBaseUrl(meta.baseUrl || ''),
+    apiKey: meta.apiKey || '',
+    useProxy: Boolean(meta.useProxy)
+  };
+}
+
+async function handleProxyRequest(req, res, endpointPath) {
+  const startMs = Date.now();
+  const abortController = new AbortController();
+  let upstreamUrl = '';
+  let targetModelName = '';
+  let routeLabel = 'direct';
+  let timedOut = false;
+  // 注意：Node.js 18+ 中 req 读完请求体即触发 close，监听客户端断开必须监听 res 的 close 事件
+  res.on('close', () => {
+    if (!res.writableEnded) abortController.abort();
+  });
+
+  // 等待上游响应头超时保护（25 秒）
+  const connectTimer = setTimeout(() => {
+    timedOut = true;
+    abortController.abort();
+  }, 25000);
+
+  try {
+    let headers = {};
+    let body = null;
+    let useProxy = false;
+
+    if (endpointPath === '/audio/transcriptions') {
+      const modelId = req.headers['x-model-id'] || '';
+      const rawBase = req.headers['x-base-url'] || '';
+      const rawKey = req.headers['x-api-key'] || '';
+      const rawUseProxy = req.headers['x-use-proxy'];
+      const creds = resolveUpstreamCredentials({
+        modelId,
+        baseUrl: rawBase,
+        apiKey: rawKey,
+        useProxy: rawUseProxy !== undefined ? rawUseProxy === 'true' : undefined
+      });
+      if (!creds.baseUrl) {
+        clearTimeout(connectTimer);
+        return sendJson(res, 400, { error: '缺少 API Base URL' });
+      }
+      upstreamUrl = buildUpstreamUrl(creds.baseUrl, endpointPath);
+      useProxy = creds.useProxy;
+      headers = {
+        Authorization: `Bearer ${creds.apiKey}`,
+        'Content-Type': req.headers['content-type'] || 'multipart/form-data'
+      };
+      body = await readBodyBuffer(req);
+    } else {
+      const data = await readJsonBody(req);
+      const creds = resolveUpstreamCredentials({
+        modelId: data.modelId,
+        baseUrl: data.baseUrl,
+        apiKey: data.apiKey,
+        useProxy: data.useProxy
+      });
+      if (!creds.baseUrl) {
+        clearTimeout(connectTimer);
+        return sendJson(res, 400, { error: '缺少 API Base URL' });
+      }
+      upstreamUrl = buildUpstreamUrl(creds.baseUrl, endpointPath);
+      useProxy = creds.useProxy;
+      targetModelName = String(data.payload?.model || '');
+      headers = {
+        Authorization: `Bearer ${creds.apiKey}`,
+        'Content-Type': 'application/json'
+      };
+      body = JSON.stringify(data.payload || {});
+    }
+
+    if (useProxy) {
+      const proxyUrl = getSystemProxyUrl(true);
+      if (!proxyUrl) {
+        clearTimeout(connectTimer);
+        writeAppLog('WARN', 'PROXY', '系统代理未开启，拒绝转发', { endpoint: endpointPath, upstreamUrl, model: targetModelName });
+        return sendJson(res, 400, {
+          error: '已勾选「走系统代理」，但未检测到开启的 Windows 系统代理或 HTTPS_PROXY 环境变量',
+          upstreamUrl
+        });
+      }
+      routeLabel = `proxy(${proxyUrl})`;
+      const proxyRes = await requestViaHttpProxy(upstreamUrl, {
+        method: 'POST',
+        headers,
+        body,
+        proxyUrlStr: proxyUrl,
+        signal: abortController.signal
+      });
+      clearTimeout(connectTimer);
+
+      const status = proxyRes.statusCode || 502;
+      const contentType = proxyRes.headers['content-type'] || 'application/octet-stream';
+      res.writeHead(status, {
+        'Content-Type': contentType,
+        'Cache-Control': 'no-cache',
+        'X-Accel-Buffering': 'no',
+        'X-Upstream-Url': upstreamUrl,
+        'X-Proxy-Used': proxyUrl
+      });
+      proxyRes.on('end', () => {
+        writeAppLog(status >= 400 ? 'WARN' : 'INFO', 'PROXY', `代理调用完成`, {
+          endpoint: endpointPath,
+          model: targetModelName,
+          upstreamUrl,
+          route: routeLabel,
+          status,
+          ms: Date.now() - startMs
+        });
+      });
+      proxyRes.on('error', (err) => {
+        if (!res.writableEnded) res.end();
+        if (err.name !== 'AbortError') {
+          console.error('[Proxy Stream Error]', err.message);
+          writeAppLog('ERROR', 'PROXY', `流式传输中断: ${err.message}`, { endpoint: endpointPath, upstreamUrl, route: routeLabel });
+        }
+      });
+      proxyRes.pipe(res);
+      return;
+    }
+
+    const upstreamRes = await fetch(upstreamUrl, {
+      method: 'POST',
+      headers,
+      body,
+      signal: abortController.signal
+    });
+    clearTimeout(connectTimer);
+
+    const contentType = upstreamRes.headers.get('content-type') || 'application/octet-stream';
+    res.writeHead(upstreamRes.status, {
+      'Content-Type': contentType,
+      'Cache-Control': 'no-cache',
+      'X-Accel-Buffering': 'no',
+      'X-Upstream-Url': upstreamUrl,
+      'X-Proxy-Used': 'direct'
+    });
+
+    if (!upstreamRes.body) {
+      res.end();
+      writeAppLog(upstreamRes.status >= 400 ? 'WARN' : 'INFO', 'PROXY', '代理调用完成', {
+        endpoint: endpointPath,
+        model: targetModelName,
+        upstreamUrl,
+        route: routeLabel,
+        status: upstreamRes.status,
+        ms: Date.now() - startMs
+      });
+      return;
+    }
+
+    const nodeStream = Readable.fromWeb(upstreamRes.body);
+    nodeStream.on('end', () => {
+      writeAppLog(upstreamRes.status >= 400 ? 'WARN' : 'INFO', 'PROXY', '代理调用完成', {
+        endpoint: endpointPath,
+        model: targetModelName,
+        upstreamUrl,
+        route: routeLabel,
+        status: upstreamRes.status,
+        ms: Date.now() - startMs
+      });
+    });
+    nodeStream.on('error', (err) => {
+      if (!res.writableEnded) res.end();
+      if (err.name !== 'AbortError') {
+        console.error('[Proxy Stream Error]', err.message);
+        writeAppLog('ERROR', 'PROXY', `流式传输中断: ${err.message}`, { endpoint: endpointPath, upstreamUrl, route: routeLabel });
+      }
+    });
+    nodeStream.pipe(res);
+  } catch (err) {
+    clearTimeout(connectTimer);
+    if (err.name === 'AbortError' && !timedOut) {
+      writeAppLog('INFO', 'PROXY', '客户端取消请求', { endpoint: endpointPath, model: targetModelName, upstreamUrl, ms: Date.now() - startMs });
+      return;
+    }
+    const causeMsg = err.cause ? (err.cause.message || err.cause.code || String(err.cause)) : '';
+    const detail = err.statusCode === 423
+      ? err.message
+      : timedOut
+      ? `连接上游超时 (25s) -> ${upstreamUrl}`
+      : `代理请求上游失败 (${upstreamUrl || '未知地址'}): ${err.message}${causeMsg ? ` [${causeMsg}]` : ''}`;
+    writeAppLog('ERROR', 'PROXY', detail, { endpoint: endpointPath, model: targetModelName, route: routeLabel, ms: Date.now() - startMs });
+    if (!res.headersSent) {
+      sendJson(res, err.statusCode || (timedOut ? 504 : 502), { error: detail, upstreamUrl });
+    } else if (!res.writableEnded) {
+      res.end();
+    }
+  }
+}
+
+const MIME_TYPES = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'application/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
+  '.gif': 'image/gif',
+  '.ico': 'image/x-icon',
+  '.pdf': 'application/pdf',
+  '.txt': 'text/plain; charset=utf-8',
+  '.md': 'text/markdown; charset=utf-8',
+  '.zip': 'application/zip',
+  '.mp3': 'audio/mpeg',
+  '.wav': 'audio/wav',
+  '.mp4': 'video/mp4'
+};
+
+function serveStatic(req, res, pathname) {
+  let relPath = pathname === '/' ? '/index.html' : pathname;
+  relPath = path.normalize(relPath).replace(/^(\.\.[/\\])+/, '');
+  const fullPath = path.join(PUBLIC_DIR, relPath);
+  if (!fullPath.startsWith(PUBLIC_DIR) || !fs.existsSync(fullPath) || fs.statSync(fullPath).isDirectory()) {
+    res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+    res.end('Not Found');
+    return;
+  }
+  const ext = path.extname(fullPath).toLowerCase();
+  res.writeHead(200, {
+    'Content-Type': MIME_TYPES[ext] || 'application/octet-stream',
+    'Cache-Control': 'no-cache'
+  });
+  fs.createReadStream(fullPath).pipe(res);
+}
+
+const server = http.createServer(async (req, res) => {
+  const urlObj = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
+  const pathname = urlObj.pathname;
+
+  try {
+    // Health endpoint
+    if (req.method === 'GET' && pathname === '/api/health') {
+      ensureDataFile();
+      return sendJson(res, 200, {
+        ok: true,
+        port: PORT,
+        dataFile: DATA_FILE,
+        backupFile: BACKUP_FILE,
+        logFile: APP_LOG_FILE,
+        logSizeBytes: getAppLogSizeBytes(),
+        logMaxBytes: LOG_MAX_FILE_BYTES * 2,
+        count: readModels().length,
+        systemProxy: getSystemProxyUrl(true),
+        vault: getVaultStatus()
+      });
+    }
+
+    // ==================== 方案 B：敏感字段加密金库控制接口 ====================
+    if (req.method === 'GET' && pathname === '/api/vault/status') {
+      return sendJson(res, 200, getVaultStatus());
+    }
+    if (req.method === 'POST' && pathname === '/api/vault/setup') {
+      const body = await readJsonBody(req);
+      const pwd = String(body.password || '');
+      if (pwd.length < 4) return sendJson(res, 400, { error: '主密码长度至少为 4 位' });
+      const s = readSettings();
+      if (s.vault?.enabled) return sendJson(res, 400, { error: '加密金库已开启，如需修改请使用修改主密码功能' });
+
+      const salt = crypto.randomBytes(32).toString('hex');
+      const key = deriveVaultKey(pwd, salt);
+      const verifyToken = encryptText(VAULT_VERIFY_PLAIN, key);
+      const autoLockSeconds = Math.max(10, Number(body.autoLockSeconds) || 15);
+      s.vault = { enabled: true, salt, verifyToken, autoLockSeconds };
+      writeSettings(s);
+
+      vaultRuntime.key = key;
+      touchVaultUnlock();
+      encryptAllSensitiveStores(key);
+      writeAppLog('INFO', 'VAULT', '已启用敏感字段加密金库并加密现有数据', { autoLockSeconds });
+      return sendJson(res, 200, { ok: true, vault: getVaultStatus() });
+    }
+    if (req.method === 'POST' && pathname === '/api/vault/unlock') {
+      const body = await readJsonBody(req);
+      try {
+        const key = verifyPasswordAndDerive(body.password || '');
+        vaultRuntime.key = key;
+        touchVaultUnlock();
+        writeAppLog('INFO', 'VAULT', '加密金库已解锁');
+        return sendJson(res, 200, { ok: true, vault: getVaultStatus() });
+      } catch (err) {
+        writeAppLog('WARN', 'VAULT', '加密金库解锁失败（密码错误）');
+        return sendJson(res, 401, { error: err.message });
+      }
+    }
+    if (req.method === 'POST' && pathname === '/api/vault/lock') {
+      lockVault();
+      writeAppLog('INFO', 'VAULT', '加密金库已锁定');
+      return sendJson(res, 200, { ok: true, vault: getVaultStatus() });
+    }
+    if (req.method === 'POST' && pathname === '/api/vault/touch') {
+      if (isVaultUnlocked()) touchVaultUnlock();
+      return sendJson(res, 200, getVaultStatus());
+    }
+    if (req.method === 'POST' && pathname === '/api/vault/disable') {
+      const body = await readJsonBody(req);
+      try {
+        const key = verifyPasswordAndDerive(body.password || '');
+        decryptAllSensitiveStores(key);
+        const s = readSettings();
+        s.vault = { enabled: false, salt: '', verifyToken: '', autoLockSeconds: s.vault?.autoLockSeconds || 15 };
+        writeSettings(s);
+        lockVault();
+        writeAppLog('INFO', 'VAULT', '已验证主密码并关闭加密金库（数据已还原为明文）');
+        return sendJson(res, 200, { ok: true, vault: getVaultStatus() });
+      } catch (err) {
+        return sendJson(res, 401, { error: err.message });
+      }
+    }
+    if (req.method === 'POST' && pathname === '/api/vault/change-password') {
+      const body = await readJsonBody(req);
+      const newPwd = String(body.newPassword || '');
+      if (newPwd.length < 4) return sendJson(res, 400, { error: '新主密码长度至少为 4 位' });
+      try {
+        const oldKey = verifyPasswordAndDerive(body.oldPassword || '');
+        decryptAllSensitiveStores(oldKey);
+        const newSalt = crypto.randomBytes(32).toString('hex');
+        const newKey = deriveVaultKey(newPwd, newSalt);
+        const s = readSettings();
+        s.vault = {
+          enabled: true,
+          salt: newSalt,
+          verifyToken: encryptText(VAULT_VERIFY_PLAIN, newKey),
+          autoLockSeconds: Math.max(10, Number(body.autoLockSeconds) || s.vault?.autoLockSeconds || 15)
+        };
+        writeSettings(s);
+        vaultRuntime.key = newKey;
+        touchVaultUnlock();
+        encryptAllSensitiveStores(newKey);
+        writeAppLog('INFO', 'VAULT', '已更换金库主密码并重新加密全部敏感字段');
+        return sendJson(res, 200, { ok: true, vault: getVaultStatus() });
+      } catch (err) {
+        return sendJson(res, 401, { error: err.message });
+      }
+    }
+
+    // List models (锁定态不向前端下发敏感明文，防止 F12 偷窥)
+    if (req.method === 'GET' && pathname === '/api/models') {
+      return sendJson(res, 200, {
+        models: prepareListForClient(readModels(), MODEL_SENSITIVE_FIELDS),
+        dataFile: DATA_FILE,
+        vault: getVaultStatus()
+      });
+    }
+
+    // Create single or batch models (with duplicate check + vault encrypt)
+    if (req.method === 'POST' && pathname === '/api/models') {
+      if (isVaultEnabled() && !isVaultUnlocked()) {
+        return sendJson(res, 423, { error: '加密金库已锁定，请先输入主密码解锁后再添加模型' });
+      }
+      const body = await readJsonBody(req);
+      const rawDiskModels = readModels();
+      const models = isVaultEnabled()
+        ? rawDiskModels.map(m => decryptRecordFromDisk(m, MODEL_SENSITIVE_FIELDS, vaultRuntime.key))
+        : rawDiskModels;
+      const isBatch = Array.isArray(body.models);
+      const items = isBatch ? body.models : [body];
+      const existingMap = new Map(models.map((m) => [getExactDuplicateFingerprint(m), m]));
+      const created = [];
+      const skipped = [];
+
+      for (const item of items) {
+        if (!item || !item.modelName) continue;
+        const fp = getExactDuplicateFingerprint(item);
+        const dup = existingMap.get(fp);
+        if (dup) {
+          if (!isBatch) {
+            return sendJson(res, 409, {
+              error: `检测到完全重复的模型配置（与已有「${dup.displayName}」的 URL、模型 ID 和 API Key 完全一致），已阻止重复添加`,
+              duplicateOf: dup.id
+            });
+          }
+          skipped.push({ displayName: item.displayName || item.modelName, duplicateOf: dup.displayName });
+          continue;
+        }
+        const record = {
+          id: item.id || uid(),
+          displayName: item.displayName || item.modelName,
+          modelName: String(item.modelName).trim(),
+          modelType: String(item.modelType || 'chat').trim(),
+          baseUrl: normalizeBaseUrl(item.baseUrl || ''),
+          apiKey: String(item.apiKey || '').trim(),
+          source: String(item.source || '未分类').trim(),
+          sourceUrl: item.sourceUrl ? normalizeBaseUrl(item.sourceUrl) : '',
+          quota: String(item.quota || '未填写').trim(),
+          createdAt: String(item.createdAt || getLocalDateStr()).trim(),
+          expiresAt: String(item.expiresAt || '').trim(),
+          notes: String(item.notes || '').trim(),
+          useProxy: Boolean(item.useProxy),
+          isDemo: Boolean(item.isDemo),
+          demoProfile: item.demoProfile || undefined,
+          status: item.status || 'untested',
+          lastTtft: item.lastTtft || 0,
+          lastTps: item.lastTps || 0,
+          lastError: item.lastError || '',
+          lastChecked: item.lastChecked || 0
+        };
+        models.unshift(record);
+        existingMap.set(fp, record);
+        created.push(record);
+      }
+      const toDisk = isVaultEnabled()
+        ? models.map(m => encryptRecordForDisk(m, MODEL_SENSITIVE_FIELDS, vaultRuntime.key))
+        : models;
+      writeModels(toDisk);
+      writeAppLog('INFO', 'MODEL', isBatch ? '批量导入模型' : '新增模型', {
+        created: created.length,
+        skipped: skipped.length,
+        names: created.slice(0, 5).map(m => m.displayName)
+      });
+      return sendJson(res, 201, { created, skipped, models });
+    }
+
+    // Update or Delete model by ID
+    const modelMatch = pathname.match(/^\/api\/models\/([^/]+)$/);
+    if (modelMatch) {
+      const id = decodeURIComponent(modelMatch[1]);
+      const rawDiskModels = readModels();
+      const idx = rawDiskModels.findIndex((m) => m.id === id);
+
+      if (req.method === 'PUT' || req.method === 'PATCH') {
+        if (idx === -1) return sendJson(res, 404, { error: '模型不存在' });
+        const patch = await readJsonBody(req);
+        const touchesSensitive = MODEL_SENSITIVE_FIELDS.some(f => patch[f] !== undefined);
+        if (touchesSensitive && isVaultEnabled() && !isVaultUnlocked()) {
+          return sendJson(res, 423, { error: '加密金库已锁定，请先输入主密码解锁后再编辑敏感配置' });
+        }
+        const currentPlain = isVaultEnabled() && isVaultUnlocked()
+          ? decryptRecordFromDisk(rawDiskModels[idx], MODEL_SENSITIVE_FIELDS, vaultRuntime.key)
+          : rawDiskModels[idx];
+        const updated = {
+          ...currentPlain,
+          ...patch,
+          id: currentPlain.id,
+          baseUrl: patch.baseUrl !== undefined ? normalizeBaseUrl(patch.baseUrl) : currentPlain.baseUrl,
+          sourceUrl: patch.sourceUrl !== undefined ? (patch.sourceUrl ? normalizeBaseUrl(patch.sourceUrl) : '') : (currentPlain.sourceUrl || '')
+        };
+        // 如果编辑了核心连接信息，检查是否与其他已有模型完全重复
+        if (touchesSensitive) {
+          const plainAll = isVaultEnabled()
+            ? rawDiskModels.map(m => decryptRecordFromDisk(m, MODEL_SENSITIVE_FIELDS, vaultRuntime.key))
+            : rawDiskModels;
+          const newFp = getExactDuplicateFingerprint(updated);
+          const dup = plainAll.find((m, i) => i !== idx && getExactDuplicateFingerprint(m) === newFp);
+          if (dup) {
+            return sendJson(res, 409, {
+              error: `修改后的配置与已有模型「${dup.displayName}」完全重复（URL、模型 ID 和 API Key 一致），已阻止保存`,
+              duplicateOf: dup.id
+            });
+          }
+        }
+        rawDiskModels[idx] = (isVaultEnabled() && isVaultUnlocked())
+          ? encryptRecordForDisk(updated, MODEL_SENSITIVE_FIELDS, vaultRuntime.key)
+          : updated;
+        writeModels(rawDiskModels);
+        const isPingOnly = Object.keys(patch).every(k => ['status', 'lastTtft', 'lastTps', 'lastError', 'lastChecked'].includes(k));
+        writeAppLog('INFO', 'MODEL', isPingOnly ? '更新模型测活状态' : '编辑模型配置', {
+          id: updated.id,
+          displayName: updated.displayName,
+          modelType: updated.modelType,
+          status: isPingOnly ? updated.status : undefined
+        });
+        const clientModel = (isVaultEnabled() && !isVaultUnlocked())
+          ? maskRecordForLockedClient(updated, MODEL_SENSITIVE_FIELDS)
+          : updated;
+        return sendJson(res, 200, { model: clientModel });
+      }
+
+      if (req.method === 'DELETE') {
+        if (idx === -1) return sendJson(res, 404, { error: '模型不存在' });
+        const removed = rawDiskModels[idx];
+        rawDiskModels.splice(idx, 1);
+        writeModels(rawDiskModels);
+        writeAppLog('INFO', 'MODEL', '删除模型配置', { id: removed.id, displayName: removed.displayName });
+        return sendJson(res, 200, { ok: true, id });
+      }
+    }
+
+    // Call Examples CRUD（保存常用请求参数与调用示例）
+    if (req.method === 'GET' && pathname === '/api/examples') {
+      return sendJson(res, 200, { examples: readExamples(), examplesFile: EXAMPLES_FILE });
+    }
+    if (req.method === 'POST' && pathname === '/api/examples') {
+      const body = await readJsonBody(req);
+      if (!body || !body.title) return sendJson(res, 400, { error: '示例名称不能为空' });
+      const examples = readExamples();
+      const record = {
+        id: body.id || uid('ex'),
+        title: String(body.title).trim(),
+        mode: String(body.mode || 'chat').trim(),
+        endpointPath: String(body.endpointPath || '/chat/completions').trim(),
+        modelId: String(body.modelId || '').trim(),
+        modelDisplay: String(body.modelDisplay || '').trim(),
+        url: String(body.url || '').trim(),
+        useProxy: Boolean(body.useProxy),
+        payload: body.payload || {},
+        notes: String(body.notes || '').trim(),
+        createdAt: Date.now()
+      };
+      examples.unshift(record);
+      writeExamples(examples);
+      writeAppLog('INFO', 'EXAMPLE', '保存调用示例', { id: record.id, title: record.title, mode: record.mode, endpoint: record.endpointPath });
+      return sendJson(res, 201, { created: record, examples });
+    }
+    const exampleMatch = pathname.match(/^\/api\/examples\/([^/]+)$/);
+    if (exampleMatch && req.method === 'DELETE') {
+      const id = decodeURIComponent(exampleMatch[1]);
+      const examples = readExamples();
+      const idx = examples.findIndex((x) => x.id === id);
+      if (idx === -1) return sendJson(res, 404, { error: '示例不存在' });
+      const removed = examples[idx];
+      examples.splice(idx, 1);
+      writeExamples(examples);
+      writeAppLog('INFO', 'EXAMPLE', '删除调用示例', { id: removed.id, title: removed.title });
+      return sendJson(res, 200, { ok: true, id, examples });
+    }
+
+    // VPN Subscriptions CRUD & Live Fetch (支持方案 B 敏感字段加密与锁定脱敏)
+    if (req.method === 'GET' && pathname === '/api/vpn/subs') {
+      return sendJson(res, 200, {
+        subs: prepareListForClient(readVpnSubs(), VPN_SENSITIVE_FIELDS),
+        subsFile: VPN_SUBS_FILE,
+        vault: getVaultStatus()
+      });
+    }
+    if (req.method === 'POST' && pathname === '/api/vpn/subs') {
+      if (isVaultEnabled() && !isVaultUnlocked()) {
+        return sendJson(res, 423, { error: '加密金库已锁定，请先输入主密码解锁后再添加订阅' });
+      }
+      const body = await readJsonBody(req);
+      if (!body || (!body.airportName && !body.airportUrl)) {
+        return sendJson(res, 400, { error: '请填写机场名称或机场地址' });
+      }
+      const rawSubs = readVpnSubs();
+      const record = {
+        id: body.id || uid('vpn'),
+        airportName: String(body.airportName || '').trim(),
+        airportUrl: body.airportUrl ? normalizeBaseUrl(body.airportUrl) : '',
+        accountLabel: String(body.accountLabel || '默认订阅').trim(),
+        username: String(body.username || '').trim(),
+        password: String(body.password || '').trim(),
+        subUrlDirect: body.subUrlDirect ? normalizeBaseUrl(body.subUrlDirect) : '',
+        subUrlProxy: body.subUrlProxy ? normalizeBaseUrl(body.subUrlProxy) : '',
+        createdAt: String(body.createdAt || getLocalDateStr()).trim(),
+        expiresAt: String(body.expiresAt || '').trim(),
+        couponCode: String(body.couponCode || '').trim(),
+        renewCycle: String(body.renewCycle || 'manual').trim(),
+        nextRenewAt: String(body.nextRenewAt || '').trim(),
+        price: String(body.price || '').trim(),
+        notes: String(body.notes || '').trim(),
+        lastCheckStatus: body.lastCheckStatus || 'untested',
+        lastCheckMs: body.lastCheckMs || 0,
+        lastCheckTime: body.lastCheckTime || 0,
+        lastNodeCount: body.lastNodeCount || 0,
+        lastTrafficSummary: body.lastTrafficSummary || '',
+        lastCheckError: body.lastCheckError || ''
+      };
+      const diskRec = isVaultEnabled() ? encryptRecordForDisk(record, VPN_SENSITIVE_FIELDS, vaultRuntime.key) : record;
+      rawSubs.unshift(diskRec);
+      writeVpnSubs(rawSubs);
+      writeAppLog('INFO', 'VPN', '新增 VPN 订阅配置', { id: record.id, airportName: record.airportName, accountLabel: record.accountLabel });
+      return sendJson(res, 201, { created: record, subs: prepareListForClient(rawSubs, VPN_SENSITIVE_FIELDS) });
+    }
+    const vpnMatch = pathname.match(/^\/api\/vpn\/subs\/([^/]+)$/);
+    if (vpnMatch) {
+      const id = decodeURIComponent(vpnMatch[1]);
+      const rawSubs = readVpnSubs();
+      const idx = rawSubs.findIndex((s) => s.id === id);
+      if (req.method === 'PUT' || req.method === 'PATCH') {
+        if (idx === -1) return sendJson(res, 404, { error: '订阅记录不存在' });
+        const patch = await readJsonBody(req);
+        const touchesSensitive = VPN_SENSITIVE_FIELDS.some(f => patch[f] !== undefined);
+        if (touchesSensitive && isVaultEnabled() && !isVaultUnlocked()) {
+          return sendJson(res, 423, { error: '加密金库已锁定，请先输入主密码解锁后再编辑敏感信息' });
+        }
+        const currentPlain = (isVaultEnabled() && isVaultUnlocked())
+          ? decryptRecordFromDisk(rawSubs[idx], VPN_SENSITIVE_FIELDS, vaultRuntime.key)
+          : rawSubs[idx];
+        const updated = {
+          ...currentPlain,
+          ...patch,
+          id: currentPlain.id,
+          airportUrl: patch.airportUrl !== undefined ? (patch.airportUrl ? normalizeBaseUrl(patch.airportUrl) : '') : currentPlain.airportUrl,
+          subUrlDirect: patch.subUrlDirect !== undefined ? (patch.subUrlDirect ? normalizeBaseUrl(patch.subUrlDirect) : '') : currentPlain.subUrlDirect,
+          subUrlProxy: patch.subUrlProxy !== undefined ? (patch.subUrlProxy ? normalizeBaseUrl(patch.subUrlProxy) : '') : currentPlain.subUrlProxy
+        };
+        rawSubs[idx] = (isVaultEnabled() && isVaultUnlocked())
+          ? encryptRecordForDisk(updated, VPN_SENSITIVE_FIELDS, vaultRuntime.key)
+          : updated;
+        writeVpnSubs(rawSubs);
+        const isCheckOnly = Object.keys(patch).every(k => k.startsWith('last'));
+        writeAppLog('INFO', 'VPN', isCheckOnly ? '更新 VPN 订阅检查状态' : '编辑 VPN 订阅配置', {
+          id: updated.id,
+          airportName: updated.airportName,
+          accountLabel: updated.accountLabel
+        });
+        const clientSub = (isVaultEnabled() && !isVaultUnlocked())
+          ? maskRecordForLockedClient(updated, VPN_SENSITIVE_FIELDS)
+          : updated;
+        return sendJson(res, 200, { sub: clientSub, subs: prepareListForClient(rawSubs, VPN_SENSITIVE_FIELDS) });
+      }
+      if (req.method === 'DELETE') {
+        if (idx === -1) return sendJson(res, 404, { error: '订阅记录不存在' });
+        const removed = rawSubs[idx];
+        rawSubs.splice(idx, 1);
+        writeVpnSubs(rawSubs);
+        writeAppLog('INFO', 'VPN', '删除 VPN 订阅配置', { id: removed.id, airportName: removed.airportName, accountLabel: removed.accountLabel });
+        return sendJson(res, 200, { ok: true, id, subs: prepareListForClient(rawSubs, VPN_SENSITIVE_FIELDS) });
+      }
+    }
+    if (req.method === 'POST' && pathname === '/api/vpn/fetch-sub') {
+      const body = await readJsonBody(req);
+      const useProxy = Boolean(body.useProxy);
+      let targetUrl = String(body.url || '').trim();
+      if (targetUrl === LOCKED_PLACEHOLDER) targetUrl = '';
+      let airportHint = '';
+      if (!targetUrl && body.subId) {
+        let found = readVpnSubs().find(s => s.id === body.subId);
+        if (found) {
+          if (isVaultEnabled()) {
+            if (!isVaultUnlocked()) return sendJson(res, 423, { ok: false, error: '加密金库已锁定，请先输入主密码解锁后再拉取订阅' });
+            found = decryptRecordFromDisk(found, VPN_SENSITIVE_FIELDS, vaultRuntime.key);
+          }
+          airportHint = found.airportName || found.airportUrl;
+          targetUrl = body.urlKind === 'proxy'
+            ? (found.subUrlProxy || found.subUrlDirect)
+            : (found.subUrlDirect || found.subUrlProxy);
+        }
+      }
+      if (!targetUrl) return sendJson(res, 400, { error: '缺少可拉取的订阅地址' });
+      try {
+        const result = await fetchVpnSubscription(targetUrl, {
+          useProxy,
+          userAgent: body.userAgent || 'ClashForWindows/0.20.39'
+        });
+        writeAppLog(result.ok ? 'INFO' : 'WARN', 'VPN', '拉取订阅内容完成', {
+          airport: airportHint || new URL(normalizeBaseUrl(targetUrl)).hostname,
+          route: result.route,
+          status: result.status,
+          ms: result.ms,
+          nodes: result.nodeCount,
+          format: result.format
+        });
+        return sendJson(res, 200, result);
+      } catch (err) {
+        writeAppLog('ERROR', 'VPN', err.message, { airport: airportHint, useProxy });
+        return sendJson(res, 502, { ok: false, error: err.message });
+      }
+    }
+
+    // ==================== Memos 随手记 CRUD & 图片/文件上传 ====================
+    if (req.method === 'POST' && pathname === '/api/memos/upload') {
+      const body = await readJsonBody(req);
+      const dataUrl = String(body.dataUrl || '');
+      const origName = String(body.filename || 'file').trim();
+      const m = dataUrl.match(/^data:([^;]+);base64,(.+)$/i);
+      if (!m) return sendJson(res, 400, { error: '无效的文件上传数据格式' });
+      const mime = m[1].toLowerCase();
+      const buf = Buffer.from(m[2], 'base64');
+      if (buf.length > 30 * 1024 * 1024) return sendJson(res, 400, { error: '单个附件不能超过 30MB' });
+      if (!fs.existsSync(MEMO_FILES_DIR)) fs.mkdirSync(MEMO_FILES_DIR, { recursive: true });
+      const rawExt = path.extname(origName).replace(/[^a-zA-Z0-9.]/g, '').toLowerCase();
+      const mimeExtMap = {
+        'image/png': '.png', 'image/jpeg': '.jpg', 'image/webp': '.webp', 'image/gif': '.gif',
+        'application/pdf': '.pdf', 'text/plain': '.txt', 'text/markdown': '.md', 'application/zip': '.zip'
+      };
+      const ext = rawExt || mimeExtMap[mime] || '.bin';
+      const savedName = `memo-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}${ext}`;
+      fs.writeFileSync(path.join(MEMO_FILES_DIR, savedName), buf);
+      const isImage = mime.startsWith('image/');
+      writeAppLog('INFO', 'MEMO', '上传随手记附件', { savedName, origName, sizeKB: Math.round(buf.length / 1024), isImage });
+      return sendJson(res, 201, {
+        id: uid('att'),
+        name: origName || savedName,
+        url: `/api/memo-files/${savedName}`,
+        mime,
+        size: buf.length,
+        isImage
+      });
+    }
+    const memoFileMatch = pathname.match(/^\/api\/memo-files\/([A-Za-z0-9._-]+)$/);
+    if (memoFileMatch && req.method === 'GET') {
+      const safeName = path.basename(memoFileMatch[1]);
+      const fullPath = path.join(MEMO_FILES_DIR, safeName);
+      if (!fullPath.startsWith(MEMO_FILES_DIR) || !fs.existsSync(fullPath)) {
+        res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+        res.end('Not Found');
+        return;
+      }
+      const ext = path.extname(fullPath).toLowerCase();
+      const contentType = MIME_TYPES[ext] || 'application/octet-stream';
+      const isInline = contentType.startsWith('image/') || contentType === 'application/pdf' || contentType.startsWith('text/');
+      const dlName = urlObj.searchParams.get('name') || safeName;
+      res.writeHead(200, {
+        'Content-Type': contentType,
+        'Content-Disposition': `${isInline ? 'inline' : 'attachment'}; filename*=UTF-8''${encodeURIComponent(dlName)}`,
+        'Cache-Control': 'public, max-age=86400'
+      });
+      fs.createReadStream(fullPath).pipe(res);
+      return;
+    }
+
+    if (req.method === 'GET' && pathname === '/api/memos') {
+      return sendJson(res, 200, { items: readJsonArrayFile(MEMOS_FILE) });
+    }
+    if (req.method === 'POST' && pathname === '/api/memos') {
+      const body = await readJsonBody(req);
+      const content = String(body.content || '').trim();
+      const attachments = Array.isArray(body.attachments) ? body.attachments : [];
+      if (!content && attachments.length === 0) {
+        return sendJson(res, 400, { error: '请输入文字内容或添加图片/文件附件' });
+      }
+      const list = readJsonArrayFile(MEMOS_FILE);
+      const now = Date.now();
+      const dateStr = String(body.date || getLocalDateStr()).trim();
+      const record = {
+        id: body.id || uid('memo'),
+        content,
+        tags: extractMemoTags(content),
+        attachments,
+        pinned: Boolean(body.pinned),
+        date: dateStr,
+        createdAt: now,
+        updatedAt: now
+      };
+      list.unshift(record);
+      writeJsonArrayFile(MEMOS_FILE, list);
+      writeAppLog('INFO', 'MEMO', '新增随手记', { id: record.id, date: record.date, tags: record.tags.length, attachments: attachments.length });
+      return sendJson(res, 201, { created: record, items: list });
+    }
+    const memoMatch = pathname.match(/^\/api\/memos\/([^/]+)$/);
+    if (memoMatch) {
+      const id = decodeURIComponent(memoMatch[1]);
+      const list = readJsonArrayFile(MEMOS_FILE);
+      const idx = list.findIndex(x => x.id === id);
+      if (req.method === 'PUT' || req.method === 'PATCH') {
+        if (idx === -1) return sendJson(res, 404, { error: '记录不存在' });
+        const patch = await readJsonBody(req);
+        const nextContent = patch.content !== undefined ? String(patch.content) : list[idx].content;
+        const updated = {
+          ...list[idx],
+          ...patch,
+          id: list[idx].id,
+          content: nextContent,
+          tags: extractMemoTags(nextContent),
+          updatedAt: Date.now()
+        };
+        list[idx] = updated;
+        writeJsonArrayFile(MEMOS_FILE, list);
+        writeAppLog('INFO', 'MEMO', '更新随手记', { id: updated.id, pinned: updated.pinned });
+        return sendJson(res, 200, { item: updated, items: list });
+      }
+      if (req.method === 'DELETE') {
+        if (idx === -1) return sendJson(res, 404, { error: '记录不存在' });
+        list.splice(idx, 1);
+        writeJsonArrayFile(MEMOS_FILE, list);
+        writeAppLog('INFO', 'MEMO', '删除随手记', { id });
+        return sendJson(res, 200, { ok: true, id, items: list });
+      }
+    }
+
+    // ==================== 系统配置管理 & AI 助手提取 & 搜图下载 ====================
+    if (req.method === 'GET' && pathname === '/api/settings') {
+      return sendJson(res, 200, { settings: readSettings() });
+    }
+    if ((req.method === 'PUT' || req.method === 'POST') && pathname === '/api/settings') {
+      const patch = await readJsonBody(req);
+      const cur = readSettings();
+      const next = {
+        ...cur,
+        ...(patch.assistantModelId !== undefined ? { assistantModelId: String(patch.assistantModelId || '').trim() } : {}),
+        ...(patch.imageSearchUseProxy !== undefined ? { imageSearchUseProxy: Boolean(patch.imageSearchUseProxy) } : {}),
+        vault: {
+          ...cur.vault,
+          ...(patch.vaultAutoLockSeconds !== undefined ? { autoLockSeconds: Math.max(10, Number(patch.vaultAutoLockSeconds) || 15) } : {})
+        }
+      };
+      writeSettings(next);
+      if (patch.vaultAutoLockSeconds !== undefined && isVaultUnlocked()) touchVaultUnlock();
+      writeAppLog('INFO', 'SETTINGS', '更新系统配置', { assistantModelId: next.assistantModelId, imageSearchUseProxy: next.imageSearchUseProxy, autoLockSeconds: next.vault.autoLockSeconds });
+      return sendJson(res, 200, { settings: next });
+    }
+    if (req.method === 'POST' && pathname === '/api/ai/extract') {
+      const body = await readJsonBody(req);
+      if (!body || !body.text || !String(body.text).trim()) {
+        return sendJson(res, 400, { error: '请输入要识别的文字内容' });
+      }
+      try {
+        const result = await callAssistantExtract(body.target, body.text, body.modelId || '');
+        return sendJson(res, 200, result);
+      } catch (err) {
+        writeAppLog('ERROR', 'AI_EXTRACT', err.message, { target: body.target });
+        return sendJson(res, 502, { error: err.message });
+      }
+    }
+    if (req.method === 'POST' && pathname === '/api/ai/optimize-memo') {
+      const body = await readJsonBody(req);
+      if (!body || !String(body.text || '').trim()) {
+        return sendJson(res, 400, { error: '请先输入随手记文字内容' });
+      }
+      try {
+        const out = await callAssistantOptimizeMemo(body.text, body.mode || 'polish');
+        return sendJson(res, 200, out);
+      } catch (err) {
+        writeAppLog('ERROR', 'AI_MEMO', err.message, { mode: body.mode });
+        return sendJson(res, 502, { error: err.message });
+      }
+    }
+    if (req.method === 'POST' && pathname === '/api/assets/search-images') {
+      const body = await readJsonBody(req);
+      const settings = readSettings();
+      const useProxy = body.useProxy !== undefined ? Boolean(body.useProxy) : Boolean(settings.imageSearchUseProxy);
+      try {
+        const images = await searchProductImages(body.query, useProxy);
+        return sendJson(res, 200, { images });
+      } catch (err) {
+        writeAppLog('ERROR', 'ASSET_IMG', err.message, { query: body.query });
+        return sendJson(res, 502, { error: err.message });
+      }
+    }
+    if (req.method === 'POST' && pathname === '/api/assets/fetch-image') {
+      const body = await readJsonBody(req);
+      const settings = readSettings();
+      const useProxy = body.useProxy !== undefined ? Boolean(body.useProxy) : Boolean(settings.imageSearchUseProxy);
+      try {
+        const saved = await downloadImageToUploads(body.imageUrl, useProxy);
+        return sendJson(res, 201, saved);
+      } catch (err) {
+        writeAppLog('ERROR', 'ASSET_IMG', err.message);
+        return sendJson(res, 502, { error: err.message });
+      }
+    }
+
+    // ==================== 软件订阅 / 购买记录 CRUD (支持方案 B 加密与脱敏) ====================
+    if (req.method === 'GET' && pathname === '/api/software') {
+      return sendJson(res, 200, {
+        items: prepareListForClient(readJsonArrayFile(SOFTWARE_FILE), SOFTWARE_SENSITIVE_FIELDS),
+        vault: getVaultStatus()
+      });
+    }
+    if (req.method === 'POST' && pathname === '/api/software') {
+      if (isVaultEnabled() && !isVaultUnlocked()) {
+        return sendJson(res, 423, { error: '加密金库已锁定，请先输入主密码解锁后再添加软件记录' });
+      }
+      const body = await readJsonBody(req);
+      if (!body || !body.name) return sendJson(res, 400, { error: '请填写软件名称' });
+      const rawList = readJsonArrayFile(SOFTWARE_FILE);
+      const record = {
+        id: body.id || uid('sw'),
+        name: String(body.name).trim(),
+        category: String(body.category || '效率工具').trim(),
+        planType: String(body.planType || 'subscription').trim(),
+        billingCycle: String(body.billingCycle || 'yearly').trim(),
+        price: Number(body.price) || 0,
+        currency: String(body.currency || '¥').trim(),
+        account: String(body.account || '').trim(),
+        licenseKey: String(body.licenseKey || '').trim(),
+        websiteUrl: body.websiteUrl ? normalizeBaseUrl(body.websiteUrl) : '',
+        purchaseDate: String(body.purchaseDate || getLocalDateStr()).trim(),
+        expiresAt: String(body.expiresAt || '').trim(),
+        autoRenew: Boolean(body.autoRenew),
+        status: String(body.status || 'active').trim(),
+        notes: String(body.notes || '').trim()
+      };
+      const diskRec = isVaultEnabled() ? encryptRecordForDisk(record, SOFTWARE_SENSITIVE_FIELDS, vaultRuntime.key) : record;
+      rawList.unshift(diskRec);
+      writeJsonArrayFile(SOFTWARE_FILE, rawList);
+      writeAppLog('INFO', 'SOFTWARE', '新增软件订阅/购买记录', { id: record.id, name: record.name, planType: record.planType });
+      return sendJson(res, 201, { created: record, items: prepareListForClient(rawList, SOFTWARE_SENSITIVE_FIELDS) });
+    }
+    const swMatch = pathname.match(/^\/api\/software\/([^/]+)$/);
+    if (swMatch) {
+      const id = decodeURIComponent(swMatch[1]);
+      const rawList = readJsonArrayFile(SOFTWARE_FILE);
+      const idx = rawList.findIndex(x => x.id === id);
+      if (req.method === 'PUT' || req.method === 'PATCH') {
+        if (idx === -1) return sendJson(res, 404, { error: '软件记录不存在' });
+        const patch = await readJsonBody(req);
+        const touchesSensitive = SOFTWARE_SENSITIVE_FIELDS.some(f => patch[f] !== undefined);
+        if (touchesSensitive && isVaultEnabled() && !isVaultUnlocked()) {
+          return sendJson(res, 423, { error: '加密金库已锁定，请先输入主密码解锁后再编辑' });
+        }
+        const currentPlain = (isVaultEnabled() && isVaultUnlocked())
+          ? decryptRecordFromDisk(rawList[idx], SOFTWARE_SENSITIVE_FIELDS, vaultRuntime.key)
+          : rawList[idx];
+        const updated = {
+          ...currentPlain,
+          ...patch,
+          id: currentPlain.id,
+          price: patch.price !== undefined ? (Number(patch.price) || 0) : currentPlain.price,
+          websiteUrl: patch.websiteUrl !== undefined ? (patch.websiteUrl ? normalizeBaseUrl(patch.websiteUrl) : '') : currentPlain.websiteUrl
+        };
+        rawList[idx] = (isVaultEnabled() && isVaultUnlocked())
+          ? encryptRecordForDisk(updated, SOFTWARE_SENSITIVE_FIELDS, vaultRuntime.key)
+          : updated;
+        writeJsonArrayFile(SOFTWARE_FILE, rawList);
+        writeAppLog('INFO', 'SOFTWARE', '编辑软件记录', { id: updated.id, name: updated.name });
+        return sendJson(res, 200, { item: updated, items: prepareListForClient(rawList, SOFTWARE_SENSITIVE_FIELDS) });
+      }
+      if (req.method === 'DELETE') {
+        if (idx === -1) return sendJson(res, 404, { error: '软件记录不存在' });
+        const removed = rawList[idx];
+        rawList.splice(idx, 1);
+        writeJsonArrayFile(SOFTWARE_FILE, rawList);
+        writeAppLog('INFO', 'SOFTWARE', '删除软件记录', { id: removed.id, name: removed.name });
+        return sendJson(res, 200, { ok: true, id, items: prepareListForClient(rawList, SOFTWARE_SENSITIVE_FIELDS) });
+      }
+    }
+
+    // ==================== 物品购买记录 & 本地高清图片上传 ====================
+    if (req.method === 'POST' && pathname === '/api/assets/upload-image') {
+      const body = await readJsonBody(req);
+      const dataUrl = String(body.dataUrl || '');
+      const m = dataUrl.match(/^data:image\/(png|jpeg|jpg|webp|gif);base64,(.+)$/i);
+      if (!m) return sendJson(res, 400, { error: '仅支持 PNG / JPG / WebP / GIF 格式图片' });
+      const ext = m[1].toLowerCase() === 'jpeg' ? 'jpg' : m[1].toLowerCase();
+      const buf = Buffer.from(m[2], 'base64');
+      if (buf.length > 15 * 1024 * 1024) return sendJson(res, 400, { error: '图片大小不能超过 15MB' });
+      if (!fs.existsSync(UPLOADS_DIR)) fs.mkdirSync(UPLOADS_DIR, { recursive: true });
+      const fileName = `asset-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}.${ext}`;
+      fs.writeFileSync(path.join(UPLOADS_DIR, fileName), buf);
+      writeAppLog('INFO', 'ASSET', '上传物品本地图片', { fileName, sizeKB: Math.round(buf.length / 1024) });
+      return sendJson(res, 201, { url: `/api/uploads/${fileName}`, fileName });
+    }
+    const uploadMatch = pathname.match(/^\/api\/uploads\/([A-Za-z0-9._-]+)$/);
+    if (uploadMatch && req.method === 'GET') {
+      const safeName = path.basename(uploadMatch[1]);
+      const fullPath = path.join(UPLOADS_DIR, safeName);
+      if (!fullPath.startsWith(UPLOADS_DIR) || !fs.existsSync(fullPath)) {
+        res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+        res.end('Not Found');
+        return;
+      }
+      const ext = path.extname(fullPath).toLowerCase();
+      res.writeHead(200, {
+        'Content-Type': MIME_TYPES[ext] || 'application/octet-stream',
+        'Cache-Control': 'public, max-age=86400'
+      });
+      fs.createReadStream(fullPath).pipe(res);
+      return;
+    }
+
+    if (req.method === 'GET' && pathname === '/api/assets') {
+      return sendJson(res, 200, { items: readJsonArrayFile(ASSETS_FILE) });
+    }
+    if (req.method === 'POST' && pathname === '/api/assets') {
+      const body = await readJsonBody(req);
+      if (!body || !body.name) return sendJson(res, 400, { error: '请填写物品名称' });
+      const list = readJsonArrayFile(ASSETS_FILE);
+      const record = {
+        id: body.id || uid('ast'),
+        name: String(body.name).trim(),
+        category: String(body.category || '数码电子').trim(),
+        imageUrl: String(body.imageUrl || '').trim(),
+        owner: String(body.owner || '我').trim(),
+        location: String(body.location || '').trim(),
+        price: Number(body.price) || 0,
+        purchaseDate: String(body.purchaseDate || getLocalDateStr()).trim(),
+        warrantyUntil: String(body.warrantyUntil || '').trim(),
+        lifespanYears: Number(body.lifespanYears) || 3,
+        estimatedValue: body.estimatedValue === '' || body.estimatedValue == null ? null : Number(body.estimatedValue),
+        status: String(body.status || 'using').trim(),
+        notes: String(body.notes || '').trim(),
+        todos: Array.isArray(body.todos) ? body.todos : []
+      };
+      list.unshift(record);
+      writeJsonArrayFile(ASSETS_FILE, list);
+      writeAppLog('INFO', 'ASSET', '新增物品购买记录', { id: record.id, name: record.name, category: record.category, price: record.price });
+      return sendJson(res, 201, { created: record, items: list });
+    }
+    const assetMatch = pathname.match(/^\/api\/assets\/([^/]+)$/);
+    if (assetMatch) {
+      const id = decodeURIComponent(assetMatch[1]);
+      const list = readJsonArrayFile(ASSETS_FILE);
+      const idx = list.findIndex(x => x.id === id);
+      if (req.method === 'PUT' || req.method === 'PATCH') {
+        if (idx === -1) return sendJson(res, 404, { error: '物品记录不存在' });
+        const patch = await readJsonBody(req);
+        const updated = {
+          ...list[idx],
+          ...patch,
+          id: list[idx].id,
+          price: patch.price !== undefined ? (Number(patch.price) || 0) : list[idx].price,
+          lifespanYears: patch.lifespanYears !== undefined ? (Number(patch.lifespanYears) || 3) : list[idx].lifespanYears,
+          estimatedValue: patch.estimatedValue !== undefined
+            ? (patch.estimatedValue === '' || patch.estimatedValue == null ? null : Number(patch.estimatedValue))
+            : list[idx].estimatedValue
+        };
+        list[idx] = updated;
+        writeJsonArrayFile(ASSETS_FILE, list);
+        writeAppLog('INFO', 'ASSET', '更新物品记录', { id: updated.id, name: updated.name });
+        return sendJson(res, 200, { item: updated, items: list });
+      }
+      if (req.method === 'DELETE') {
+        if (idx === -1) return sendJson(res, 404, { error: '物品记录不存在' });
+        const removed = list[idx];
+        list.splice(idx, 1);
+        writeJsonArrayFile(ASSETS_FILE, list);
+        writeAppLog('INFO', 'ASSET', '删除物品记录', { id: removed.id, name: removed.name });
+        return sendJson(res, 200, { ok: true, id, items: list });
+      }
+    }
+
+    // Proxy endpoints (no CORS issues!)
+    if (req.method === 'POST' && pathname === '/api/proxy/chat') {
+      return handleProxyRequest(req, res, '/chat/completions');
+    }
+    if (req.method === 'POST' && pathname === '/api/proxy/completions') {
+      return handleProxyRequest(req, res, '/completions');
+    }
+    if (req.method === 'POST' && pathname === '/api/proxy/embeddings') {
+      return handleProxyRequest(req, res, '/embeddings');
+    }
+    if (req.method === 'POST' && pathname === '/api/proxy/rerank') {
+      return handleProxyRequest(req, res, '/rerank');
+    }
+    if (req.method === 'POST' && pathname === '/api/proxy/images') {
+      return handleProxyRequest(req, res, '/images/generations');
+    }
+    if (req.method === 'POST' && pathname === '/api/proxy/audio/speech') {
+      return handleProxyRequest(req, res, '/audio/speech');
+    }
+    if (req.method === 'POST' && pathname === '/api/proxy/audio/transcriptions') {
+      return handleProxyRequest(req, res, '/audio/transcriptions');
+    }
+
+    // Static files
+    if (req.method === 'GET') {
+      return serveStatic(req, res, pathname);
+    }
+
+    sendJson(res, 404, { error: '接口不存在' });
+  } catch (err) {
+    console.error('[Server Error]', err);
+    writeAppLog('ERROR', 'SERVER', `未捕获请求异常: ${err.message || String(err)}`, { method: req.method, pathname });
+    if (!res.headersSent) {
+      sendJson(res, 500, { error: err.message || '服务器内部错误' });
+    }
+  }
+});
+
+ensureDataFile();
+server.listen(PORT, HOST, () => {
+  console.log(`OmniDesk 已启动: http://${HOST}:${PORT}`);
+  console.log(`本地数据文件: ${DATA_FILE}`);
+  writeAppLog('INFO', 'SERVER', `OmniDesk 服务启动成功`, {
+    url: `http://${HOST}:${PORT}`,
+    pid: process.pid,
+    modelsCount: readModels().length,
+    systemProxy: getSystemProxyUrl(true) || 'none',
+    maxLogMB: Math.round((LOG_MAX_FILE_BYTES * 2) / (1024 * 1024))
+  });
+});
