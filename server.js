@@ -6,11 +6,12 @@
 
 const http = require('http');
 const https = require('https');
+const net = require('net');
 const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
 const { Readable } = require('stream');
-const { execFileSync } = require('child_process');
+const { execFileSync, spawn } = require('child_process');
 
 const PORT = Number(process.env.PORT || 3456);
 const HOST = process.env.HOST || '127.0.0.1';
@@ -2391,15 +2392,154 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
-ensureDataFile();
-server.listen(PORT, HOST, () => {
-  console.log(`OmniDesk 已启动: http://${HOST}:${PORT}`);
-  console.log(`本地数据文件: ${DATA_FILE}`);
-  writeAppLog('INFO', 'SERVER', `OmniDesk 服务启动成功`, {
-    url: `http://${HOST}:${PORT}`,
-    pid: process.pid,
-    modelsCount: readModels().length,
-    systemProxy: getSystemProxyUrl(true) || 'none',
-    maxLogMB: Math.round((LOG_MAX_FILE_BYTES * 2) / (1024 * 1024))
+/**
+ * 后台静默启动器（供 start.bat 通过 `node server.js --daemon` 调用）
+ * 避免批处理中文编码截断与 for /f 管道句柄继承导致的黑窗卡死问题
+ */
+async function runDaemonLauncher() {
+  const pidFile = path.join(ROOT_DIR, '.omnidesk.pid');
+  const logOut = path.join(LOGS_DIR, 'server.log');
+  const logErr = path.join(LOGS_DIR, 'server.err.log');
+  fs.mkdirSync(LOGS_DIR, { recursive: true });
+
+  const isAlive = (pid) => {
+    if (!Number.isInteger(pid) || pid <= 0) return false;
+    try {
+      process.kill(pid, 0);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
+  // 查找正在监听目标端口的进程 PID（跨平台兼容 Windows / macOS / Linux）
+  const findPortPid = () => {
+    try {
+      if (process.platform === 'win32') {
+        const out = execFileSync('netstat', ['-ano', '-p', 'TCP'], {
+          encoding: 'utf8',
+          windowsHide: true
+        });
+        for (const line of out.split(/\r?\n/)) {
+          const cols = line.trim().split(/\s+/);
+          if (cols.length >= 5 && cols[3].toUpperCase() === 'LISTENING' && cols[1].endsWith(`:${PORT}`)) {
+            return Number(cols[4]) || 0;
+          }
+        }
+      } else {
+        const out = execFileSync('lsof', [`-tiTCP:${PORT}`, '-sTCP:LISTEN'], {
+          encoding: 'utf8'
+        }).trim();
+        const firstPid = Number((out.split(/\r?\n/)[0] || '').trim());
+        if (firstPid > 0) return firstPid;
+      }
+    } catch {
+      // 忽略探测异常（如无权限或未安装 lsof）
+    }
+    return 0;
+  };
+
+  const probeTcp = () => new Promise((resolve) => {
+    const socket = net.createConnection({ host: HOST, port: PORT });
+    socket.setTimeout(800);
+    socket.on('connect', () => { socket.destroy(); resolve(true); });
+    socket.on('timeout', () => { socket.destroy(); resolve(false); });
+    socket.on('error', () => resolve(false));
   });
-});
+
+  const checkOmniDesk = () => new Promise((resolve) => {
+    const req = http.get({ host: HOST, port: PORT, path: '/', timeout: 1500 }, (res) => {
+      let body = '';
+      res.on('data', (chunk) => {
+        if (body.length < 4096) body += chunk.toString('utf8');
+      });
+      res.on('end', () => resolve(res.statusCode === 200 && body.includes('OmniDesk')));
+    });
+    req.on('timeout', () => { req.destroy(); resolve(false); });
+    req.on('error', () => resolve(false));
+  });
+
+  // 1. 端口已被监听：识别是已运行的 OmniDesk 还是端口冲突
+  if (await probeTcp()) {
+    if (await checkOmniDesk()) {
+      let pid = 0;
+      if (fs.existsSync(pidFile)) {
+        const oldPid = Number(fs.readFileSync(pidFile, 'utf8').trim());
+        if (isAlive(oldPid)) pid = oldPid;
+      }
+      if (!pid) {
+        pid = findPortPid();
+        if (pid > 0) fs.writeFileSync(pidFile, String(pid));
+      }
+      console.log(`OmniDesk 已在运行中${pid > 0 ? ` (PID: ${pid})` : ''}`);
+      console.log(`访问地址: http://${HOST}:${PORT}`);
+      process.exit(0);
+    }
+
+    const occupyPid = findPortPid();
+    const changePortHint = process.platform === 'win32'
+      ? 'set PORT=3457 && start.bat'
+      : 'PORT=3457 ./start.sh';
+    console.error(`[错误] 端口 ${PORT} 已被其他程序占用${occupyPid > 0 ? ` (PID: ${occupyPid})` : ''}`);
+    console.error(`建议: 关闭占用程序，或在命令行执行 ${changePortHint} 更换端口`);
+    process.exit(1);
+  }
+
+  // 2. 后台静默拉起 server.js（脱离控制台且隐藏窗口）
+  console.log('正在启动 OmniDesk...');
+  const outFd = fs.openSync(logOut, 'w');
+  const errFd = fs.openSync(logErr, 'w');
+  const child = spawn(process.execPath, [__filename], {
+    cwd: ROOT_DIR,
+    env: process.env,
+    detached: true,
+    windowsHide: true,
+    stdio: ['ignore', outFd, errFd]
+  });
+  child.unref();
+  fs.closeSync(outFd);
+  fs.closeSync(errFd);
+  fs.writeFileSync(pidFile, String(child.pid));
+
+  // 3. 轮询等待端口就绪（最多 6 秒）
+  for (let i = 0; i < 40; i++) {
+    if (!isAlive(child.pid)) {
+      try { fs.unlinkSync(pidFile); } catch {}
+      console.error('[错误] OmniDesk 启动后异常退出，错误信息如下：');
+      if (fs.existsSync(logErr)) {
+        console.error(fs.readFileSync(logErr, 'utf8'));
+      }
+      process.exit(1);
+    }
+    if (await probeTcp()) {
+      console.log(`OmniDesk 启动成功 (PID: ${child.pid})`);
+      console.log(`访问地址: http://${HOST}:${PORT}`);
+      console.log(`数据文件: ${DATA_FILE}`);
+      process.exit(0);
+    }
+    await new Promise((r) => setTimeout(r, 150));
+  }
+
+  console.log(`OmniDesk 已启动 (PID: ${child.pid})，正在初始化...`);
+  process.exit(0);
+}
+
+if (process.argv.includes('--daemon')) {
+  runDaemonLauncher().catch((err) => {
+    console.error('[错误] 启动失败:', err && err.message ? err.message : err);
+    process.exit(1);
+  });
+} else {
+  ensureDataFile();
+  server.listen(PORT, HOST, () => {
+    console.log(`OmniDesk 已启动: http://${HOST}:${PORT}`);
+    console.log(`本地数据文件: ${DATA_FILE}`);
+    writeAppLog('INFO', 'SERVER', `OmniDesk 服务启动成功`, {
+      url: `http://${HOST}:${PORT}`,
+      pid: process.pid,
+      modelsCount: readModels().length,
+      systemProxy: getSystemProxyUrl(true) || 'none',
+      maxLogMB: Math.round((LOG_MAX_FILE_BYTES * 2) / (1024 * 1024))
+    });
+  });
+}
