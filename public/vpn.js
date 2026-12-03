@@ -70,6 +70,7 @@
     software: 'data/software-subs.json',
     assets: 'data/assets.json',
     memos: 'data/memos.json',
+    reminders: 'data/reminders.json',
     settings: 'data/settings.json'
   };
 
@@ -90,12 +91,14 @@
     $('#software-topbar-title')?.classList.toggle('hidden', mod !== 'software');
     $('#assets-topbar-title')?.classList.toggle('hidden', mod !== 'assets');
     $('#memos-topbar-title')?.classList.toggle('hidden', mod !== 'memos');
+    $('#reminders-topbar-title')?.classList.toggle('hidden', mod !== 'reminders');
     $('#settings-topbar-title')?.classList.toggle('hidden', mod !== 'settings');
 
     $('#view-vpn')?.classList.toggle('hidden', mod !== 'vpn');
     $('#view-software')?.classList.toggle('hidden', mod !== 'software');
     $('#view-assets')?.classList.toggle('hidden', mod !== 'assets');
     $('#view-memos')?.classList.toggle('hidden', mod !== 'memos');
+    $('#view-reminders')?.classList.toggle('hidden', mod !== 'reminders');
     $('#view-settings')?.classList.toggle('hidden', mod !== 'settings');
 
     ['models', 'parser', 'playground', 'compare', 'benchmark'].forEach(t => {

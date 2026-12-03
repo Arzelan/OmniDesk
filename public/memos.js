@@ -555,7 +555,7 @@
     btn.disabled = true;
     btn.textContent = '保存中...';
     try {
-      await apiCreateMemo({
+      const createdMemo = await apiCreateMemo({
         content,
         attachments: mState.draftAttachments,
         date: dateStr
@@ -565,6 +565,11 @@
       renderDraftAttachments();
       renderAllMemosUI();
       toast('已保存到本地随手记', 'success');
+
+      // 若开启了「✨ AI 提醒分析」，后台异步调用 AI 判断是否为定时提醒任务
+      if ($('#memo-ai-remind-toggle')?.checked && content) {
+        analyzeMemoForReminder(content, createdMemo?.id || '');
+      }
     } catch (err) {
       toast(err.message, 'error');
     } finally {
@@ -573,9 +578,48 @@
     }
   }
 
+  // 后台异步调用 AI 分析随手记是否包含定时提醒意图
+  async function analyzeMemoForReminder(content, memoId = '') {
+    try {
+      const res = await fetch('/api/ai/detect-reminder', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ text: content })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        if (data.error) toast(`AI 提醒分析未完成：${data.error}`, 'warning');
+        return;
+      }
+      if (data.isReminder && data.remindAt && window.omniReminders?.createFromMemoAi) {
+        const created = await window.omniReminders.createFromMemoAi(data, memoId);
+        if (created) {
+          const timeStr = String(created.remindAt || '').replace('T', ' ');
+          toast(`✨ AI 已识别提醒并自动添加：「${created.title}」(${timeStr})`, 'success');
+        }
+      }
+    } catch (err) {
+      console.warn('[Memo AI Reminder Error]', err);
+    }
+  }
+
   // ==================== 事件绑定 ====================
   function bindEvents() {
     if ($('#memo-date-input')) $('#memo-date-input').value = getTodayDateStr();
+
+    // 随手记 AI 提醒分析开关 + iOS Siri 跑马灯炫彩边框状态持久化
+    const aiRemindToggle = $('#memo-ai-remind-toggle');
+    const composerCard = $('#memo-composer');
+    const syncSiriGlow = () => {
+      const enabled = Boolean(aiRemindToggle?.checked);
+      composerCard?.classList.toggle('is-siri-active', enabled);
+      localStorage.setItem('omnidesk_memo_ai_remind', String(enabled));
+    };
+    if (aiRemindToggle) {
+      aiRemindToggle.checked = localStorage.getItem('omnidesk_memo_ai_remind') === 'true';
+      syncSiriGlow();
+      aiRemindToggle.addEventListener('change', syncSiriGlow);
+    }
 
     window.addEventListener('omnidesk:module-change', (e) => {
       if (e.detail?.module === 'memos') renderAllMemosUI();

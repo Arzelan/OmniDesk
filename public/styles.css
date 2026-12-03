@@ -297,6 +297,7 @@ input[type="text"],
 input[type="number"],
 input[type="password"],
 input[type="date"],
+input[type="datetime-local"],
 input[type="url"],
 input[type="search"],
 select,
@@ -321,44 +322,31 @@ input:focus, select:focus, textarea:focus {
   box-shadow: 0 0 0 3px rgba(56, 189, 248, 0.18);
 }
 
-/* 现代科技风日期选择组件适配（覆盖全站所有 date 输入框与原生暗黑日历弹窗） */
-input[type="date"] {
+/* 现代科技风日期选择组件适配（覆盖全站所有 date / datetime-local 输入框与原生暗黑日历弹窗） */
+input[type="date"],
+input[type="datetime-local"] {
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
   font-variant-numeric: tabular-nums;
   letter-spacing: 0.02em;
   cursor: pointer;
   min-height: 34px;
 }
-input[type="date"]::-webkit-datetime-edit {
-  padding: 0 2px;
-}
-input[type="date"]::-webkit-datetime-edit-fields-wrapper {
-  color: var(--text);
-}
-input[type="date"]::-webkit-datetime-edit-text {
-  color: var(--muted);
-  padding: 0 2px;
-}
-input[type="date"]::-webkit-datetime-edit-year-field:focus,
-input[type="date"]::-webkit-datetime-edit-month-field:focus,
-input[type="date"]::-webkit-datetime-edit-day-field:focus {
-  background: var(--accent);
-  color: #ffffff;
-  border-radius: 4px;
-}
-input[type="date"]::-webkit-calendar-picker-indicator {
+input[type="date"]::-webkit-calendar-picker-indicator,
+input[type="datetime-local"]::-webkit-calendar-picker-indicator {
   cursor: pointer;
   padding: 3px;
   border-radius: 6px;
   opacity: 0.78;
   transition: opacity 0.15s ease, background 0.15s ease, transform 0.15s ease;
 }
-input[type="date"]::-webkit-calendar-picker-indicator:hover {
+input[type="date"]::-webkit-calendar-picker-indicator:hover,
+input[type="datetime-local"]::-webkit-calendar-picker-indicator:hover {
   opacity: 1;
   background: rgba(59, 130, 246, 0.14);
   transform: scale(1.06);
 }
-[data-theme="dark"] input[type="date"]::-webkit-calendar-picker-indicator {
+[data-theme="dark"] input[type="date"]::-webkit-calendar-picker-indicator,
+[data-theme="dark"] input[type="datetime-local"]::-webkit-calendar-picker-indicator {
   filter: drop-shadow(0 0 4px rgba(56, 189, 248, 0.35));
 }
 textarea { resize: vertical; }
@@ -2027,3 +2015,139 @@ body.privacy-masked .sensitive-field {
 [data-theme="dark"] .dopamine-tag-7 { --d-bg: rgba(232, 121, 249, 0.18); --d-fg: #f0abfc; --d-border: rgba(232, 121, 249, 0.38); }
 [data-theme="dark"] .dopamine-tag-8 { --d-bg: rgba(251, 113, 133, 0.18); --d-fg: #fda4af; --d-border: rgba(251, 113, 133, 0.38); }
 [data-theme="dark"] .dopamine-tag-9 { --d-bg: rgba(52, 211, 153, 0.18); --d-fg: #6ee7b7; --d-border: rgba(52, 211, 153, 0.38); }
+
+/* ==================== iOS Siri 跑马灯动态炫彩边框（随手记 AI 提醒分析模式） ==================== */
+@property --siri-angle {
+  syntax: '<angle>';
+  initial-value: 0deg;
+  inherits: false;
+}
+
+@keyframes siriBorderSpin {
+  0%   { --siri-angle: 0deg; }
+  100% { --siri-angle: 360deg; }
+}
+
+.memo-composer-card {
+  position: relative;
+  z-index: 1;
+  transition: box-shadow 0.25s ease, border-color 0.25s ease;
+}
+
+.memo-composer-card.is-siri-active {
+  border: 2px solid transparent !important;
+  background:
+    linear-gradient(var(--surface-solid, var(--surface)), var(--surface-solid, var(--surface))) padding-box,
+    conic-gradient(
+      from var(--siri-angle),
+      #ff4d8d,
+      #c084fc,
+      #38bdf8,
+      #34d399,
+      #fbbf24,
+      #fb7185,
+      #ff4d8d
+    ) border-box !important;
+  animation: siriBorderSpin 3.2s linear infinite;
+  box-shadow: 0 0 0 1px rgba(192, 132, 252, 0.18), 0 8px 28px rgba(56, 189, 248, 0.18);
+}
+
+.memo-composer-card.is-siri-active::before {
+  content: '';
+  position: absolute;
+  inset: -4px;
+  border-radius: inherit;
+  background: conic-gradient(
+    from var(--siri-angle),
+    #ff4d8d,
+    #c084fc,
+    #38bdf8,
+    #34d399,
+    #fbbf24,
+    #fb7185,
+    #ff4d8d
+  );
+  filter: blur(14px);
+  opacity: 0.34;
+  z-index: -1;
+  pointer-events: none;
+  animation: siriBorderSpin 3.2s linear infinite;
+}
+
+.memo-composer-card.is-siri-active #memo-input {
+  border-color: rgba(192, 132, 252, 0.42);
+  box-shadow: inset 0 0 12px rgba(192, 132, 252, 0.08);
+}
+
+/* AI 提醒分析炫彩开关 */
+.siri-ai-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  user-select: none;
+  padding: 3px 9px 3px 5px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--muted);
+  transition: border-color 0.2s ease, color 0.2s ease, box-shadow 0.2s ease;
+}
+.siri-ai-toggle input {
+  position: absolute;
+  opacity: 0;
+  width: 0;
+  height: 0;
+  pointer-events: none;
+}
+.siri-ai-toggle-track {
+  position: relative;
+  width: 28px;
+  height: 16px;
+  border-radius: 999px;
+  background: var(--border);
+  transition: background 0.22s ease;
+  flex-shrink: 0;
+}
+.siri-ai-toggle-thumb {
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: #ffffff;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.28);
+  transition: transform 0.22s cubic-bezier(0.34, 1.45, 0.64, 1);
+}
+.siri-ai-toggle:has(input:checked) {
+  border-color: rgba(192, 132, 252, 0.55);
+  color: var(--text);
+  box-shadow: 0 0 12px rgba(192, 132, 252, 0.24);
+}
+.siri-ai-toggle:has(input:checked) .siri-ai-toggle-track {
+  background: linear-gradient(135deg, #ff4d8d, #a855f7, #38bdf8);
+}
+.siri-ai-toggle:has(input:checked) .siri-ai-toggle-thumb {
+  transform: translateX(12px);
+}
+.siri-ai-toggle:has(input:checked) .siri-ai-toggle-text {
+  background: linear-gradient(90deg, #ff4d8d, #a855f7, #38bdf8);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+
+/* 定时提醒任务卡片 */
+.reminder-card {
+  padding: 13px 16px;
+  transition: border-color 0.16s ease, transform 0.16s ease;
+}
+.reminder-card:hover {
+  border-color: var(--border-glow);
+}
+.reminder-card.is-done {
+  opacity: 0.72;
+}

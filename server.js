@@ -27,6 +27,7 @@ const SOFTWARE_FILE = path.join(DATA_DIR, 'software-subs.json');
 const ASSETS_FILE = path.join(DATA_DIR, 'assets.json');
 const SETTINGS_FILE = path.join(DATA_DIR, 'settings.json');
 const MEMOS_FILE = path.join(DATA_DIR, 'memos.json');
+const REMINDERS_FILE = path.join(DATA_DIR, 'reminders.json');
 const UPLOADS_DIR = path.join(DATA_DIR, 'uploads');
 const MEMO_FILES_DIR = path.join(DATA_DIR, 'memo-files');
 const LOGS_DIR = path.join(ROOT_DIR, 'logs');
@@ -1469,6 +1470,109 @@ async function downloadImageToUploads(imageUrl, useProxy = false) {
   return { url: `/api/uploads/${fileName}`, fileName, sizeKB: Math.round(resp.buffer.length / 1024) };
 }
 
+// 随手记 AI 提醒意图识别：判断文本是否包含定时提醒任务，并提取精确触发时间
+async function callAssistantDetectReminder(inputText) {
+  const settings = readSettings();
+  const modelId = settings.assistantModelId;
+  if (!modelId) {
+    throw new Error('请先在左侧「配置管理」中选择一个可用的对话模型作为 AI 助手');
+  }
+  let model = readModels().find(m => m.id === modelId);
+  if (!model) {
+    throw new Error('已配置的 AI 助手模型不存在，请在「配置管理」重新选择');
+  }
+  if (isVaultEnabled()) {
+    if (!isVaultUnlocked()) {
+      const err = new Error('加密金库已锁定，请先输入主密码解锁后再使用 AI 提醒分析');
+      err.statusCode = 423;
+      throw err;
+    }
+    model = decryptRecordFromDisk(model, MODEL_SENSITIVE_FIELDS, vaultRuntime.key);
+  }
+  if (model.providerId) {
+    let prov = readProviders().find(p => p.id === model.providerId);
+    if (prov) {
+      if (isVaultEnabled()) prov = decryptRecordFromDisk(prov, PROVIDER_SENSITIVE_FIELDS, vaultRuntime.key);
+      model = hydrateModelWithProvider(model, prov);
+    }
+  }
+  if (model.isDemo) {
+    throw new Error('演示模型无法执行真实 AI 分析，请在「配置管理」选择真实对话模型');
+  }
+
+  const now = new Date();
+  const pad2 = n => String(n).padStart(2, '0');
+  const weekNames = ['日', '一', '二', '三', '四', '五', '六'];
+  const nowStr = `${now.getFullYear()}-${pad2(now.getMonth() + 1)}-${pad2(now.getDate())} ${pad2(now.getHours())}:${pad2(now.getMinutes())}（星期${weekNames[now.getDay()]}）`;
+
+  const systemPrompt = `你是一个精准的个人日程与提醒识别助手。
+当前本地时间是：${nowStr}。
+请判断用户的随手记内容是否包含明确的「提醒 / 待办日程 / 定时任务」意图（例如包含具体时间点、相对时间如"10分钟后"、"明天下午3点"、"周五下班前"、"每天早上9点"等需要按时提醒的事项）。
+严格只输出一个 JSON 对象，不要包含任何其他说明文字：
+{
+  "isReminder": true或false,
+  "title": "简短提醒标题（不超过24字，isReminder为false时留空）",
+  "content": "提醒详细说明或原文要点（isReminder为false时留空）",
+  "remindAt": "精确本地时间，格式严格为 YYYY-MM-DDTHH:mm（例如 2026-12-03T15:30；如只说了日期没说具体几点默认 09:00；isReminder为false时留空）",
+  "repeat": "仅限 none|daily|weekly|monthly 之一，默认 none",
+  "reason": "一句简短判断理由"
+}`;
+
+  const upstreamUrl = buildUpstreamUrl(model.baseUrl, '/chat/completions', {
+    protocol: model.protocol,
+    endpoints: model.endpoints
+  });
+  const payload = {
+    model: model.modelName,
+    messages: [
+      { role: 'system', content: systemPrompt },
+      { role: 'user', content: String(inputText || '').slice(0, 4000) }
+    ],
+    temperature: 0.1,
+    stream: false
+  };
+  const startMs = Date.now();
+  const resp = await httpRequestBuffer(upstreamUrl, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${model.apiKey}`,
+      'Content-Type': 'application/json'
+    },
+    body: JSON.stringify(payload),
+    useProxy: Boolean(model.useProxy),
+    timeoutMs: 35000
+  });
+  const text = resp.buffer.toString('utf8');
+  if (resp.status < 200 || resp.status >= 300) {
+    throw new Error(`AI 助手接口返回 HTTP ${resp.status}: ${text.slice(0, 200)}`);
+  }
+  let data;
+  try { data = JSON.parse(text); } catch (_) {
+    throw new Error('AI 助手返回了非 JSON 响应');
+  }
+  let content = String(data?.choices?.[0]?.message?.content || '').trim();
+  content = content.replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
+  if (!content) throw new Error('AI 助手返回内容为空');
+  const parsed = extractJsonObjectFromText(content);
+  const validRepeat = ['none', 'daily', 'weekly', 'monthly'].includes(parsed?.repeat) ? parsed.repeat : 'none';
+  const result = {
+    isReminder: Boolean(parsed?.isReminder),
+    title: String(parsed?.title || '').trim(),
+    content: String(parsed?.content || '').trim(),
+    remindAt: String(parsed?.remindAt || '').trim(),
+    repeat: validRepeat,
+    reason: String(parsed?.reason || '').trim(),
+    modelName: model.displayName,
+    ms: Date.now() - startMs
+  };
+  writeAppLog('INFO', 'AI_REMINDER', `AI 提醒意图分析完成 (isReminder=${result.isReminder})`, {
+    model: model.displayName,
+    remindAt: result.remindAt,
+    ms: result.ms
+  });
+  return result;
+}
+
 // 从 Memo 正文中自动提取 #标签（支持中文、英文、数字、下划线和 / 嵌套标签）
 function extractMemoTags(content) {
   const tags = new Set();
@@ -2618,6 +2722,93 @@ const server = http.createServer(async (req, res) => {
       } catch (err) {
         writeAppLog('ERROR', 'AI_MEMO', err.message, { mode: body.mode });
         return sendJson(res, 502, { error: err.message });
+      }
+    }
+    if (req.method === 'POST' && pathname === '/api/ai/detect-reminder') {
+      const body = await readJsonBody(req);
+      if (!body || !String(body.text || '').trim()) {
+        return sendJson(res, 400, { error: '缺少待分析文本' });
+      }
+      try {
+        const out = await callAssistantDetectReminder(body.text);
+        return sendJson(res, 200, out);
+      } catch (err) {
+        writeAppLog('ERROR', 'AI_REMINDER', err.message);
+        return sendJson(res, err.statusCode || 502, { error: err.message });
+      }
+    }
+
+    // ==================== 定时提醒任务 CRUD ====================
+    if (req.method === 'GET' && pathname === '/api/reminders') {
+      const list = readJsonArrayFile(REMINDERS_FILE);
+      return sendJson(res, 200, { items: list });
+    }
+    if (req.method === 'POST' && pathname === '/api/reminders') {
+      const body = await readJsonBody(req);
+      const title = String(body.title || '').trim();
+      const remindAt = String(body.remindAt || '').trim();
+      if (!title || !remindAt) {
+        return sendJson(res, 400, { error: '请填写提醒标题与提醒时间' });
+      }
+      const parsedMs = new Date(remindAt).getTime();
+      if (Number.isNaN(parsedMs)) {
+        return sendJson(res, 400, { error: '提醒时间格式不正确' });
+      }
+      const list = readJsonArrayFile(REMINDERS_FILE);
+      const repeat = ['none', 'daily', 'weekly', 'monthly'].includes(body.repeat) ? body.repeat : 'none';
+      const item = {
+        id: `rem_${uid()}`,
+        title,
+        content: String(body.content || '').trim(),
+        remindAt,
+        remindAtMs: parsedMs,
+        repeat,
+        status: ['pending', 'triggered', 'done', 'paused'].includes(body.status) ? body.status : 'pending',
+        source: body.source === 'memo-ai' ? 'memo-ai' : 'manual',
+        sourceMemoId: String(body.sourceMemoId || '').trim(),
+        createdAt: Date.now(),
+        triggeredAt: 0
+      };
+      list.unshift(item);
+      writeJsonArrayFile(REMINDERS_FILE, list);
+      writeAppLog('INFO', 'REMINDER', '新建定时提醒', { id: item.id, title: item.title, remindAt: item.remindAt, source: item.source });
+      return sendJson(res, 201, { item, items: list });
+    }
+    const remMatch = pathname.match(/^\/api\/reminders\/([^/]+)$/);
+    if (remMatch) {
+      const id = decodeURIComponent(remMatch[1]);
+      const list = readJsonArrayFile(REMINDERS_FILE);
+      const idx = list.findIndex(r => r.id === id);
+      if (req.method === 'PUT' || req.method === 'PATCH') {
+        if (idx === -1) return sendJson(res, 404, { error: '提醒任务不存在' });
+        const patch = await readJsonBody(req);
+        const cur = list[idx];
+        const nextRemindAt = patch.remindAt !== undefined ? String(patch.remindAt).trim() : cur.remindAt;
+        const nextMs = patch.remindAt !== undefined ? new Date(nextRemindAt).getTime() : cur.remindAtMs;
+        if (Number.isNaN(nextMs)) return sendJson(res, 400, { error: '提醒时间格式不正确' });
+        const updated = {
+          ...cur,
+          ...patch,
+          id: cur.id,
+          title: patch.title !== undefined ? (String(patch.title).trim() || cur.title) : cur.title,
+          content: patch.content !== undefined ? String(patch.content).trim() : cur.content,
+          remindAt: nextRemindAt,
+          remindAtMs: nextMs,
+          repeat: patch.repeat !== undefined && ['none', 'daily', 'weekly', 'monthly'].includes(patch.repeat) ? patch.repeat : cur.repeat,
+          status: patch.status !== undefined && ['pending', 'triggered', 'done', 'paused'].includes(patch.status) ? patch.status : cur.status
+        };
+        list[idx] = updated;
+        writeJsonArrayFile(REMINDERS_FILE, list);
+        writeAppLog('INFO', 'REMINDER', '更新定时提醒', { id: updated.id, title: updated.title, status: updated.status });
+        return sendJson(res, 200, { item: updated, items: list });
+      }
+      if (req.method === 'DELETE') {
+        if (idx === -1) return sendJson(res, 404, { error: '提醒任务不存在' });
+        const removed = list[idx];
+        list.splice(idx, 1);
+        writeJsonArrayFile(REMINDERS_FILE, list);
+        writeAppLog('INFO', 'REMINDER', '删除定时提醒', { id, title: removed.title });
+        return sendJson(res, 200, { ok: true, id, items: list });
       }
     }
     if (req.method === 'POST' && pathname === '/api/assets/search-images') {
