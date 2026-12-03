@@ -2502,10 +2502,11 @@ async function fetchHotNews(sourceKey = 'baidu', force = false) {
         const score = Number(it.hotScore || 0);
         const hotText = score >= 10000 ? `${(score / 10000).toFixed(1)}万` : (score ? String(score) : '');
         const title = String(it.word || it.query || '').trim();
+        const pcUrl = `https://www.baidu.com/s?wd=${encodeURIComponent(it.query || title)}`;
         return {
           rank: idx + 1,
           title,
-          url: it.rawUrl || it.url || `https://www.baidu.com/s?wd=${encodeURIComponent(title)}`,
+          url: pcUrl,
           hot: hotText,
           desc: String(it.desc || '').trim()
         };
@@ -2523,10 +2524,11 @@ async function fetchHotNews(sourceKey = 'baidu', force = false) {
           const score = Number(it.hotScore || 0);
           const hotText = score >= 10000 ? `${(score / 10000).toFixed(1)}万` : (score ? String(score) : '');
           const title = String(it.word || it.query || '').trim();
+          const pcUrl = `https://www.baidu.com/s?wd=${encodeURIComponent(it.query || title)}`;
           return {
             rank: idx + 1,
             title,
-            url: it.rawUrl || it.url || `https://www.baidu.com/s?wd=${encodeURIComponent(title)}`,
+            url: pcUrl,
             hot: hotText,
             desc: String(it.desc || '').trim()
           };
