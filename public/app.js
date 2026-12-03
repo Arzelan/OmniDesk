@@ -705,7 +705,20 @@ async function callModel({
   // 2. STT via local proxy（自动适配 OpenAI /audio/transcriptions 与 Fish Audio /v1/asr 协议）
   if (mode === 'stt') {
     if (!audioBlob) throw new Error('请先上传音频、录音或生成示例音频');
-    const protocol = resolveProtocol(model.protocol, model.baseUrl);
+    // 若金库处于锁定态，先弹出解锁窗并拉取最新明文模型，避免脱敏中文占位符写入 HTTP Header 触发 ISO-8859-1 错误
+    let effModel = model;
+    if (
+      model.id &&
+      (isLockedPlaceholderVal(model.baseUrl) || isLockedPlaceholderVal(model.apiKey) || isLockedPlaceholderVal(model.modelName)) &&
+      typeof window.requestVaultUnlock === 'function'
+    ) {
+      const unlocked = await window.requestVaultUnlock('语音识别 (STT) 测试需要先解锁加密金库');
+      if (!unlocked) throw new Error('加密金库已锁定，请先解锁后再测试语音识别');
+      await apiFetchModels();
+      effModel = state.models.find(m => m.id === model.id) || model;
+    }
+
+    const protocol = resolveProtocol(effModel.protocol, effModel.baseUrl);
     const isFishAudio = protocol === 'fish-audio';
     const fd = new FormData();
     if (isFishAudio) {
@@ -713,18 +726,25 @@ async function callModel({
       fd.append('audio', audioBlob, audioFilename || 'audio.wav');
     } else {
       fd.append('file', audioBlob, audioFilename || 'audio.wav');
-      fd.append('model', model.modelName);
+      fd.append('model', effModel.modelName);
     }
-    const reqHeaders = {
-      'X-Model-Id': model.id || '',
-      'X-Provider-Id': model.providerId || '',
-      'X-Protocol': protocol,
-      'X-Base-Url': model.baseUrl || '',
-      'X-Api-Key': model.apiKey || '',
-      'X-Use-Proxy': String(Boolean(model.useProxy))
+    // HTTP Header 仅允许 ISO-8859-1 字符，自动剔除任何锁定占位符或非 ASCII 字符
+    const safeAsciiHeader = (val) => {
+      const s = String(val || '').trim();
+      if (!s || isLockedPlaceholderVal(s)) return '';
+      return /^[\x20-\x7E]*$/.test(s) ? s : '';
     };
-    if (model.endpoints && Object.keys(model.endpoints).length) {
-      reqHeaders['X-Endpoints'] = JSON.stringify(model.endpoints);
+    const reqHeaders = {
+      'X-Model-Id': safeAsciiHeader(effModel.id),
+      'X-Provider-Id': safeAsciiHeader(effModel.providerId),
+      'X-Protocol': safeAsciiHeader(protocol),
+      'X-Base-Url': safeAsciiHeader(effModel.baseUrl),
+      'X-Api-Key': safeAsciiHeader(effModel.apiKey),
+      'X-Use-Proxy': String(Boolean(effModel.useProxy))
+    };
+    if (effModel.endpoints && Object.keys(effModel.endpoints).length) {
+      const epJson = JSON.stringify(effModel.endpoints);
+      if (/^[\x20-\x7E]*$/.test(epJson)) reqHeaders['X-Endpoints'] = epJson;
     }
     const res = await fetch('/api/proxy/audio/transcriptions', {
       method: 'POST',
