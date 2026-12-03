@@ -19,6 +19,7 @@ const ROOT_DIR = __dirname;
 const PUBLIC_DIR = path.join(ROOT_DIR, 'public');
 const DATA_DIR = path.join(ROOT_DIR, 'data');
 const DATA_FILE = path.join(DATA_DIR, 'models.json');
+const PROVIDERS_FILE = path.join(DATA_DIR, 'providers.json');
 const BACKUP_FILE = path.join(DATA_DIR, 'models.backup.json');
 const EXAMPLES_FILE = path.join(DATA_DIR, 'examples.json');
 const VPN_SUBS_FILE = path.join(DATA_DIR, 'vpn-subs.json');
@@ -245,6 +246,7 @@ const ENC_PREFIX = 'enc:v1:';
 const VAULT_VERIFY_PLAIN = 'OMNIDESK_VAULT_VERIFIED_V1';
 const LOCKED_PLACEHOLDER = '•••••••• (已锁定)';
 const MODEL_SENSITIVE_FIELDS = ['apiKey', 'baseUrl', 'modelName'];
+const PROVIDER_SENSITIVE_FIELDS = ['apiKey', 'baseUrl'];
 const VPN_SENSITIVE_FIELDS = ['username', 'password', 'subUrlDirect', 'subUrlProxy'];
 const SOFTWARE_SENSITIVE_FIELDS = ['account', 'licenseKey'];
 
@@ -360,7 +362,17 @@ function prepareListForClient(list, fields) {
   return list.map(item => decryptRecordFromDisk(item, fields, vaultRuntime.key));
 }
 
+function readProviders() {
+  return readJsonArrayFile(PROVIDERS_FILE);
+}
+
+function writeProviders(list) {
+  writeJsonArrayFile(PROVIDERS_FILE, Array.isArray(list) ? list : []);
+}
+
 function encryptAllSensitiveStores(key) {
+  const providers = readProviders().map(p => encryptRecordForDisk(p, PROVIDER_SENSITIVE_FIELDS, key));
+  writeProviders(providers);
   const models = readModels().map(m => encryptRecordForDisk(m, MODEL_SENSITIVE_FIELDS, key));
   writeModels(models);
   const vpns = readVpnSubs().map(v => encryptRecordForDisk(v, VPN_SENSITIVE_FIELDS, key));
@@ -370,6 +382,8 @@ function encryptAllSensitiveStores(key) {
 }
 
 function decryptAllSensitiveStores(key) {
+  const providers = readProviders().map(p => decryptRecordFromDisk(p, PROVIDER_SENSITIVE_FIELDS, key));
+  writeProviders(providers);
   const models = readModels().map(m => decryptRecordFromDisk(m, MODEL_SENSITIVE_FIELDS, key));
   writeModels(models);
   const vpns = readVpnSubs().map(v => decryptRecordFromDisk(v, VPN_SENSITIVE_FIELDS, key));
@@ -459,6 +473,36 @@ function uid(prefix = 'm') {
   return prefix + '-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 7);
 }
 
+// 合法的模型能力类型列表
+const ALLOWED_MODEL_TYPES = ['chat', 'vision', 'embedding', 'rerank', 'image', 'tts', 'stt'];
+const ALLOWED_MODEL_TYPE_SET = new Set(ALLOWED_MODEL_TYPES);
+
+// 归一化模型类型数组（优先使用非空的 modelTypes，兼容旧单值 modelType，确保非空且去重）
+function normalizeModelTypes(modelTypes, fallbackType = 'chat') {
+  const collectValid = (src) => {
+    const rawList = [];
+    if (Array.isArray(src)) {
+      rawList.push(...src);
+    } else if (typeof src === 'string' && src.trim()) {
+      rawList.push(...src.split(/[,，\s]+/));
+    }
+    const out = [];
+    const seen = new Set();
+    for (const item of rawList) {
+      const key = String(item || '').trim().toLowerCase();
+      if (ALLOWED_MODEL_TYPE_SET.has(key) && !seen.has(key)) {
+        seen.add(key);
+        out.push(key);
+      }
+    }
+    return out;
+  };
+  const primary = collectValid(modelTypes);
+  if (primary.length) return primary;
+  const fallback = collectValid(fallbackType);
+  return fallback.length ? fallback : ['chat'];
+}
+
 // 仅清理首尾空格、多余末尾斜杠并补全协议头，保留用户填写的完整路径
 function normalizeBaseUrl(url) {
   let u = String(url || '').trim().replace(/\/+$/, '');
@@ -466,15 +510,90 @@ function normalizeBaseUrl(url) {
   return u;
 }
 
-// 判断是否为 Fish Audio TTS 接口地址
-function isFishAudioTtsUrl(url) {
-  const clean = normalizeBaseUrl(url);
-  if (!clean) return false;
-  return /fish\.audio/i.test(clean) || /\/tts$/i.test(clean);
+// 协议适配器默认端点表（支持 OpenAI 兼容、Fish Audio 及自定义覆盖）
+const PROTOCOL_DEFAULT_ENDPOINTS = {
+  openai: {
+    chat: '/chat/completions',
+    vision: '/chat/completions',
+    completions: '/completions',
+    embedding: '/embeddings',
+    rerank: '/rerank',
+    image: '/images/generations',
+    tts: '/audio/speech',
+    stt: '/audio/transcriptions'
+  },
+  'fish-audio': {
+    chat: '/chat/completions',
+    vision: '/chat/completions',
+    completions: '/completions',
+    embedding: '/embeddings',
+    rerank: '/rerank',
+    image: '/images/generations',
+    tts: '/tts',
+    stt: '/asr'
+  },
+  custom: {
+    chat: '/chat/completions',
+    vision: '/chat/completions',
+    completions: '/completions',
+    embedding: '/embeddings',
+    rerank: '/rerank',
+    image: '/images/generations',
+    tts: '/audio/speech',
+    stt: '/audio/transcriptions'
+  }
+};
+
+// 将代理路由 endpointPath 映射到标准能力 key
+function endpointPathToCapability(endpointPath) {
+  const ep = String(endpointPath || '').trim().toLowerCase();
+  if (ep === '/audio/speech' || ep === '/tts') return 'tts';
+  if (ep === '/audio/transcriptions' || ep === '/asr') return 'stt';
+  if (ep === '/embeddings') return 'embedding';
+  if (ep === '/rerank') return 'rerank';
+  if (ep === '/images/generations') return 'image';
+  if (ep === '/completions') return 'completions';
+  if (ep === '/chat/completions') return 'chat';
+  return '';
 }
 
-// 智能拼接上游实际请求地址，兼容填到 /v1、完整端点路径，以及末尾加 # 强制原样使用
-function buildUpstreamUrl(baseUrl, endpointPath) {
+// 推断协议类型（显式指定优先，否则根据 URL 自动识别 fish.audio）
+function resolveProtocol(protocol, baseUrl = '') {
+  const p = String(protocol || '').trim().toLowerCase();
+  if (p === 'openai' || p === 'fish-audio' || p === 'custom') return p;
+  if (/fish\.audio/i.test(String(baseUrl || ''))) return 'fish-audio';
+  return 'openai';
+}
+
+// 清洗按能力自定义的端点映射对象
+function sanitizeEndpointsMap(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const allowedKeys = new Set(['chat', 'vision', 'completions', 'embedding', 'rerank', 'image', 'tts', 'stt']);
+  const out = {};
+  for (const [k, v] of Object.entries(raw)) {
+    const key = String(k || '').trim().toLowerCase();
+    const val = String(v || '').trim();
+    if (!allowedKeys.has(key) || !val) continue;
+    out[key] = val;
+  }
+  return out;
+}
+
+// 剥离已知端点后缀，得到干净的 Base Root（如 https://api.fish.audio/v1）
+function stripKnownEndpointSuffix(cleanUrl) {
+  return String(cleanUrl || '')
+    .replace(/\/chat\/completions$/i, '')
+    .replace(/\/completions$/i, '')
+    .replace(/\/embeddings$/i, '')
+    .replace(/\/rerank$/i, '')
+    .replace(/\/images\/generations$/i, '')
+    .replace(/\/audio\/(speech|transcriptions)$/i, '')
+    .replace(/\/(tts|asr|t2a_v2)$/i, '')
+    .replace(/\/+$/, '');
+}
+
+// 智能拼接上游实际请求地址，支持协议适配器、按能力端点覆盖、以及末尾 # 强制原样使用
+function buildUpstreamUrl(baseUrl, endpointPath, options = {}) {
   const raw = String(baseUrl || '').trim();
   if (!raw) return '';
   // 约定：末尾带 # 表示禁用自动补全，原样使用用户输入地址（去掉末尾 #）
@@ -483,48 +602,49 @@ function buildUpstreamUrl(baseUrl, endpointPath) {
   }
   const clean = normalizeBaseUrl(raw);
   if (!clean) return '';
-  const ep = String(endpointPath || '').trim();
-  if (!ep) return clean;
-  // 如果用户输入已以目标 endpoint 结尾，原样使用不重复拼接
-  const escapedEp = ep.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+  const capability = options.capability || endpointPathToCapability(endpointPath);
+  const protocol = resolveProtocol(options.protocol, clean);
+  const customEndpoints = sanitizeEndpointsMap(options.endpoints);
+
+  // 1. 优先使用按能力自定义的端点覆盖（支持完整 URL 或相对路径）
+  if (capability && customEndpoints[capability]) {
+    const override = customEndpoints[capability];
+    if (/^https?:\/\//i.test(override)) return normalizeBaseUrl(override);
+    const rel = override.startsWith('/') ? override : `/${override}`;
+    return `${stripKnownEndpointSuffix(clean)}${rel}`;
+  }
+
+  // 2. 使用协议适配器默认端点（如 fish-audio: tts -> /tts, stt -> /asr）
+  const adapterEp = (capability && PROTOCOL_DEFAULT_ENDPOINTS[protocol]?.[capability]) || String(endpointPath || '').trim();
+  if (!adapterEp) return clean;
+
+  // Fish Audio 填写到裸域名 https://api.fish.audio 时，自动补 /v1 前缀
+  let root = stripKnownEndpointSuffix(clean);
+  if (protocol === 'fish-audio' && /fish\.audio$/i.test(root)) {
+    root = `${root}/v1`;
+  }
+
+  // 如果未指定特殊协议且用户输入已以目标 endpoint 结尾，原样返回
+  const escapedEp = adapterEp.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   if (new RegExp(`${escapedEp}$`, 'i').test(clean)) {
-    // 防止 /completions 误匹配 /chat/completions
-    if (!(ep === '/completions' && /\/chat\/completions$/i.test(clean))) {
+    if (!(adapterEp === '/completions' && /\/chat\/completions$/i.test(clean))) {
       return clean;
     }
   }
-  // TTS 专用兼容：已填写完整非 OpenAI 端点（如 /tts、/t2a_v2、/text-to-speech/...）时不再追加 /audio/speech
-  if (ep === '/audio/speech') {
-    if (/\/(tts|t2a_v2)$/i.test(clean) || /\/text-to-speech(\/[^/]+)?$/i.test(clean)) {
-      return clean;
-    }
-    // Fish Audio 填写到域名或 /v1 时，自动补全为 /v1/tts 或 /tts
-    if (/fish\.audio/i.test(clean)) {
-      return /\/v1$/i.test(clean) ? `${clean}/tts` : `${clean}/v1/tts`;
-    }
+  // 兼容直接填写完整非标 TTS 路径（未走 fish-audio 协议时）
+  if (capability === 'tts' && (/\/(tts|t2a_v2)$/i.test(clean) || /\/text-to-speech(\/[^/]+)?$/i.test(clean))) {
+    return clean;
   }
-  const stripped = clean
-    .replace(/\/chat\/completions$/i, '')
-    .replace(/\/completions$/i, '')
-    .replace(/\/embeddings$/i, '')
-    .replace(/\/rerank$/i, '')
-    .replace(/\/images\/generations$/i, '')
-    .replace(/\/audio\/(speech|transcriptions)$/i, '')
-    .replace(/\/tts$/i, '');
-  return `${stripped}${ep}`;
+  if (capability === 'stt' && /\/asr$/i.test(clean)) {
+    return clean;
+  }
+  return `${root}${adapterEp}`;
 }
 
 // 提取用于查重的规范化 Base URL（忽略大小写、末尾斜杠和常见端点后缀）
 function getCanonicalBaseUrl(url) {
-  return normalizeBaseUrl(String(url || '').replace(/#$/, ''))
-    .replace(/\/chat\/completions$/i, '')
-    .replace(/\/completions$/i, '')
-    .replace(/\/embeddings$/i, '')
-    .replace(/\/rerank$/i, '')
-    .replace(/\/images\/generations$/i, '')
-    .replace(/\/audio\/(speech|transcriptions)$/i, '')
-    .replace(/\/tts$/i, '')
-    .replace(/\/+$/, '')
+  return stripKnownEndpointSuffix(normalizeBaseUrl(String(url || '').replace(/#$/, '')))
     .toLowerCase();
 }
 
@@ -1065,6 +1185,13 @@ async function callAssistantExtract(target, inputText, overrideModelId = '') {
     if (!isVaultUnlocked()) throw new Error('加密金库已锁定，请先输入主密码解锁后再使用 AI 助手');
     model = decryptRecordFromDisk(model, MODEL_SENSITIVE_FIELDS, vaultRuntime.key);
   }
+  if (model.providerId) {
+    let prov = readProviders().find(p => p.id === model.providerId);
+    if (prov) {
+      if (isVaultEnabled()) prov = decryptRecordFromDisk(prov, PROVIDER_SENSITIVE_FIELDS, vaultRuntime.key);
+      model = hydrateModelWithProvider(model, prov);
+    }
+  }
   if (model.isDemo) {
     throw new Error('演示模型无法执行真实 AI 提取，请在「配置管理」选择真实可用的对话模型');
   }
@@ -1074,7 +1201,8 @@ async function callAssistantExtract(target, inputText, overrideModelId = '') {
     model: `提取 AI 模型 API 配置信息，严格输出 JSON 对象，字段如下（未提及的字段填空字符串 ""，布尔值默认 false）：
 {
   "displayName": "简短易读的显示名字，如 DeepSeek-R1",
-  "modelType": "仅限 chat|vision|embedding|rerank|image|tts|stt 之一，默认 chat",
+  "modelType": "主类型，仅限 chat|vision|embedding|rerank|image|tts|stt 之一，默认 chat",
+  "modelTypes": ["支持多选的能力类型数组，如 [\"tts\", \"stt\"] 或 [\"chat\", \"vision\"]"],
   "modelName": "真实调用的 Model ID",
   "baseUrl": "API Base URL（含协议头）",
   "apiKey": "API Key",
@@ -1201,6 +1329,13 @@ async function callAssistantOptimizeMemo(inputText, mode = 'polish') {
   if (isVaultEnabled()) {
     if (!isVaultUnlocked()) throw new Error('加密金库已锁定，请先输入主密码解锁后再使用 AI 助手');
     model = decryptRecordFromDisk(model, MODEL_SENSITIVE_FIELDS, vaultRuntime.key);
+  }
+  if (model.providerId) {
+    let prov = readProviders().find(p => p.id === model.providerId);
+    if (prov) {
+      if (isVaultEnabled()) prov = decryptRecordFromDisk(prov, PROVIDER_SENSITIVE_FIELDS, vaultRuntime.key);
+      model = hydrateModelWithProvider(model, prov);
+    }
   }
   if (model.isDemo) {
     throw new Error('演示模型无法执行真实 AI 优化，请在「配置管理」选择真实对话模型');
@@ -1349,7 +1484,60 @@ function extractMemoTags(content) {
   return Array.from(tags);
 }
 
+// 将服务商配置合并到模型视图（模型级 endpoints 优先覆盖服务商级 endpoints）
+function hydrateModelWithProvider(model, provider) {
+  if (!model || !provider) {
+    return {
+      ...model,
+      protocol: resolveProtocol(model?.protocol, model?.baseUrl || ''),
+      endpoints: sanitizeEndpointsMap(model?.endpoints)
+    };
+  }
+  const mergedEndpoints = {
+    ...sanitizeEndpointsMap(provider.endpoints),
+    ...sanitizeEndpointsMap(model.endpoints)
+  };
+  return {
+    ...model,
+    providerId: provider.id,
+    providerName: provider.name || '',
+    baseUrl: provider.baseUrl || model.baseUrl || '',
+    apiKey: provider.apiKey || model.apiKey || '',
+    protocol: resolveProtocol(model.protocol || provider.protocol, provider.baseUrl || model.baseUrl || ''),
+    useProxy: provider.useProxy !== undefined ? Boolean(provider.useProxy) : Boolean(model.useProxy),
+    source: provider.name || model.source || '未分类',
+    sourceUrl: provider.sourceUrl || model.sourceUrl || '',
+    endpoints: mergedEndpoints
+  };
+}
+
+// 统一对外下发模型列表（自动合并所属服务商配置，且严格遵守金库脱敏）
+function prepareModelsForClient() {
+  const clientProviders = prepareListForClient(readProviders(), PROVIDER_SENSITIVE_FIELDS);
+  const providerMap = new Map(clientProviders.map(p => [p.id, p]));
+  const clientModels = prepareListForClient(readModels(), MODEL_SENSITIVE_FIELDS);
+  return clientModels.map(m => {
+    const p = m.providerId ? providerMap.get(m.providerId) : null;
+    return hydrateModelWithProvider(m, p);
+  });
+}
+
 function resolveUpstreamCredentials(meta) {
+  const getDecryptedProviderById = (pid) => {
+    if (!pid) return null;
+    let prov = readProviders().find(p => p.id === pid);
+    if (!prov) return null;
+    if (isVaultEnabled()) {
+      if (!isVaultUnlocked()) {
+        const err = new Error('加密金库已锁定，请先输入主密码解锁后再调用模型');
+        err.statusCode = 423;
+        throw err;
+      }
+      prov = decryptRecordFromDisk(prov, PROVIDER_SENSITIVE_FIELDS, vaultRuntime.key);
+    }
+    return prov;
+  };
+
   if (meta.modelId) {
     const models = readModels();
     let found = models.find((m) => m.id === meta.modelId);
@@ -1362,17 +1550,48 @@ function resolveUpstreamCredentials(meta) {
         }
         found = decryptRecordFromDisk(found, MODEL_SENSITIVE_FIELDS, vaultRuntime.key);
       }
+      const prov = getDecryptedProviderById(meta.providerId || found.providerId);
+      const effective = hydrateModelWithProvider(found, prov);
+      const mergedEndpoints = {
+        ...sanitizeEndpointsMap(effective.endpoints),
+        ...sanitizeEndpointsMap(meta.endpoints)
+      };
+      const finalBase = normalizeBaseUrl(meta.baseUrl && meta.baseUrl !== LOCKED_PLACEHOLDER ? meta.baseUrl : effective.baseUrl);
       return {
-        baseUrl: normalizeBaseUrl(meta.baseUrl && meta.baseUrl !== LOCKED_PLACEHOLDER ? meta.baseUrl : found.baseUrl),
-        apiKey: (meta.apiKey && meta.apiKey !== LOCKED_PLACEHOLDER) ? meta.apiKey : found.apiKey,
-        modelName: found.modelName,
-        useProxy: meta.useProxy !== undefined ? Boolean(meta.useProxy) : Boolean(found.useProxy)
+        baseUrl: finalBase,
+        apiKey: (meta.apiKey && meta.apiKey !== LOCKED_PLACEHOLDER) ? meta.apiKey : effective.apiKey,
+        modelName: effective.modelName,
+        protocol: resolveProtocol(meta.protocol || effective.protocol, finalBase),
+        endpoints: mergedEndpoints,
+        useProxy: meta.useProxy !== undefined ? Boolean(meta.useProxy) : Boolean(effective.useProxy)
       };
     }
   }
+
+  // 未保存的新模型在弹窗里点「测试连通性」时，若绑定了 providerId 则自动取服务商凭证
+  if (meta.providerId) {
+    const prov = getDecryptedProviderById(meta.providerId);
+    if (prov) {
+      const finalBase = normalizeBaseUrl(meta.baseUrl && meta.baseUrl !== LOCKED_PLACEHOLDER ? meta.baseUrl : prov.baseUrl);
+      return {
+        baseUrl: finalBase,
+        apiKey: (meta.apiKey && meta.apiKey !== LOCKED_PLACEHOLDER) ? meta.apiKey : prov.apiKey,
+        protocol: resolveProtocol(meta.protocol || prov.protocol, finalBase),
+        endpoints: {
+          ...sanitizeEndpointsMap(prov.endpoints),
+          ...sanitizeEndpointsMap(meta.endpoints)
+        },
+        useProxy: meta.useProxy !== undefined ? Boolean(meta.useProxy) : Boolean(prov.useProxy)
+      };
+    }
+  }
+
+  const finalBase = normalizeBaseUrl(meta.baseUrl || '');
   return {
-    baseUrl: normalizeBaseUrl(meta.baseUrl || ''),
+    baseUrl: finalBase,
     apiKey: meta.apiKey || '',
+    protocol: resolveProtocol(meta.protocol, finalBase),
+    endpoints: sanitizeEndpointsMap(meta.endpoints),
     useProxy: Boolean(meta.useProxy)
   };
 }
@@ -1402,20 +1621,33 @@ async function handleProxyRequest(req, res, endpointPath) {
 
     if (endpointPath === '/audio/transcriptions') {
       const modelId = req.headers['x-model-id'] || '';
+      const providerId = req.headers['x-provider-id'] || '';
       const rawBase = req.headers['x-base-url'] || '';
       const rawKey = req.headers['x-api-key'] || '';
       const rawUseProxy = req.headers['x-use-proxy'];
+      const rawProtocol = req.headers['x-protocol'] || '';
+      let rawEndpoints = {};
+      if (req.headers['x-endpoints']) {
+        try { rawEndpoints = JSON.parse(String(req.headers['x-endpoints'])); } catch (_) {}
+      }
       const creds = resolveUpstreamCredentials({
         modelId,
+        providerId,
         baseUrl: rawBase,
         apiKey: rawKey,
+        protocol: rawProtocol,
+        endpoints: rawEndpoints,
         useProxy: rawUseProxy !== undefined ? rawUseProxy === 'true' : undefined
       });
       if (!creds.baseUrl) {
         clearTimeout(connectTimer);
         return sendJson(res, 400, { error: '缺少 API Base URL' });
       }
-      upstreamUrl = buildUpstreamUrl(creds.baseUrl, endpointPath);
+      upstreamUrl = buildUpstreamUrl(creds.baseUrl, endpointPath, {
+        capability: 'stt',
+        protocol: creds.protocol,
+        endpoints: creds.endpoints
+      });
       useProxy = creds.useProxy;
       headers = {
         Authorization: `Bearer ${creds.apiKey}`,
@@ -1426,15 +1658,21 @@ async function handleProxyRequest(req, res, endpointPath) {
       const data = await readJsonBody(req);
       const creds = resolveUpstreamCredentials({
         modelId: data.modelId,
+        providerId: data.providerId,
         baseUrl: data.baseUrl,
         apiKey: data.apiKey,
+        protocol: data.protocol,
+        endpoints: data.endpoints,
         useProxy: data.useProxy
       });
       if (!creds.baseUrl) {
         clearTimeout(connectTimer);
         return sendJson(res, 400, { error: '缺少 API Base URL' });
       }
-      upstreamUrl = buildUpstreamUrl(creds.baseUrl, endpointPath);
+      upstreamUrl = buildUpstreamUrl(creds.baseUrl, endpointPath, {
+        protocol: creds.protocol,
+        endpoints: creds.endpoints
+      });
       useProxy = creds.useProxy;
       headers = {
         Authorization: `Bearer ${creds.apiKey}`,
@@ -1723,10 +1961,148 @@ const server = http.createServer(async (req, res) => {
       }
     }
 
-    // List models (锁定态不向前端下发敏感明文，防止 F12 偷窥)
+    // ==================== Providers (服务商两级管理) ====================
+    if (req.method === 'GET' && pathname === '/api/providers') {
+      return sendJson(res, 200, {
+        providers: prepareListForClient(readProviders(), PROVIDER_SENSITIVE_FIELDS),
+        vault: getVaultStatus()
+      });
+    }
+
+    if (req.method === 'POST' && pathname === '/api/providers') {
+      if (isVaultEnabled() && !isVaultUnlocked()) {
+        return sendJson(res, 423, { error: '加密金库已锁定，请先输入主密码解锁后再添加服务商' });
+      }
+      const body = await readJsonBody(req);
+      const name = String(body.name || '').trim();
+      const baseUrl = normalizeBaseUrl(body.baseUrl || '');
+      if (!name || !baseUrl) {
+        return sendJson(res, 400, { error: '请填写服务商名称与 API Base URL' });
+      }
+      const rawProviders = readProviders();
+      const providers = isVaultEnabled()
+        ? rawProviders.map(p => decryptRecordFromDisk(p, PROVIDER_SENSITIVE_FIELDS, vaultRuntime.key))
+        : rawProviders;
+      const protocol = resolveProtocol(body.protocol, baseUrl);
+      const record = {
+        id: body.id || `prv_${uid()}`,
+        name,
+        protocol,
+        baseUrl,
+        apiKey: String(body.apiKey || '').trim(),
+        sourceUrl: body.sourceUrl ? normalizeBaseUrl(body.sourceUrl) : '',
+        quota: String(body.quota || '未填写').trim(),
+        createdAt: String(body.createdAt || getLocalDateStr()).trim(),
+        expiresAt: String(body.expiresAt || '').trim(),
+        useProxy: Boolean(body.useProxy),
+        endpoints: sanitizeEndpointsMap(body.endpoints),
+        notes: String(body.notes || '').trim()
+      };
+      providers.unshift(record);
+      const toDisk = isVaultEnabled()
+        ? providers.map(p => encryptRecordForDisk(p, PROVIDER_SENSITIVE_FIELDS, vaultRuntime.key))
+        : providers;
+      writeProviders(toDisk);
+      writeAppLog('INFO', 'PROVIDER', '新增服务商', { id: record.id, name: record.name, protocol: record.protocol });
+      return sendJson(res, 201, {
+        provider: record,
+        providers,
+        models: prepareModelsForClient()
+      });
+    }
+
+    const providerMatch = pathname.match(/^\/api\/providers\/([^/]+)$/);
+    if (providerMatch) {
+      const pid = decodeURIComponent(providerMatch[1]);
+      const rawDiskProviders = readProviders();
+      const idx = rawDiskProviders.findIndex(p => p.id === pid);
+
+      if (req.method === 'PUT' || req.method === 'PATCH') {
+        if (idx === -1) return sendJson(res, 404, { error: '服务商不存在' });
+        if (isVaultEnabled() && !isVaultUnlocked()) {
+          return sendJson(res, 423, { error: '加密金库已锁定，请先输入主密码解锁后再编辑服务商' });
+        }
+        const patch = await readJsonBody(req);
+        const cur = isVaultEnabled()
+          ? decryptRecordFromDisk(rawDiskProviders[idx], PROVIDER_SENSITIVE_FIELDS, vaultRuntime.key)
+          : rawDiskProviders[idx];
+        const nextBaseUrl = (patch.baseUrl !== undefined && patch.baseUrl !== LOCKED_PLACEHOLDER)
+          ? normalizeBaseUrl(patch.baseUrl)
+          : cur.baseUrl;
+        const nextApiKey = (patch.apiKey !== undefined && patch.apiKey !== LOCKED_PLACEHOLDER)
+          ? String(patch.apiKey || '').trim()
+          : cur.apiKey;
+        const updated = {
+          ...cur,
+          ...patch,
+          id: cur.id,
+          name: patch.name !== undefined ? String(patch.name).trim() || cur.name : cur.name,
+          baseUrl: nextBaseUrl,
+          apiKey: nextApiKey,
+          protocol: resolveProtocol(patch.protocol !== undefined ? patch.protocol : cur.protocol, nextBaseUrl),
+          sourceUrl: patch.sourceUrl !== undefined ? (patch.sourceUrl ? normalizeBaseUrl(patch.sourceUrl) : '') : (cur.sourceUrl || ''),
+          useProxy: patch.useProxy !== undefined ? Boolean(patch.useProxy) : Boolean(cur.useProxy),
+          endpoints: patch.endpoints !== undefined ? sanitizeEndpointsMap(patch.endpoints) : sanitizeEndpointsMap(cur.endpoints)
+        };
+        rawDiskProviders[idx] = isVaultEnabled()
+          ? encryptRecordForDisk(updated, PROVIDER_SENSITIVE_FIELDS, vaultRuntime.key)
+          : updated;
+        writeProviders(rawDiskProviders);
+        writeAppLog('INFO', 'PROVIDER', '更新服务商配置', { id: updated.id, name: updated.name, protocol: updated.protocol });
+        return sendJson(res, 200, {
+          provider: updated,
+          providers: prepareListForClient(rawDiskProviders, PROVIDER_SENSITIVE_FIELDS),
+          models: prepareModelsForClient()
+        });
+      }
+
+      if (req.method === 'DELETE') {
+        if (idx === -1) return sendJson(res, 404, { error: '服务商不存在' });
+        const cascade = urlObj.searchParams.get('cascade') === '1';
+        if (isVaultEnabled() && !isVaultUnlocked()) {
+          return sendJson(res, 423, { error: '加密金库已锁定，请先输入主密码解锁后再删除服务商' });
+        }
+        const removed = isVaultEnabled()
+          ? decryptRecordFromDisk(rawDiskProviders[idx], PROVIDER_SENSITIVE_FIELDS, vaultRuntime.key)
+          : rawDiskProviders[idx];
+        rawDiskProviders.splice(idx, 1);
+        writeProviders(rawDiskProviders);
+
+        // 处理旗下模型：cascade=1 一并删除；否则将服务商配置固化到模型转为独立配置，防止丢失
+        const rawDiskModels = readModels();
+        let plainModels = isVaultEnabled()
+          ? rawDiskModels.map(m => decryptRecordFromDisk(m, MODEL_SENSITIVE_FIELDS, vaultRuntime.key))
+          : rawDiskModels;
+        if (cascade) {
+          plainModels = plainModels.filter(m => m.providerId !== pid);
+        } else {
+          plainModels = plainModels.map(m => {
+            if (m.providerId !== pid) return m;
+            const merged = hydrateModelWithProvider(m, removed);
+            delete merged.providerId;
+            delete merged.providerName;
+            return merged;
+          });
+        }
+        const modelsToDisk = isVaultEnabled()
+          ? plainModels.map(m => encryptRecordForDisk(m, MODEL_SENSITIVE_FIELDS, vaultRuntime.key))
+          : plainModels;
+        writeModels(modelsToDisk);
+        writeAppLog('INFO', 'PROVIDER', cascade ? '删除服务商及旗下模型' : '删除服务商（旗下模型已转为独立配置）', { id: pid, name: removed.name });
+        return sendJson(res, 200, {
+          ok: true,
+          id: pid,
+          providers: prepareListForClient(rawDiskProviders, PROVIDER_SENSITIVE_FIELDS),
+          models: prepareModelsForClient()
+        });
+      }
+    }
+
+    // List models (锁定态不向前端下发敏感明文，防止 F12 偷窥；已绑定服务商的模型自动合并最新服务商配置)
     if (req.method === 'GET' && pathname === '/api/models') {
       return sendJson(res, 200, {
-        models: prepareListForClient(readModels(), MODEL_SENSITIVE_FIELDS),
+        models: prepareModelsForClient(),
+        providers: prepareListForClient(readProviders(), PROVIDER_SENSITIVE_FIELDS),
         dataFile: DATA_FILE,
         vault: getVaultStatus()
       });
@@ -1742,15 +2118,24 @@ const server = http.createServer(async (req, res) => {
       const models = isVaultEnabled()
         ? rawDiskModels.map(m => decryptRecordFromDisk(m, MODEL_SENSITIVE_FIELDS, vaultRuntime.key))
         : rawDiskModels;
+      const plainProviders = isVaultEnabled()
+        ? readProviders().map(p => decryptRecordFromDisk(p, PROVIDER_SENSITIVE_FIELDS, vaultRuntime.key))
+        : readProviders();
+      const providerMap = new Map(plainProviders.map(p => [p.id, p]));
       const isBatch = Array.isArray(body.models);
       const items = isBatch ? body.models : [body];
-      const existingMap = new Map(models.map((m) => [getExactDuplicateFingerprint(m), m]));
+      const existingMap = new Map(models.map((m) => {
+        const eff = m.providerId ? hydrateModelWithProvider(m, providerMap.get(m.providerId)) : m;
+        return [getExactDuplicateFingerprint(eff), eff];
+      }));
       const created = [];
       const skipped = [];
 
       for (const item of items) {
         if (!item || !item.modelName) continue;
-        const fp = getExactDuplicateFingerprint(item);
+        const prov = item.providerId ? providerMap.get(String(item.providerId).trim()) : null;
+        const effectiveItem = prov ? hydrateModelWithProvider(item, prov) : item;
+        const fp = getExactDuplicateFingerprint(effectiveItem);
         const dup = existingMap.get(fp);
         if (dup) {
           if (!isBatch) {
@@ -1762,20 +2147,27 @@ const server = http.createServer(async (req, res) => {
           skipped.push({ displayName: item.displayName || item.modelName, duplicateOf: dup.displayName });
           continue;
         }
+        const normalizedTypes = normalizeModelTypes(item.modelTypes, item.modelType || 'chat');
+        const resolvedBaseUrl = prov ? prov.baseUrl : normalizeBaseUrl(item.baseUrl || '');
+        const resolvedApiKey = prov ? prov.apiKey : String(item.apiKey || '').trim();
         const record = {
           id: item.id || uid(),
+          providerId: prov ? prov.id : '',
           displayName: item.displayName || item.modelName,
           modelName: String(item.modelName).trim(),
-          modelType: String(item.modelType || 'chat').trim(),
-          baseUrl: normalizeBaseUrl(item.baseUrl || ''),
-          apiKey: String(item.apiKey || '').trim(),
-          source: String(item.source || '未分类').trim(),
-          sourceUrl: item.sourceUrl ? normalizeBaseUrl(item.sourceUrl) : '',
-          quota: String(item.quota || '未填写').trim(),
+          modelType: normalizedTypes[0],
+          modelTypes: normalizedTypes,
+          protocol: resolveProtocol(item.protocol || prov?.protocol, resolvedBaseUrl),
+          endpoints: sanitizeEndpointsMap(item.endpoints),
+          baseUrl: resolvedBaseUrl,
+          apiKey: resolvedApiKey,
+          source: prov ? prov.name : String(item.source || '未分类').trim(),
+          sourceUrl: prov ? (prov.sourceUrl || '') : (item.sourceUrl ? normalizeBaseUrl(item.sourceUrl) : ''),
+          quota: String(item.quota || prov?.quota || '未填写').trim(),
           createdAt: String(item.createdAt || getLocalDateStr()).trim(),
-          expiresAt: String(item.expiresAt || '').trim(),
+          expiresAt: String(item.expiresAt || prov?.expiresAt || '').trim(),
           notes: String(item.notes || '').trim(),
-          useProxy: Boolean(item.useProxy),
+          useProxy: prov ? Boolean(prov.useProxy) : Boolean(item.useProxy),
           isDemo: Boolean(item.isDemo),
           demoProfile: item.demoProfile || undefined,
           status: item.status || 'untested',
@@ -1785,8 +2177,8 @@ const server = http.createServer(async (req, res) => {
           lastChecked: item.lastChecked || 0
         };
         models.unshift(record);
-        existingMap.set(fp, record);
-        created.push(record);
+        existingMap.set(fp, prov ? hydrateModelWithProvider(record, prov) : record);
+        created.push(prov ? hydrateModelWithProvider(record, prov) : record);
       }
       const toDisk = isVaultEnabled()
         ? models.map(m => encryptRecordForDisk(m, MODEL_SENSITIVE_FIELDS, vaultRuntime.key))
@@ -1797,7 +2189,7 @@ const server = http.createServer(async (req, res) => {
         skipped: skipped.length,
         names: created.slice(0, 5).map(m => m.displayName)
       });
-      return sendJson(res, 201, { created, skipped, models });
+      return sendJson(res, 201, { created, skipped, models: prepareModelsForClient() });
     }
 
     // Update or Delete model by ID
@@ -1810,27 +2202,59 @@ const server = http.createServer(async (req, res) => {
       if (req.method === 'PUT' || req.method === 'PATCH') {
         if (idx === -1) return sendJson(res, 404, { error: '模型不存在' });
         const patch = await readJsonBody(req);
-        const touchesSensitive = MODEL_SENSITIVE_FIELDS.some(f => patch[f] !== undefined);
+        const touchesSensitive = MODEL_SENSITIVE_FIELDS.some(f => patch[f] !== undefined) || patch.providerId !== undefined;
         if (touchesSensitive && isVaultEnabled() && !isVaultUnlocked()) {
           return sendJson(res, 423, { error: '加密金库已锁定，请先输入主密码解锁后再编辑敏感配置' });
         }
         const currentPlain = isVaultEnabled() && isVaultUnlocked()
           ? decryptRecordFromDisk(rawDiskModels[idx], MODEL_SENSITIVE_FIELDS, vaultRuntime.key)
           : rawDiskModels[idx];
+        const nextTypes = (patch.modelTypes !== undefined || patch.modelType !== undefined)
+          ? normalizeModelTypes(patch.modelTypes, patch.modelType)
+          : normalizeModelTypes(currentPlain.modelTypes, currentPlain.modelType);
+        const nextProviderId = patch.providerId !== undefined ? String(patch.providerId || '').trim() : (currentPlain.providerId || '');
+        const plainProviders = (isVaultEnabled() && isVaultUnlocked())
+          ? readProviders().map(p => decryptRecordFromDisk(p, PROVIDER_SENSITIVE_FIELDS, vaultRuntime.key))
+          : (!isVaultEnabled() ? readProviders() : []);
+        const providerMap = new Map(plainProviders.map(p => [p.id, p]));
+        const targetProv = nextProviderId ? providerMap.get(nextProviderId) : null;
+        const resolvedBase = targetProv
+          ? targetProv.baseUrl
+          : (patch.baseUrl !== undefined && patch.baseUrl !== LOCKED_PLACEHOLDER ? normalizeBaseUrl(patch.baseUrl) : currentPlain.baseUrl);
+        const resolvedKey = targetProv
+          ? targetProv.apiKey
+          : (patch.apiKey !== undefined && patch.apiKey !== LOCKED_PLACEHOLDER ? String(patch.apiKey || '').trim() : currentPlain.apiKey);
+        const resolvedModelName = (patch.modelName !== undefined && patch.modelName !== LOCKED_PLACEHOLDER)
+          ? String(patch.modelName).trim()
+          : currentPlain.modelName;
         const updated = {
           ...currentPlain,
           ...patch,
           id: currentPlain.id,
-          baseUrl: patch.baseUrl !== undefined ? normalizeBaseUrl(patch.baseUrl) : currentPlain.baseUrl,
-          sourceUrl: patch.sourceUrl !== undefined ? (patch.sourceUrl ? normalizeBaseUrl(patch.sourceUrl) : '') : (currentPlain.sourceUrl || '')
+          providerId: targetProv ? targetProv.id : '',
+          modelName: resolvedModelName,
+          modelType: nextTypes[0],
+          modelTypes: nextTypes,
+          protocol: resolveProtocol(patch.protocol !== undefined ? patch.protocol : (targetProv?.protocol || currentPlain.protocol), resolvedBase),
+          endpoints: patch.endpoints !== undefined ? sanitizeEndpointsMap(patch.endpoints) : sanitizeEndpointsMap(currentPlain.endpoints),
+          baseUrl: resolvedBase,
+          apiKey: resolvedKey,
+          source: targetProv ? targetProv.name : (patch.source !== undefined ? patch.source : currentPlain.source),
+          sourceUrl: targetProv ? (targetProv.sourceUrl || '') : (patch.sourceUrl !== undefined ? (patch.sourceUrl ? normalizeBaseUrl(patch.sourceUrl) : '') : (currentPlain.sourceUrl || '')),
+          useProxy: targetProv ? Boolean(targetProv.useProxy) : (patch.useProxy !== undefined ? Boolean(patch.useProxy) : Boolean(currentPlain.useProxy))
         };
         // 如果编辑了核心连接信息，检查是否与其他已有模型完全重复
         if (touchesSensitive) {
           const plainAll = isVaultEnabled()
             ? rawDiskModels.map(m => decryptRecordFromDisk(m, MODEL_SENSITIVE_FIELDS, vaultRuntime.key))
             : rawDiskModels;
-          const newFp = getExactDuplicateFingerprint(updated);
-          const dup = plainAll.find((m, i) => i !== idx && getExactDuplicateFingerprint(m) === newFp);
+          const effUpdated = targetProv ? hydrateModelWithProvider(updated, targetProv) : updated;
+          const newFp = getExactDuplicateFingerprint(effUpdated);
+          const dup = plainAll.find((m, i) => {
+            if (i === idx) return false;
+            const effM = m.providerId ? hydrateModelWithProvider(m, providerMap.get(m.providerId)) : m;
+            return getExactDuplicateFingerprint(effM) === newFp;
+          });
           if (dup) {
             return sendJson(res, 409, {
               error: `修改后的配置与已有模型「${dup.displayName}」完全重复（URL、模型 ID 和 API Key 一致），已阻止保存`,
@@ -1847,11 +2271,12 @@ const server = http.createServer(async (req, res) => {
           id: updated.id,
           displayName: updated.displayName,
           modelType: updated.modelType,
+          providerId: updated.providerId || undefined,
           status: isPingOnly ? updated.status : undefined
         });
         const clientModel = (isVaultEnabled() && !isVaultUnlocked())
           ? maskRecordForLockedClient(updated, MODEL_SENSITIVE_FIELDS)
-          : updated;
+          : (targetProv ? hydrateModelWithProvider(updated, targetProv) : hydrateModelWithProvider(updated, null));
         return sendJson(res, 200, { model: clientModel });
       }
 

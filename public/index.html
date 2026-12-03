@@ -190,6 +190,8 @@
         </div>
 
         <div class="row">
+          <button id="btn-toggle-group-view" class="btn btn-outline" title="切换按服务商分组视图或平铺视图">视图：按服务商分组</button>
+          <button id="btn-add-provider" class="btn btn-secondary">+ 添加服务商</button>
           <button id="btn-select-all-models" class="btn btn-outline">全选</button>
           <button id="btn-share-selected" class="btn btn-secondary" disabled>分享已选 (0)</button>
           <button id="btn-check-duplicates" class="btn btn-outline">检查重复</button>
@@ -204,7 +206,8 @@
         </div>
       </div>
 
-      <div id="models-grid" class="models-grid"></div>
+      <div id="providers-view" class="col" style="gap:14px;"></div>
+      <div id="models-grid" class="models-grid hidden"></div>
       <div id="models-empty" class="card hidden" style="text-align:center; padding:40px 16px;">
         <div class="fw-600">没有找到匹配的模型配置</div>
         <div class="text-xs text-muted" style="margin-top:6px;">点击右上角「+ 添加模型」或「粘贴文本解析」批量导入。</div>
@@ -1129,69 +1132,122 @@ Python 是一种广泛用于人工智能和后端开发的高级编程语言。
           <textarea id="ai-input-model" rows="2" placeholder="直接粘贴厂商文档、聊天记录、URL+Key+额度说明，例如：硅基流动 Qwen3 额度50元 baseUrl https://... key sk-..."></textarea>
         </div>
         <input type="hidden" id="f-id" />
+
+        <div style="padding:10px; border-radius:8px; background:var(--surface-2); border:1px solid var(--border);">
+          <div class="row-between" style="margin-bottom:6px;">
+            <span class="fw-600">所属服务商 (Provider)</span>
+            <button type="button" id="btn-quick-add-provider" class="btn btn-outline btn-xs">+ 新建服务商</button>
+          </div>
+          <select id="f-providerId">
+            <option value="">独立配置（不绑定服务商，手动填写 URL 与 Key）</option>
+          </select>
+          <div id="f-provider-inherited-box" class="hidden text-xs text-muted" style="margin-top:6px; line-height:1.5;"></div>
+        </div>
+
         <div class="form-grid-2">
           <div>
             <div class="text-muted" style="margin-bottom:4px;">显示名字 *</div>
-            <input id="f-displayName" type="text" required placeholder="例如：DeepSeek-R1 / BGE-M3" />
+            <input id="f-displayName" type="text" required placeholder="例如：DeepSeek-R1 / Fish Audio S3 Pro" />
           </div>
           <div>
-            <div class="text-muted" style="margin-bottom:4px;">模型类型 *</div>
-            <select id="f-modelType">
-              <option value="chat">对话 / 推理文本 (Chat)</option>
-              <option value="vision">图像理解 / 多模态 (Vision)</option>
-              <option value="embedding">向量模型 (Embedding)</option>
-              <option value="rerank">重排模型 (Rerank)</option>
-              <option value="image">图片生成模型 (Image)</option>
-              <option value="tts">语音合成模型 (TTS)</option>
-              <option value="stt">语音识别模型 (STT)</option>
-            </select>
+            <div class="text-muted" style="margin-bottom:4px;">模型名字 (Model ID) *</div>
+            <input id="f-modelName" type="text" required class="mono" placeholder="例如：deepseek-reasoner / s3-pro" />
           </div>
         </div>
 
         <div>
-          <div class="text-muted" style="margin-bottom:4px;">模型名字 (Model ID) *</div>
-          <input id="f-modelName" type="text" required class="mono" placeholder="例如：deepseek-reasoner / bge-m3 / bge-reranker-v2-m3" />
-        </div>
-
-        <div>
-          <div class="text-muted" style="margin-bottom:4px;">API Base URL *（填到 /v1 或完整端点均可；末尾加 # 禁用自动补全）</div>
-          <input id="f-baseUrl" type="text" required class="mono" placeholder="例如：https://api.deepseek.com/v1 或 https://api.fish.audio/v1/tts" />
-          <div id="f-url-preview-box" class="url-preview-box">
-            <span class="url-preview-label">实际请求预览 (POST)：</span>
-            <code id="f-url-preview" class="mono url-preview-val">--</code>
+          <div class="text-muted" style="margin-bottom:6px;">模型类型 *（支持多选，例如同时勾选 TTS + STT）</div>
+          <div id="f-modelTypes" class="type-checkbox-group">
+            <label class="type-chip"><input type="checkbox" value="chat" checked />对话文本 (Chat)</label>
+            <label class="type-chip"><input type="checkbox" value="vision" />视觉多模态 (Vision)</label>
+            <label class="type-chip"><input type="checkbox" value="embedding" />向量 (Embedding)</label>
+            <label class="type-chip"><input type="checkbox" value="rerank" />重排 (Rerank)</label>
+            <label class="type-chip"><input type="checkbox" value="image" />图片生成 (Image)</label>
+            <label class="type-chip"><input type="checkbox" value="tts" />语音合成 (TTS)</label>
+            <label class="type-chip"><input type="checkbox" value="stt" />语音识别 (STT)</label>
           </div>
         </div>
 
-        <div>
-          <div class="text-muted" style="margin-bottom:4px;">API Key *</div>
-          <input id="f-apiKey" type="text" required class="mono" placeholder="sk-..." />
+        <div id="f-standalone-fields" class="col" style="gap:10px;">
+          <div class="form-grid-2">
+            <div>
+              <div class="text-muted" style="margin-bottom:4px;">接口协议</div>
+              <select id="f-protocol">
+                <option value="openai">OpenAI 兼容（默认）</option>
+                <option value="fish-audio">Fish Audio（TTS /tts · STT /asr）</option>
+                <option value="custom">自定义端点映射</option>
+              </select>
+            </div>
+            <div>
+              <div class="text-muted" style="margin-bottom:4px;">来源 (从哪来的)</div>
+              <input id="f-source" type="text" list="source-presets" placeholder="例如：硅基流动 / Fish Audio" />
+              <datalist id="source-presets">
+                <option value="OpenAI 官方"></option>
+                <option value="DeepSeek 官方"></option>
+                <option value="Fish Audio"></option>
+                <option value="OpenRouter"></option>
+                <option value="硅基流动"></option>
+                <option value="阿里云百炼"></option>
+                <option value="火山引擎"></option>
+                <option value="Groq"></option>
+                <option value="公益站 / 中转站"></option>
+                <option value="本地 Ollama"></option>
+              </datalist>
+            </div>
+          </div>
+
+          <div>
+            <div class="text-muted" style="margin-bottom:4px;">API Base URL *（填到 /v1 即可；末尾加 # 禁用自动补全）</div>
+            <input id="f-baseUrl" type="text" required class="mono" placeholder="例如：https://api.deepseek.com/v1 或 https://api.fish.audio/v1" />
+          </div>
+
+          <div>
+            <div class="text-muted" style="margin-bottom:4px;">API Key *</div>
+            <input id="f-apiKey" type="text" required class="mono" placeholder="sk-..." />
+          </div>
+
+          <div>
+            <div class="text-muted" style="margin-bottom:4px;">来源地址 URL (可选，点击卡片来源标签可在新窗口打开控制台/官网)</div>
+            <input id="f-sourceUrl" type="text" class="mono" placeholder="例如：https://platform.deepseek.com 或购买/中转站网址" />
+          </div>
         </div>
+
+        <div id="f-url-preview-box" class="url-preview-box">
+          <span class="url-preview-label">实际请求预览 (POST)：</span>
+          <code id="f-url-preview" class="mono url-preview-val">--</code>
+        </div>
+
+        <details id="f-endpoints-details" style="padding:8px 10px; border-radius:8px; background:var(--surface-2); border:1px solid var(--border);">
+          <summary style="cursor:pointer; font-weight:600; color:var(--text-muted);">高级：按能力自定义端点覆盖（可选，留空走协议默认路径）</summary>
+          <div class="form-grid-2" style="margin-top:8px;">
+            <div>
+              <div class="text-muted" style="margin-bottom:3px;">TTS 端点覆盖</div>
+              <input id="f-ep-tts" type="text" class="mono" placeholder="如 /tts 或完整 URL" />
+            </div>
+            <div>
+              <div class="text-muted" style="margin-bottom:3px;">STT 端点覆盖</div>
+              <input id="f-ep-stt" type="text" class="mono" placeholder="如 /asr 或完整 URL" />
+            </div>
+            <div>
+              <div class="text-muted" style="margin-bottom:3px;">Chat 端点覆盖</div>
+              <input id="f-ep-chat" type="text" class="mono" placeholder="如 /chat/completions" />
+            </div>
+            <div>
+              <div class="text-muted" style="margin-bottom:3px;">Embedding 端点覆盖</div>
+              <input id="f-ep-embedding" type="text" class="mono" placeholder="如 /embeddings" />
+            </div>
+          </div>
+        </details>
 
         <div class="form-grid-2">
-          <div>
-            <div class="text-muted" style="margin-bottom:4px;">来源 (从哪来的)</div>
-            <input id="f-source" type="text" list="source-presets" placeholder="例如：硅基流动 / 公益中转" />
-            <datalist id="source-presets">
-              <option value="OpenAI 官方"></option>
-              <option value="DeepSeek 官方"></option>
-              <option value="OpenRouter"></option>
-              <option value="硅基流动"></option>
-              <option value="阿里云百炼"></option>
-              <option value="火山引擎"></option>
-              <option value="Groq"></option>
-              <option value="公益站 / 中转站"></option>
-              <option value="本地 Ollama"></option>
-            </datalist>
-          </div>
           <div>
             <div class="text-muted" style="margin-bottom:4px;">额度 / 余额</div>
             <input id="f-quota" type="text" placeholder="例如：$15 / 100万Tokens / 免费" />
           </div>
-        </div>
-
-        <div>
-          <div class="text-muted" style="margin-bottom:4px;">来源地址 URL (可选，点击卡片来源标签可在新窗口打开控制台/官网)</div>
-          <input id="f-sourceUrl" type="text" class="mono" placeholder="例如：https://platform.deepseek.com 或购买/中转站网址" />
+          <div>
+            <div class="text-muted" style="margin-bottom:4px;">备注 (可选)</div>
+            <input id="f-notes" type="text" placeholder="例如：限速 60 RPM，账号信息等" />
+          </div>
         </div>
 
         <div class="form-grid-2">
@@ -1205,13 +1261,8 @@ Python 是一种广泛用于人工智能和后端开发的高级编程语言。
           </div>
         </div>
 
-        <div>
-          <div class="text-muted" style="margin-bottom:4px;">备注 (可选)</div>
-          <input id="f-notes" type="text" placeholder="例如：限速 60 RPM，账号信息等" />
-        </div>
-
         <div class="col" style="gap:6px;">
-          <div class="row-between" style="flex-wrap:wrap; gap:6px;">
+          <div id="f-proxy-row" class="row-between" style="flex-wrap:wrap; gap:6px;">
             <label class="row text-muted" style="cursor:pointer;">
               <input id="f-useProxy" type="checkbox" /> 走系统代理（海外模型勾选，国内模型建议不勾选）
             </label>
@@ -1230,6 +1281,99 @@ Python 是一种广泛用于人工智能和后端开发的高级编程语言。
           <div class="row">
             <button type="button" id="btn-cancel-modal" class="btn btn-outline">取消</button>
             <button type="submit" class="btn btn-primary">保存到本地库</button>
+          </div>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- ==================== PROVIDER MODAL (服务商配置) ==================== -->
+  <div id="provider-modal" class="modal-backdrop hidden" style="z-index:65;">
+    <div class="modal-card col" style="max-width:560px;">
+      <div class="row-between" style="padding-bottom:10px; border-bottom:1px solid var(--border);">
+        <h2 id="provider-modal-title" style="margin:0; font-size:15px;">添加服务商 (Provider)</h2>
+        <button id="btn-close-provider-modal" class="btn btn-outline btn-xs">&times;</button>
+      </div>
+      <form id="provider-form" class="col text-xs">
+        <input type="hidden" id="pf-id" />
+        <div class="form-grid-2">
+          <div>
+            <div class="text-muted" style="margin-bottom:4px;">服务商名称 *</div>
+            <input id="pf-name" type="text" required placeholder="例如：Fish Audio / DeepSeek 官方 / 硅基流动" />
+          </div>
+          <div>
+            <div class="text-muted" style="margin-bottom:4px;">接口协议 *</div>
+            <select id="pf-protocol">
+              <option value="openai">OpenAI 兼容（默认）</option>
+              <option value="fish-audio">Fish Audio（TTS /tts · STT /asr）</option>
+              <option value="custom">自定义端点映射</option>
+            </select>
+          </div>
+        </div>
+
+        <div>
+          <div class="text-muted" style="margin-bottom:4px;">API Base URL *（填公共前缀如 https://api.fish.audio/v1）</div>
+          <input id="pf-baseUrl" type="text" required class="mono" placeholder="https://api.fish.audio/v1" />
+        </div>
+
+        <div>
+          <div class="text-muted" style="margin-bottom:4px;">共享 API Key *（改一次，旗下所有模型实时生效）</div>
+          <input id="pf-apiKey" type="text" required class="mono" placeholder="sk-..." />
+        </div>
+
+        <div class="form-grid-2">
+          <div>
+            <div class="text-muted" style="margin-bottom:4px;">控制台 / 官网 URL (可选)</div>
+            <input id="pf-sourceUrl" type="text" class="mono" placeholder="https://fish.audio" />
+          </div>
+          <div>
+            <div class="text-muted" style="margin-bottom:4px;">默认额度 / 余额</div>
+            <input id="pf-quota" type="text" placeholder="例如：$10 / 按量计费" />
+          </div>
+        </div>
+
+        <div class="form-grid-2">
+          <div>
+            <div class="text-muted" style="margin-bottom:4px;">到期日期 (可选)</div>
+            <input id="pf-expiresAt" type="date" />
+          </div>
+          <div>
+            <div class="text-muted" style="margin-bottom:4px;">备注 (可选)</div>
+            <input id="pf-notes" type="text" placeholder="账号说明、限速备注等" />
+          </div>
+        </div>
+
+        <label class="row text-muted" style="cursor:pointer;">
+          <input id="pf-useProxy" type="checkbox" /> 旗下模型默认走系统代理
+        </label>
+
+        <details id="pf-endpoints-details" style="padding:8px 10px; border-radius:8px; background:var(--surface-2); border:1px solid var(--border);">
+          <summary style="cursor:pointer; font-weight:600; color:var(--text-muted);">按能力默认端点覆盖（可选，留空走协议默认路径）</summary>
+          <div class="form-grid-2" style="margin-top:8px;">
+            <div>
+              <div class="text-muted" style="margin-bottom:3px;">TTS 端点</div>
+              <input id="pf-ep-tts" type="text" class="mono" placeholder="OpenAI: /audio/speech · Fish: /tts" />
+            </div>
+            <div>
+              <div class="text-muted" style="margin-bottom:3px;">STT 端点</div>
+              <input id="pf-ep-stt" type="text" class="mono" placeholder="OpenAI: /audio/transcriptions · Fish: /asr" />
+            </div>
+            <div>
+              <div class="text-muted" style="margin-bottom:3px;">Chat 端点</div>
+              <input id="pf-ep-chat" type="text" class="mono" placeholder="/chat/completions" />
+            </div>
+            <div>
+              <div class="text-muted" style="margin-bottom:3px;">Embedding 端点</div>
+              <input id="pf-ep-embedding" type="text" class="mono" placeholder="/embeddings" />
+            </div>
+          </div>
+        </details>
+
+        <div class="row-between divider-top">
+          <span class="text-xs text-muted">提示：保存后可直接在该服务商下批量添加多个模型</span>
+          <div class="row">
+            <button type="button" id="btn-cancel-provider-modal" class="btn btn-outline">取消</button>
+            <button type="submit" class="btn btn-primary">保存服务商</button>
           </div>
         </div>
       </form>
@@ -1700,7 +1844,7 @@ Python 是一种广泛用于人工智能和后端开发的高级编程语言。
         <h2 style="margin:0; font-size:15px;">解锁敏感字段金库</h2>
         <button id="btn-close-vault-unlock" class="btn btn-outline btn-xs">&times;</button>
       </div>
-      <div class="text-xs text-muted">金库已锁定，当前页面与浏览器 F12 中均不含任何明文 Key/密码/URL。输入主密码即可临时解密使用。</div>
+      <div id="vault-unlock-desc" class="text-xs text-muted">金库已锁定，当前页面与浏览器 F12 中均不含任何明文 Key/密码/URL。输入主密码即可临时解密使用。</div>
       <form id="vault-unlock-form" class="col" style="gap:10px;">
         <input id="vault-unlock-pwd" type="password" required placeholder="请输入金库主密码（回车解锁）" autocomplete="current-password" />
         <div id="vault-unlock-err" class="text-xs text-error hidden"></div>

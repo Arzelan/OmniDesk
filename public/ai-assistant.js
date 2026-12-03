@@ -68,7 +68,9 @@
   // ==================== 将 AI 提取的 JSON 自动填入 4 个模块的表单 ====================
   function fillModelForm(d) {
     if (d.displayName) $('#f-displayName').value = d.displayName;
-    if (d.modelType && $('#f-modelType')) $('#f-modelType').value = d.modelType;
+    if ((d.modelTypes || d.modelType) && typeof window.setModalSelectedModelTypes === 'function') {
+      window.setModalSelectedModelTypes(d.modelTypes || d.modelType);
+    }
     if (d.modelName) $('#f-modelName').value = d.modelName;
     if (d.baseUrl) $('#f-baseUrl').value = d.baseUrl;
     if (d.apiKey) $('#f-apiKey').value = d.apiKey;
@@ -79,7 +81,7 @@
     if (d.expiresAt && $('#f-expiresAt')) $('#f-expiresAt').value = d.expiresAt;
     if (d.notes) $('#f-notes').value = d.notes;
     $('#f-baseUrl').dispatchEvent(new Event('input'));
-    $('#f-modelType')?.dispatchEvent(new Event('change'));
+    $('#f-modelTypes')?.dispatchEvent(new Event('change'));
   }
 
   function fillVpnForm(d) {
@@ -415,15 +417,82 @@
     } catch (_) {}
   }
 
-  window.openVaultUnlockModal = function openVaultUnlockModal() {
+  const DEFAULT_VAULT_UNLOCK_DESC = '金库已锁定，当前页面与浏览器 F12 中均不含任何明文 Key/密码/URL。输入主密码即可临时解密使用。';
+  let pendingVaultUnlockPromise = null;
+  let pendingVaultUnlockResolvers = [];
+
+  function resolvePendingVaultUnlocks(unlocked) {
+    const list = pendingVaultUnlockResolvers.splice(0);
+    pendingVaultUnlockPromise = null;
+    list.forEach(fn => {
+      try { fn(Boolean(unlocked)); } catch (_) {}
+    });
+  }
+
+  window.openVaultUnlockModal = function openVaultUnlockModal(reasonText = '') {
+    const descEl = $('#vault-unlock-desc');
+    if (descEl) {
+      descEl.textContent = reasonText
+        ? `${reasonText}。输入主密码解锁后将自动继续刚才的操作，当前已填写的信息不会丢失。`
+        : DEFAULT_VAULT_UNLOCK_DESC;
+    }
     $('#vault-unlock-pwd').value = '';
     $('#vault-unlock-err').classList.add('hidden');
     $('#vault-unlock-modal').classList.remove('hidden');
     setTimeout(() => $('#vault-unlock-pwd')?.focus(), 50);
   };
 
-  function closeVaultUnlockModal() {
+  // 以 Promise 方式请求解锁金库：支持多个并发 423 请求共享同一个解锁弹窗，不关闭底层表单
+  window.requestVaultUnlock = function requestVaultUnlock(reasonText = '') {
+    if (window.__vaultStatus?.enabled && window.__vaultStatus?.unlocked) {
+      return Promise.resolve(true);
+    }
+    if (!pendingVaultUnlockPromise) {
+      pendingVaultUnlockPromise = new Promise((resolve) => {
+        pendingVaultUnlockResolvers.push(resolve);
+      });
+      window.openVaultUnlockModal(reasonText);
+    } else {
+      return new Promise((resolve) => {
+        pendingVaultUnlockResolvers.push(resolve);
+      });
+    }
+    return pendingVaultUnlockPromise;
+  };
+
+  function closeVaultUnlockModal(fromSuccess = false) {
     $('#vault-unlock-modal')?.classList.add('hidden');
+    if (!fromSuccess) {
+      resolvePendingVaultUnlocks(false);
+    }
+  }
+
+  // 全局拦截本站 /api/ 的 423（金库已锁定）响应：自动弹出解锁窗，解锁成功后无缝重试原请求
+  if (!window.__omniVaultFetchInstalled && typeof window.fetch === 'function') {
+    window.__omniVaultFetchInstalled = true;
+    const rawFetch = window.fetch.bind(window);
+    window.fetch = async function vaultAwareFetch(input, init) {
+      const urlStr = typeof input === 'string' ? input : (input?.url || '');
+      const isProtectedApi = /^\/api\//.test(urlStr) && !/^\/api\/vault\//.test(urlStr);
+      const res = await rawFetch(input, init);
+      if (!isProtectedApi || res.status !== 423) {
+        return res;
+      }
+      // 读取后端返回的锁定提示（使用 clone 避免消耗原响应体）
+      let reason = '加密金库已锁定，需要先解锁';
+      try {
+        const cloned = res.clone();
+        const body = await cloned.json();
+        if (body?.error) reason = body.error;
+      } catch (_) {}
+
+      const unlocked = await window.requestVaultUnlock(reason);
+      if (!unlocked) {
+        return res;
+      }
+      // 解锁成功后自动重试原请求，调用方无感知，已填表单直接完成保存
+      return rawFetch(input, init);
+    };
   }
 
   window.lockVaultNow = async function lockVaultNow(isAuto = false) {
@@ -459,8 +528,8 @@
       }
     });
 
-    $('#btn-close-vault-unlock')?.addEventListener('click', closeVaultUnlockModal);
-    $('#btn-cancel-vault-unlock')?.addEventListener('click', closeVaultUnlockModal);
+    $('#btn-close-vault-unlock')?.addEventListener('click', () => closeVaultUnlockModal(false));
+    $('#btn-cancel-vault-unlock')?.addEventListener('click', () => closeVaultUnlockModal(false));
     $('#btn-vault-open-unlock')?.addEventListener('click', () => window.openVaultUnlockModal());
     $('#btn-vault-lock-now')?.addEventListener('click', () => window.lockVaultNow(false));
 
@@ -477,10 +546,11 @@
         });
         const data = await res.json();
         if (!res.ok) throw new Error(data.error || '解锁失败');
-        closeVaultUnlockModal();
+        closeVaultUnlockModal(true);
         applyVaultUi(data.vault);
         window.dispatchEvent(new CustomEvent('omnidesk:vault-changed', { detail: data.vault }));
         toast('金库已解锁', 'success');
+        resolvePendingVaultUnlocks(true);
       } catch (err) {
         errEl.textContent = err.message;
         errEl.classList.remove('hidden');

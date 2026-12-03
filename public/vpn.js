@@ -663,7 +663,8 @@
     window.addEventListener('omnidesk:vault-changed', async (e) => {
       const v = e.detail || {};
       if (v.enabled && !v.unlocked) {
-        closeVpnModal();
+        // 仅在编辑已有订阅时关闭弹窗清明文；新建订阅保留已填表单
+        if ($('#vf-id')?.value) closeVpnModal();
         closeVpnFetchModal();
       }
       try {

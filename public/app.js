@@ -4,6 +4,8 @@
 
 const state = {
   models: [],
+  providers: [],
+  groupByProvider: localStorage.getItem('omnidesk_group_by_provider') !== 'false',
   dataFile: 'data/models.json',
   activeTab: 'models',
   pgMode: 'chat',
@@ -70,20 +72,22 @@ function renderExpireTag(expiresAt) {
   return `<span class="tag tag-outline mono" title="到期日期">到期: ${escapeHtml(expiresAt)}</span>`;
 }
 
-// 规范化用于查重的 Base URL（与后端一致）
+// 规范化用于查重的 Base URL（与后端 stripKnownEndpointSuffix 保持一致）
 function getCanonicalBaseUrl(url) {
-  return normalizeBaseUrl(url)
-    .replace(/\/chat\/completions$/i, '')
-    .replace(/\/completions$/i, '')
-    .replace(/\/embeddings$/i, '')
-    .replace(/\/rerank$/i, '')
-    .replace(/\/images\/generations$/i, '')
-    .replace(/\/audio\/(speech|transcriptions)$/i, '')
+  const clean = normalizeBaseUrl(String(url || '').replace(/#$/, ''));
+  return (typeof stripKnownEndpointSuffix === 'function' ? stripKnownEndpointSuffix(clean) : clean)
     .replace(/\/+$/, '')
     .toLowerCase();
 }
 
+function isLockedPlaceholderVal(v) {
+  return String(v || '').includes('🔒') || String(v || '').includes('已加密');
+}
+
 function findDuplicateInModels(candidate, excludeId = '') {
+  if (isLockedPlaceholderVal(candidate.baseUrl) || isLockedPlaceholderVal(candidate.modelName) || isLockedPlaceholderVal(candidate.apiKey)) {
+    return { exact: null, sameEndpoint: null };
+  }
   const base = getCanonicalBaseUrl(candidate.baseUrl || '');
   const model = String(candidate.modelName || '').trim().toLowerCase();
   const key = String(candidate.apiKey || '').trim();
@@ -91,7 +95,8 @@ function findDuplicateInModels(candidate, excludeId = '') {
   let exact = null;
   let sameEndpoint = null;
   for (const m of state.models) {
-    if (excludeId && m.id === excludeId) continue;
+    if (excludeId && String(m.id) === String(excludeId)) continue;
+    if (isLockedPlaceholderVal(m.baseUrl) || isLockedPlaceholderVal(m.modelName) || isLockedPlaceholderVal(m.apiKey)) continue;
     const mBase = getCanonicalBaseUrl(m.baseUrl || '');
     const mModel = String(m.modelName || '').trim().toLowerCase();
     if (mBase === base && mModel === model) {
@@ -158,51 +163,199 @@ function getModelTypeMeta(type) {
   return MODEL_TYPE_META[type] || MODEL_TYPE_META.chat;
 }
 
+// 统一获取模型的类型数组（优先使用非空 modelTypes，兼容旧单值 modelType）
+function getModelTypes(modelOrTypes) {
+  const collectValid = (src) => {
+    const raw = [];
+    if (Array.isArray(src)) raw.push(...src);
+    else if (typeof src === 'string' && src.trim()) raw.push(...src.split(/[,，\s]+/));
+    const seen = new Set();
+    const res = [];
+    for (const t of raw) {
+      const k = String(t || '').trim().toLowerCase();
+      if (MODEL_TYPE_META[k] && !seen.has(k)) {
+        seen.add(k);
+        res.push(k);
+      }
+    }
+    return res;
+  };
+  if (modelOrTypes && typeof modelOrTypes === 'object' && !Array.isArray(modelOrTypes)) {
+    const fromArr = collectValid(modelOrTypes.modelTypes);
+    if (fromArr.length) return fromArr;
+    const fromSingle = collectValid(modelOrTypes.modelType);
+    return fromSingle.length ? fromSingle : ['chat'];
+  }
+  const direct = collectValid(modelOrTypes);
+  return direct.length ? direct : ['chat'];
+}
+
+function getModelTypeLabelsText(model) {
+  return getModelTypes(model).map(t => getModelTypeMeta(t).label).join('/');
+}
+
+function renderModelTypeBadgesHtml(model) {
+  return getModelTypes(model)
+    .map(t => {
+      const meta = getModelTypeMeta(t);
+      return `<span class="type-badge type-${escapeHtml(meta.key)}">${escapeHtml(meta.label)}</span>`;
+    })
+    .join('');
+}
+
+function getModalSelectedModelTypes() {
+  const checked = $$('#f-modelTypes input[type="checkbox"]:checked').map(el => el.value);
+  return getModelTypes(checked);
+}
+
+function setModalSelectedModelTypes(types) {
+  const selected = new Set(getModelTypes(types));
+  $$('#f-modelTypes input[type="checkbox"]').forEach(el => {
+    el.checked = selected.has(el.value);
+  });
+}
+
+// 暴露给 ai-assistant.js 智能填表调用
+window.setModalSelectedModelTypes = setModalSelectedModelTypes;
+
 function getChatCapableModels() {
-  return state.models.filter(m => getModelTypeMeta(m.modelType).canChat);
+  return state.models.filter(m => getModelTypes(m).some(t => getModelTypeMeta(t).canChat));
 }
 
-// 判断是否为 Fish Audio TTS 接口地址（域名包含 fish.audio 或路径以 /tts 结尾）
-function isFishAudioTtsUrl(url) {
-  const clean = normalizeBaseUrl(String(url || '').replace(/#$/, ''));
-  if (!clean) return false;
-  return /fish\.audio/i.test(clean) || /\/tts$/i.test(clean);
+// 协议适配器元信息与默认端点表（与后端 server.js 保持 100% 同构）
+const PROTOCOL_LABELS = {
+  openai: 'OpenAI 兼容',
+  'fish-audio': 'Fish Audio',
+  custom: '自定义协议'
+};
+
+const PROTOCOL_DEFAULT_ENDPOINTS = {
+  openai: {
+    chat: '/chat/completions',
+    vision: '/chat/completions',
+    completions: '/completions',
+    embedding: '/embeddings',
+    rerank: '/rerank',
+    image: '/images/generations',
+    tts: '/audio/speech',
+    stt: '/audio/transcriptions'
+  },
+  'fish-audio': {
+    chat: '/chat/completions',
+    vision: '/chat/completions',
+    completions: '/completions',
+    embedding: '/embeddings',
+    rerank: '/rerank',
+    image: '/images/generations',
+    tts: '/tts',
+    stt: '/asr'
+  },
+  custom: {
+    chat: '/chat/completions',
+    vision: '/chat/completions',
+    completions: '/completions',
+    embedding: '/embeddings',
+    rerank: '/rerank',
+    image: '/images/generations',
+    tts: '/audio/speech',
+    stt: '/audio/transcriptions'
+  }
+};
+
+function endpointPathToCapability(endpointPath) {
+  const ep = String(endpointPath || '').trim().toLowerCase();
+  if (ep === '/audio/speech' || ep === '/tts') return 'tts';
+  if (ep === '/audio/transcriptions' || ep === '/asr') return 'stt';
+  if (ep === '/embeddings') return 'embedding';
+  if (ep === '/rerank') return 'rerank';
+  if (ep === '/images/generations') return 'image';
+  if (ep === '/completions') return 'completions';
+  if (ep === '/chat/completions') return 'chat';
+  return '';
 }
 
-// 通用实际请求地址拼接（与后端 buildUpstreamUrl 保持一致，支持末尾加 # 禁用自动补全）
-function buildEndpointPreviewUrl(url, endpointPath) {
-  const raw = String(url || '').trim();
-  if (!raw) return '--';
-  // 末尾带 # 表示原样使用用户输入地址，不自动拼接任何端点后缀
-  if (raw.endsWith('#')) {
-    return normalizeBaseUrl(raw.slice(0, -1)) || '--';
+function resolveProtocol(protocol, baseUrl = '') {
+  const p = String(protocol || '').trim().toLowerCase();
+  if (p === 'openai' || p === 'fish-audio' || p === 'custom') return p;
+  if (/fish\.audio/i.test(String(baseUrl || ''))) return 'fish-audio';
+  return 'openai';
+}
+
+function sanitizeEndpointsMap(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const allowed = new Set(['chat', 'vision', 'completions', 'embedding', 'rerank', 'image', 'tts', 'stt']);
+  const out = {};
+  for (const [k, v] of Object.entries(raw)) {
+    const key = String(k || '').trim().toLowerCase();
+    const val = String(v || '').trim();
+    if (!allowed.has(key) || !val) continue;
+    out[key] = val;
   }
-  const clean = normalizeBaseUrl(raw);
-  if (!clean) return '--';
-  const ep = String(endpointPath || '').trim();
-  if (!ep) return clean;
-  const escapedEp = ep.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  if (new RegExp(`${escapedEp}$`, 'i').test(clean)) {
-    if (!(ep === '/completions' && /\/chat\/completions$/i.test(clean))) return clean;
-  }
-  // TTS 专用兼容：已填写完整非 OpenAI 端点（如 /tts、/t2a_v2、/text-to-speech/...）时不再追加 /audio/speech
-  if (ep === '/audio/speech') {
-    if (/\/(tts|t2a_v2)$/i.test(clean) || /\/text-to-speech(\/[^/]+)?$/i.test(clean)) {
-      return clean;
-    }
-    if (/fish\.audio/i.test(clean)) {
-      return /\/v1$/i.test(clean) ? `${clean}/tts` : `${clean}/v1/tts`;
-    }
-  }
-  const stripped = clean
+  return out;
+}
+
+function stripKnownEndpointSuffix(cleanUrl) {
+  return String(cleanUrl || '')
     .replace(/\/chat\/completions$/i, '')
     .replace(/\/completions$/i, '')
     .replace(/\/embeddings$/i, '')
     .replace(/\/rerank$/i, '')
     .replace(/\/images\/generations$/i, '')
     .replace(/\/audio\/(speech|transcriptions)$/i, '')
-    .replace(/\/tts$/i, '');
-  return `${stripped}${ep}`;
+    .replace(/\/(tts|asr|t2a_v2)$/i, '')
+    .replace(/\/+$/, '');
+}
+
+// 判断模型/地址是否为 Fish Audio 协议（兼容旧调用与显式 protocol）
+function isFishAudioTtsUrl(urlOrModel, explicitProtocol = '') {
+  if (urlOrModel && typeof urlOrModel === 'object') {
+    return resolveProtocol(urlOrModel.protocol, urlOrModel.baseUrl) === 'fish-audio';
+  }
+  const clean = normalizeBaseUrl(String(urlOrModel || '').replace(/#$/, ''));
+  if (!clean) return resolveProtocol(explicitProtocol, '') === 'fish-audio';
+  return resolveProtocol(explicitProtocol, clean) === 'fish-audio' || /\/tts$/i.test(clean);
+}
+
+// 通用实际请求地址拼接（与后端 buildUpstreamUrl 保持 100% 一致，支持协议适配器、端点覆盖、# 禁用补全）
+function buildEndpointPreviewUrl(url, endpointPath, options = {}) {
+  const raw = String(url || '').trim();
+  if (!raw) return '--';
+  if (raw.endsWith('#')) {
+    return normalizeBaseUrl(raw.slice(0, -1)) || '--';
+  }
+  const clean = normalizeBaseUrl(raw);
+  if (!clean) return '--';
+
+  const capability = options.capability || endpointPathToCapability(endpointPath);
+  const protocol = resolveProtocol(options.protocol, clean);
+  const customEndpoints = sanitizeEndpointsMap(options.endpoints);
+
+  if (capability && customEndpoints[capability]) {
+    const override = customEndpoints[capability];
+    if (/^https?:\/\//i.test(override)) return normalizeBaseUrl(override);
+    const rel = override.startsWith('/') ? override : `/${override}`;
+    return `${stripKnownEndpointSuffix(clean)}${rel}`;
+  }
+
+  const adapterEp = (capability && PROTOCOL_DEFAULT_ENDPOINTS[protocol]?.[capability]) || String(endpointPath || '').trim();
+  if (!adapterEp) return clean;
+
+  let root = stripKnownEndpointSuffix(clean);
+  if (protocol === 'fish-audio' && /fish\.audio$/i.test(root)) {
+    root = `${root}/v1`;
+  }
+
+  const escapedEp = adapterEp.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  if (new RegExp(`${escapedEp}$`, 'i').test(clean)) {
+    if (!(adapterEp === '/completions' && /\/chat\/completions$/i.test(clean))) return clean;
+  }
+  if (capability === 'tts' && (/\/(tts|t2a_v2)$/i.test(clean) || /\/text-to-speech(\/[^/]+)?$/i.test(clean))) {
+    return clean;
+  }
+  if (capability === 'stt' && /\/asr$/i.test(clean)) {
+    return clean;
+  }
+  return `${root}${adapterEp}`;
 }
 
 // 将界面选择的「思考过程控制参数」写入实际发送给模型的 JSON Payload
@@ -343,11 +496,48 @@ async function apiFetchModels() {
   if (!res.ok) throw new Error('无法连接本地服务端');
   const data = await res.json();
   state.models = data.models || [];
+  state.providers = data.providers || [];
   if (data.dataFile) {
     state.dataFile = data.dataFile;
     $('#storage-path-text').textContent = `本地持久化：${data.dataFile.split(/[\\/]/).slice(-2).join('/')}`;
     $('#storage-badge').title = `完整路径：${data.dataFile}（每次修改自动备份）`;
   }
+}
+
+async function apiCreateProvider(payload) {
+  const res = await fetch('/api/providers', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload)
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || '保存服务商失败');
+  state.providers = data.providers || state.providers;
+  if (data.models) state.models = data.models;
+  return data.provider;
+}
+
+async function apiUpdateProvider(id, patch) {
+  const res = await fetch(`/api/providers/${encodeURIComponent(id)}`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(patch)
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || '更新服务商失败');
+  state.providers = data.providers || state.providers;
+  if (data.models) state.models = data.models;
+  return data.provider;
+}
+
+async function apiDeleteProvider(id, cascade = false) {
+  const res = await fetch(`/api/providers/${encodeURIComponent(id)}${cascade ? '?cascade=1' : ''}`, {
+    method: 'DELETE'
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || '删除服务商失败');
+  state.providers = data.providers || state.providers.filter(p => p.id !== id);
+  if (data.models) state.models = data.models;
 }
 
 async function apiCreateModels(payload) {
@@ -451,7 +641,8 @@ async function callModel({
 
   // 1. TTS via local proxy（自动适配 OpenAI /audio/speech 与 Fish Audio /v1/tts 协议）
   if (mode === 'tts') {
-    const isFishAudio = isFishAudioTtsUrl(model.baseUrl);
+    const protocol = resolveProtocol(model.protocol, model.baseUrl);
+    const isFishAudio = protocol === 'fish-audio' || isFishAudioTtsUrl(model);
     const extraHeaders = isFishAudio && model.modelName ? { model: model.modelName } : {};
     const defaultTtsPayload = isFishAudio
       ? {
@@ -471,6 +662,9 @@ async function callModel({
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         modelId: model.id,
+        providerId: model.providerId || '',
+        protocol,
+        endpoints: model.endpoints || {},
         baseUrl: model.baseUrl,
         apiKey: model.apiKey,
         useProxy: Boolean(model.useProxy),
@@ -508,20 +702,33 @@ async function callModel({
     };
   }
 
-  // 2. STT via local proxy
+  // 2. STT via local proxy（自动适配 OpenAI /audio/transcriptions 与 Fish Audio /v1/asr 协议）
   if (mode === 'stt') {
     if (!audioBlob) throw new Error('请先上传音频、录音或生成示例音频');
+    const protocol = resolveProtocol(model.protocol, model.baseUrl);
+    const isFishAudio = protocol === 'fish-audio';
     const fd = new FormData();
-    fd.append('file', audioBlob, audioFilename || 'audio.wav');
-    fd.append('model', model.modelName);
+    if (isFishAudio) {
+      // Fish Audio 官方 ASR 协议要求表单字段名为 audio
+      fd.append('audio', audioBlob, audioFilename || 'audio.wav');
+    } else {
+      fd.append('file', audioBlob, audioFilename || 'audio.wav');
+      fd.append('model', model.modelName);
+    }
+    const reqHeaders = {
+      'X-Model-Id': model.id || '',
+      'X-Provider-Id': model.providerId || '',
+      'X-Protocol': protocol,
+      'X-Base-Url': model.baseUrl || '',
+      'X-Api-Key': model.apiKey || '',
+      'X-Use-Proxy': String(Boolean(model.useProxy))
+    };
+    if (model.endpoints && Object.keys(model.endpoints).length) {
+      reqHeaders['X-Endpoints'] = JSON.stringify(model.endpoints);
+    }
     const res = await fetch('/api/proxy/audio/transcriptions', {
       method: 'POST',
-      headers: {
-        'X-Model-Id': model.id || '',
-        'X-Base-Url': model.baseUrl || '',
-        'X-Api-Key': model.apiKey || '',
-        'X-Use-Proxy': String(Boolean(model.useProxy))
-      },
+      headers: reqHeaders,
       body: fd,
       signal
     });
@@ -656,6 +863,9 @@ async function executeJsonProxy(proxyUrl, model, payload, signal, startTime, kin
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
       modelId: model.id,
+      providerId: model.providerId || '',
+      protocol: resolveProtocol(model.protocol, model.baseUrl),
+      endpoints: model.endpoints || {},
       baseUrl: model.baseUrl,
       apiKey: model.apiKey,
       useProxy: Boolean(model.useProxy),
@@ -743,7 +953,7 @@ function cosineSimilarity(a, b) {
 
 // 按模型类型自动执行对应的连通性测试（Chat/Vision/Embedding/Rerank/Image/TTS/STT）
 async function testModelConnectivity(model, signal = null) {
-  const type = model.modelType || 'chat';
+  const type = getModelTypes(model)[0];
   if (type === 'embedding') {
     const res = await callModel({ model, mode: 'embedding', prompt: 'hello world', signal });
     const firstVec = res.data?.data?.[0]?.embedding;
@@ -773,7 +983,7 @@ async function testModelConnectivity(model, signal = null) {
     return { ...res, summary: `TTS 连通成功 (${res.ttft}ms${kb ? ' · ' + kb : ''})` };
   }
   if (type === 'stt') {
-    const wavBlob = typeof generateSampleWavBlob === 'function' ? generateSampleWavBlob() : null;
+    const wavBlob = typeof createSampleWavBlob === 'function' ? createSampleWavBlob() : null;
     const res = await callModel({ model, mode: 'stt', audioBlob: wavBlob, audioFilename: 'ping.wav', signal });
     return { ...res, summary: `STT 连通成功 (${res.ttft}ms)` };
   }
@@ -787,6 +997,9 @@ async function executeTextProxy(proxyUrl, model, payload, stream, signal, startT
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
       modelId: model.id,
+      providerId: model.providerId || '',
+      protocol: resolveProtocol(model.protocol, model.baseUrl),
+      endpoints: model.endpoints || {},
       baseUrl: model.baseUrl,
       apiKey: model.apiKey,
       useProxy: Boolean(model.useProxy),
@@ -1273,8 +1486,8 @@ function renderAllSelectors() {
   const curPg = $('#pg-model').value;
   $('#pg-model').innerHTML = state.models.length
     ? state.models.map(m => {
-        const meta = getModelTypeMeta(m.modelType);
-        return `<option value="${escapeHtml(m.id)}">[${escapeHtml(meta.label)}] ${escapeHtml(m.displayName)} (${escapeHtml(m.modelName)})</option>`;
+        const typeText = getModelTypeLabelsText(m);
+        return `<option value="${escapeHtml(m.id)}">[${escapeHtml(typeText)}] ${escapeHtml(m.displayName)} (${escapeHtml(m.modelName)})</option>`;
       }).join('')
     : '<option value="">请先添加模型</option>';
   if (state.models.some(m => m.id === curPg)) $('#pg-model').value = curPg;
@@ -1298,6 +1511,7 @@ function renderAllSelectors() {
   }
   renderCompareSelector();
   renderBenchSelector();
+  renderProviderSelectOptions();
 }
 
 function renderModels() {
@@ -1309,42 +1523,47 @@ function renderModels() {
   const total = state.models.length;
   const online = state.models.filter(m => m.status === 'online').length;
   const failed = state.models.filter(m => m.status === 'error').length;
-  const sourcesCount = new Set(state.models.map(m => m.source || '未分类')).size;
+  const sourcesCount = new Set([
+    ...state.providers.map(p => p.name),
+    ...state.models.map(m => m.source || '未分类')
+  ]).size;
   const ttfts = state.models.filter(m => m.lastTtft > 0).map(m => m.lastTtft);
   const tpss = state.models.filter(m => m.lastTps > 0).map(m => m.lastTps);
 
   $('#stat-total').textContent = total;
-  $('#stat-sources').textContent = `${sourcesCount} 个来源`;
+  $('#stat-sources').textContent = state.providers.length
+    ? `${state.providers.length} 个服务商 · ${sourcesCount} 个来源`
+    : `${sourcesCount} 个来源`;
   $('#stat-online').textContent = online;
   $('#stat-failed').textContent = `${failed} 异常`;
   $('#stat-avg-ttft').textContent = ttfts.length ? Math.round(ttfts.reduce((a, b) => a + b, 0) / ttfts.length) : '--';
   $('#stat-avg-tps').textContent = tpss.length ? (tpss.reduce((a, b) => a + b, 0) / tpss.length).toFixed(1) : '--';
 
   const filtered = state.models.filter(m => {
-    if (typeFilter !== 'all' && (m.modelType || 'chat') !== typeFilter) return false;
+    if (typeFilter !== 'all' && !getModelTypes(m).includes(typeFilter)) return false;
     if (statusFilter !== 'all' && (m.status || 'untested') !== statusFilter) return false;
     if (sourceFilter !== 'all' && (m.source || '未分类') !== sourceFilter) return false;
     if (q) {
-      const hay = `${m.displayName} ${m.modelName} ${m.source} ${m.sourceUrl || ''} ${m.baseUrl} ${m.quota} ${m.createdAt || ''} ${m.expiresAt || ''} ${m.notes || ''}`.toLowerCase();
+      const hay = `${m.displayName} ${m.modelName} ${m.source} ${m.providerName || ''} ${m.sourceUrl || ''} ${m.baseUrl} ${m.quota} ${m.createdAt || ''} ${m.expiresAt || ''} ${m.notes || ''}`.toLowerCase();
       if (!hay.includes(q)) return false;
     }
     return true;
   });
 
   const grid = $('#models-grid');
+  const providersView = $('#providers-view');
   const empty = $('#models-empty');
-
-  if (filtered.length === 0) {
-    grid.innerHTML = '';
-    empty.classList.remove('hidden');
-    return;
+  const btnToggleView = $('#btn-toggle-group-view');
+  const useGrouped = Boolean(state.groupByProvider);
+  if (btnToggleView) {
+    btnToggleView.textContent = useGrouped ? '视图：按服务商分组' : '视图：平铺卡片';
   }
-  empty.classList.add('hidden');
 
+  const hasFilter = Boolean(q || typeFilter !== 'all' || statusFilter !== 'all' || sourceFilter !== 'all');
   const selectedSet = state.shareSelected || (state.shareSelected = new Set());
   const isMasked = Boolean(privacyState.masked);
 
-  grid.innerHTML = filtered.map(m => {
+  const renderCard = (m) => {
     const dotCls = m.status === 'online' ? 'dot-online'
       : m.status === 'error' ? 'dot-error'
       : m.status === 'checking' ? 'dot-checking'
@@ -1360,9 +1579,9 @@ function renderModels() {
         <div class="col">
           <div class="row-between" style="align-items:flex-start; gap:8px;">
             <div style="min-width:0; flex:1;">
-              <div class="row" style="gap:6px;">
+              <div class="row" style="gap:6px; flex-wrap:wrap;">
                 <span class="fw-600 truncate" title="${escapeHtml(m.displayName)}">${escapeHtml(m.displayName)}</span>
-                <span class="type-badge type-${escapeHtml(getModelTypeMeta(m.modelType).key)}">${escapeHtml(getModelTypeMeta(m.modelType).label)}</span>
+                ${renderModelTypeBadgesHtml(m)}
                 ${m.useProxy ? '<span class="tag" style="font-size:11px;">走系统代理</span>' : ''}
                 ${m.isDemo ? '<span class="tag" style="font-size:11px;">演示</span>' : ''}
               </div>
@@ -1429,7 +1648,90 @@ function renderModels() {
         </div>
       </article>
     `;
-  }).join('');
+  };
+
+  if (useGrouped && providersView) {
+    grid.classList.add('hidden');
+    grid.innerHTML = '';
+
+    const groupsHtml = [];
+    const providerIdSet = new Set(state.providers.map(p => p.id));
+
+    for (const prov of state.providers) {
+      const children = filtered.filter(m => m.providerId === prov.id);
+      if (hasFilter && children.length === 0) {
+        const provHay = `${prov.name} ${prov.baseUrl || ''} ${prov.notes || ''}`.toLowerCase();
+        if (!q || !provHay.includes(q)) continue;
+      }
+      const protoLabel = PROTOCOL_LABELS[resolveProtocol(prov.protocol, prov.baseUrl)] || 'OpenAI 兼容';
+      const displayUrl = isMasked ? 'https://••••••' : (prov.baseUrl || '--');
+      const displayKey = isMasked ? '••••••' : maskKey(prov.apiKey);
+      groupsHtml.push(`
+        <section class="provider-group-card" data-provider-group="${escapeHtml(prov.id)}">
+          <div class="provider-group-header">
+            <div class="provider-group-meta">
+              <span class="fw-600" style="font-size:14px;">${escapeHtml(prov.name)}</span>
+              <span class="provider-protocol-badge">${escapeHtml(protoLabel)}</span>
+              <span class="tag">${children.length} 个模型</span>
+              ${prov.useProxy ? '<span class="tag" style="font-size:11px;">走系统代理</span>' : ''}
+              <span class="text-xs mono text-muted" title="${escapeHtml(prov.baseUrl || '')}">${escapeHtml(displayUrl)}</span>
+              <span class="text-xs mono text-muted">KEY: ${escapeHtml(displayKey)}</span>
+              ${prov.sourceUrl ? `<a href="${escapeHtml(prov.sourceUrl)}" target="_blank" rel="noopener noreferrer" class="tag tag-outline" style="text-decoration:none;">控制台 ↗</a>` : ''}
+            </div>
+            <div class="row" style="gap:6px;">
+              <button data-provider-action="add-model" data-provider-id="${escapeHtml(prov.id)}" class="btn btn-primary btn-xs">+ 添加模型</button>
+              <button data-provider-action="edit" data-provider-id="${escapeHtml(prov.id)}" class="btn btn-outline btn-xs">编辑服务商</button>
+              <button data-provider-action="delete" data-provider-id="${escapeHtml(prov.id)}" class="btn btn-ghost-danger btn-xs">删除</button>
+            </div>
+          </div>
+          ${children.length
+            ? `<div class="models-grid">${children.map(renderCard).join('')}</div>`
+            : `<div class="provider-empty-models">该服务商下暂无模型，点击右上角「+ 添加模型」即可共享此服务商的 Base URL 与 API Key 快速添加。</div>`
+          }
+        </section>
+      `);
+    }
+
+    const standaloneModels = filtered.filter(m => !m.providerId || !providerIdSet.has(m.providerId));
+    if (standaloneModels.length > 0) {
+      groupsHtml.push(`
+        <section class="provider-group-card">
+          <div class="provider-group-header">
+            <div class="provider-group-meta">
+              <span class="fw-600" style="font-size:14px;">独立配置模型</span>
+              <span class="tag">${standaloneModels.length} 个模型</span>
+              <span class="text-xs text-muted">未绑定服务商的历史或独立模型，可在「编辑」中随时归入服务商</span>
+            </div>
+          </div>
+          <div class="models-grid">${standaloneModels.map(renderCard).join('')}</div>
+        </section>
+      `);
+    }
+
+    if (groupsHtml.length === 0) {
+      providersView.innerHTML = '';
+      providersView.classList.add('hidden');
+      empty.classList.remove('hidden');
+    } else {
+      providersView.classList.remove('hidden');
+      providersView.innerHTML = groupsHtml.join('');
+      empty.classList.add('hidden');
+    }
+  } else {
+    if (providersView) {
+      providersView.innerHTML = '';
+      providersView.classList.add('hidden');
+    }
+    if (filtered.length === 0) {
+      grid.innerHTML = '';
+      grid.classList.add('hidden');
+      empty.classList.remove('hidden');
+    } else {
+      empty.classList.add('hidden');
+      grid.classList.remove('hidden');
+      grid.innerHTML = filtered.map(renderCard).join('');
+    }
+  }
   const count = selectedSet.size;
   const btnShare = $('#btn-share-selected');
   if (btnShare) {
@@ -1545,20 +1847,24 @@ function buildShareJsonText() {
   const selectedSet = state.shareSelected || new Set();
   const includeKey = Boolean($('#share-include-key')?.checked);
   const picked = state.models.filter(m => selectedSet.has(m.id));
-  const payload = picked.map(m => ({
-    displayName: m.displayName || m.modelName,
-    modelName: m.modelName,
-    modelType: m.modelType || 'chat',
-    baseUrl: m.baseUrl,
-    apiKey: includeKey ? (m.apiKey || '') : '',
-    source: m.source || '未分类',
-    sourceUrl: m.sourceUrl || '',
-    quota: m.quota || '未填写',
-    createdAt: m.createdAt || '',
-    expiresAt: m.expiresAt || '',
-    useProxy: Boolean(m.useProxy),
-    notes: m.notes || ''
-  }));
+  const payload = picked.map(m => {
+    const types = getModelTypes(m);
+    return {
+      displayName: m.displayName || m.modelName,
+      modelName: m.modelName,
+      modelType: types[0],
+      modelTypes: types,
+      baseUrl: m.baseUrl,
+      apiKey: includeKey ? (m.apiKey || '') : '',
+      source: m.source || '未分类',
+      sourceUrl: m.sourceUrl || '',
+      quota: m.quota || '未填写',
+      createdAt: m.createdAt || '',
+      expiresAt: m.expiresAt || '',
+      useProxy: Boolean(m.useProxy),
+      notes: m.notes || ''
+    };
+  });
   return { count: payload.length, text: JSON.stringify(payload, null, 2) };
 }
 
@@ -1867,22 +2173,25 @@ function generateTestVisionImage() {
   return canvas.toDataURL('image/png');
 }
 
-// 根据当前选中的模型类型，自动锁定测试工坊可用模式，禁止用 Embedding/Rerank/TTS 等模型发起对话
+// 根据当前选中的模型类型（支持多选），自动合并测试工坊可用模式
 function syncPlaygroundModesForSelectedModel() {
   const model = state.models.find(m => m.id === $('#pg-model')?.value);
-  const meta = getModelTypeMeta(model?.modelType);
-  const allowed = new Set(meta.allowedModes);
+  const types = getModelTypes(model);
+  const primaryMeta = getModelTypeMeta(types[0]);
+  const allowed = new Set();
+  types.forEach(t => getModelTypeMeta(t).allowedModes.forEach(m => allowed.add(m)));
+  const labelsText = getModelTypeLabelsText(model);
 
   $$('.mode-pill').forEach(btn => {
     const m = btn.dataset.mode;
     const ok = !model || allowed.has(m);
     btn.disabled = !ok;
-    btn.title = ok ? '' : `当前模型为「${meta.label}」类型，不支持此测试模式`;
+    btn.title = ok ? '' : `当前模型为「${labelsText}」类型，不支持此测试模式`;
   });
 
-  // 如果当前激活的模式不被该模型支持，自动切换到该模型的默认模式
+  // 如果当前激活的模式不被该模型支持，自动切换到该模型主类型的默认模式
   if (model && !allowed.has(state.pgMode)) {
-    updatePlaygroundMode(meta.pgMode);
+    updatePlaygroundMode(primaryMeta.pgMode);
   }
   syncTtsExtraPanel(model);
 }
@@ -1995,7 +2304,8 @@ function buildPlaygroundRequestSpec() {
     };
   } else if (mode === 'tts') {
     endpointPath = '/audio/speech';
-    if (isFishAudioTtsUrl(model?.baseUrl)) {
+    const proto = resolveProtocol(model?.protocol, model?.baseUrl);
+    if (proto === 'fish-audio' || isFishAudioTtsUrl(model)) {
       ttsProtocol = 'fish';
       extraHeaders = { model: model?.modelName || '<model_id>' };
       const refId = ($('#tts-reference-id')?.value || '').trim();
@@ -2015,10 +2325,18 @@ function buildPlaygroundRequestSpec() {
   } else if (mode === 'stt') {
     endpointPath = '/audio/transcriptions';
     contentType = 'multipart/form-data';
-    payload = {
-      file: state.sttFilename || 'audio.wav (二进制音频文件)',
-      model: model?.modelName || '<model_id>'
-    };
+    const proto = resolveProtocol(model?.protocol, model?.baseUrl);
+    if (proto === 'fish-audio') {
+      ttsProtocol = 'fish';
+      payload = {
+        audio: state.sttFilename || 'audio.wav (二进制音频文件)'
+      };
+    } else {
+      payload = {
+        file: state.sttFilename || 'audio.wav (二进制音频文件)',
+        model: model?.modelName || '<model_id>'
+      };
+    }
   } else if (mode === 'chat' && endpointType === 'completions') {
     endpointPath = '/completions';
     payload = {
@@ -2068,7 +2386,12 @@ function buildPlaygroundRequestSpec() {
     }
   }
 
-  const url = model ? buildEndpointPreviewUrl(model.baseUrl, endpointPath) : `https://<base-url>${endpointPath}`;
+  const url = model
+    ? buildEndpointPreviewUrl(model.baseUrl, endpointPath, {
+        protocol: model.protocol,
+        endpoints: model.endpoints
+      })
+    : `https://<base-url>${endpointPath}`;
   const rawKey = model?.apiKey || '';
   const displayKey = inspectorState.showFullKey ? (rawKey || '<API_KEY>') : (rawKey ? maskKey(rawKey) : '<API_KEY>');
 
@@ -2108,6 +2431,9 @@ function getEffectiveEditorPayload() {
 function buildCurlCommand(spec) {
   const key = inspectorState.showFullKey ? (spec.rawKey || 'YOUR_API_KEY') : 'YOUR_API_KEY';
   if (spec.contentType === 'multipart/form-data') {
+    if (spec.ttsProtocol === 'fish') {
+      return `curl -X POST "${spec.url}" \\\n  -H "Authorization: Bearer ${key}" \\\n  -F "audio=@audio.wav"`;
+    }
     return `curl -X POST "${spec.url}" \\\n  -H "Authorization: Bearer ${key}" \\\n  -F "file=@audio.wav" \\\n  -F "model=${spec.payload?.model || ''}"`;
   }
   let bodyObj = spec.payload;
@@ -2163,9 +2489,15 @@ function renderRequestInspector(forceSyncEditor = false) {
     pills.push(`<span class="param-pill">生图端点：<code>POST /images/generations</code>（传入 <code>prompt</code> + <code>size</code>）</span>`);
   } else if (spec.endpointPath === '/audio/speech') {
     if (spec.ttsProtocol === 'fish') {
-      pills.push(`<span class="param-pill">Fish Audio 协议：Header 传 <code>model</code>，Body 传 <code>text</code> + <code>reference_id</code> + <code>format</code></span>`);
+      pills.push(`<span class="param-pill">Fish Audio TTS 协议：Header 传 <code>model</code>，Body 传 <code>text</code> + <code>reference_id</code> + <code>format</code></span>`);
     } else {
       pills.push(`<span class="param-pill">OpenAI TTS 协议：<code>POST /audio/speech</code>（传入 <code>model</code> + <code>input</code> + <code>voice</code>）</span>`);
+    }
+  } else if (spec.endpointPath === '/audio/transcriptions') {
+    if (spec.ttsProtocol === 'fish') {
+      pills.push(`<span class="param-pill">Fish Audio ASR 协议：<code>POST /v1/asr</code>，表单字段为 <code>audio=@speech.wav</code></span>`);
+    } else {
+      pills.push(`<span class="param-pill">OpenAI STT 协议：<code>POST /audio/transcriptions</code>，表单字段为 <code>file</code> + <code>model</code></span>`);
     }
   }
   if (spec.thinkingParam === 'enable_thinking_false') {
@@ -2518,8 +2850,7 @@ function renderCompareSelector() {
   wrap.innerHTML = chatModels.length
     ? chatModels.map(m => {
         const checked = state.cmpSelected.has(m.id);
-        const meta = getModelTypeMeta(m.modelType);
-        return `<label class="check-pill ${checked ? 'active' : ''}"><input type="checkbox" data-cmp-id="${escapeHtml(m.id)}" ${checked ? 'checked' : ''} /><span>${escapeHtml(m.displayName)}</span><span class="type-badge type-${escapeHtml(meta.key)}" style="margin-left:4px;">${escapeHtml(meta.label)}</span></label>`;
+        return `<label class="check-pill ${checked ? 'active' : ''}"><input type="checkbox" data-cmp-id="${escapeHtml(m.id)}" ${checked ? 'checked' : ''} /><span>${escapeHtml(m.displayName)}</span>${renderModelTypeBadgesHtml(m)}</label>`;
       }).join('')
     : '<span class="text-xs text-muted">暂无可对话模型（Embedding / Rerank / TTS 等非对话模型已自动过滤）</span>';
 }
@@ -2625,8 +2956,7 @@ function renderBenchSelector() {
   wrap.innerHTML = chatModels.length
     ? chatModels.map(m => {
         const checked = state.benchSelected.has(m.id);
-        const meta = getModelTypeMeta(m.modelType);
-        return `<label class="check-pill ${checked ? 'active' : ''}"><input type="checkbox" data-bench-id="${escapeHtml(m.id)}" ${checked ? 'checked' : ''} /><span>${escapeHtml(m.displayName)}</span><span class="type-badge type-${escapeHtml(meta.key)}" style="margin-left:4px;">${escapeHtml(meta.label)}</span></label>`;
+        return `<label class="check-pill ${checked ? 'active' : ''}"><input type="checkbox" data-bench-id="${escapeHtml(m.id)}" ${checked ? 'checked' : ''} /><span>${escapeHtml(m.displayName)}</span>${renderModelTypeBadgesHtml(m)}</label>`;
       }).join('')
     : '<span class="text-xs text-muted">暂无可测速的对话模型（Embedding / Rerank / TTS 等非对话模型已自动过滤）</span>';
 }
@@ -2734,12 +3064,114 @@ async function runBenchmark() {
 // =========================================================================
 // MODAL, THEME & EVENTS
 // =========================================================================
+function renderProviderSelectOptions(selectedId = null) {
+  const sel = $('#f-providerId');
+  if (!sel) return;
+  const cur = selectedId !== null ? selectedId : sel.value;
+  sel.innerHTML = '<option value="">独立配置（不绑定服务商，手动填写 URL 与 Key）</option>' +
+    state.providers.map(p => {
+      const protoLabel = PROTOCOL_LABELS[resolveProtocol(p.protocol, p.baseUrl)] || 'OpenAI 兼容';
+      return `<option value="${escapeHtml(p.id)}">${escapeHtml(p.name)} [${escapeHtml(protoLabel)}] — ${escapeHtml(p.baseUrl || '')}</option>`;
+    }).join('');
+  if (cur && state.providers.some(p => p.id === cur)) {
+    sel.value = cur;
+  } else {
+    sel.value = '';
+  }
+}
+
+function getModalCustomEndpoints() {
+  return sanitizeEndpointsMap({
+    tts: ($('#f-ep-tts')?.value || '').trim(),
+    stt: ($('#f-ep-stt')?.value || '').trim(),
+    chat: ($('#f-ep-chat')?.value || '').trim(),
+    embedding: ($('#f-ep-embedding')?.value || '').trim()
+  });
+}
+
+function setModalCustomEndpoints(endpoints) {
+  const ep = sanitizeEndpointsMap(endpoints);
+  if ($('#f-ep-tts')) $('#f-ep-tts').value = ep.tts || '';
+  if ($('#f-ep-stt')) $('#f-ep-stt').value = ep.stt || '';
+  if ($('#f-ep-chat')) $('#f-ep-chat').value = ep.chat || '';
+  if ($('#f-ep-embedding')) $('#f-ep-embedding').value = ep.embedding || '';
+  if ($('#f-endpoints-details')) {
+    $('#f-endpoints-details').open = Object.keys(ep).length > 0;
+  }
+}
+
+// 获取模型弹窗当前生效的连接信息（绑定服务商时自动继承，否则取表单手填值）
+function getModalEffectiveConnection() {
+  const providerId = $('#f-providerId')?.value || '';
+  const prov = providerId ? state.providers.find(p => p.id === providerId) : null;
+  const modelEndpoints = getModalCustomEndpoints();
+  if (prov) {
+    return {
+      provider: prov,
+      providerId: prov.id,
+      baseUrl: prov.baseUrl || '',
+      apiKey: prov.apiKey || '',
+      protocol: resolveProtocol(prov.protocol, prov.baseUrl),
+      useProxy: Boolean(prov.useProxy),
+      endpoints: { ...sanitizeEndpointsMap(prov.endpoints), ...modelEndpoints }
+    };
+  }
+  const baseUrl = ($('#f-baseUrl')?.value || '').trim();
+  return {
+    provider: null,
+    providerId: '',
+    baseUrl,
+    apiKey: ($('#f-apiKey')?.value || '').trim(),
+    protocol: resolveProtocol($('#f-protocol')?.value || '', baseUrl),
+    useProxy: Boolean($('#f-useProxy')?.checked),
+    endpoints: modelEndpoints
+  };
+}
+
+function syncModelModalProviderFields() {
+  const providerId = $('#f-providerId')?.value || '';
+  const prov = providerId ? state.providers.find(p => p.id === providerId) : null;
+  const standaloneBox = $('#f-standalone-fields');
+  const inheritedBox = $('#f-provider-inherited-box');
+  const proxyRow = $('#f-proxy-row');
+  if (standaloneBox) standaloneBox.classList.toggle('hidden', Boolean(prov));
+  if (proxyRow) proxyRow.classList.toggle('hidden', Boolean(prov));
+  if ($('#f-baseUrl')) $('#f-baseUrl').required = !prov;
+  if ($('#f-apiKey')) $('#f-apiKey').required = !prov;
+
+  if (inheritedBox) {
+    if (prov) {
+      const protoLabel = PROTOCOL_LABELS[resolveProtocol(prov.protocol, prov.baseUrl)] || 'OpenAI 兼容';
+      inheritedBox.innerHTML = `已继承服务商 <strong>${escapeHtml(prov.name)}</strong>（协议：<strong>${escapeHtml(protoLabel)}</strong> · Base URL: <code>${escapeHtml(prov.baseUrl || '--')}</code> · ${prov.useProxy ? '走系统代理' : '直连'}）。只需填写显示名、Model ID 与能力类型即可。`;
+      inheritedBox.classList.remove('hidden');
+    } else {
+      inheritedBox.innerHTML = '';
+      inheritedBox.classList.add('hidden');
+    }
+  }
+  updateModalUrlPreview();
+  checkModalDuplicateHint();
+}
+
 function updateModalUrlPreview() {
-  const raw = $('#f-baseUrl').value.trim();
-  const type = $('#f-modelType')?.value || 'chat';
-  const meta = getModelTypeMeta(type);
-  const preview = buildEndpointPreviewUrl(raw, meta.endpoint);
-  $('#f-url-preview').textContent = preview;
+  const conn = getModalEffectiveConnection();
+  const raw = conn.baseUrl.trim();
+  const types = getModalSelectedModelTypes();
+  if (!raw) {
+    $('#f-url-preview').textContent = '--';
+    return;
+  }
+  const opts = { protocol: conn.protocol, endpoints: conn.endpoints };
+  if (types.length <= 1) {
+    const meta = getModelTypeMeta(types[0]);
+    $('#f-url-preview').textContent = buildEndpointPreviewUrl(raw, meta.endpoint, { ...opts, capability: types[0] });
+    return;
+  }
+  const lines = types.map(t => {
+    const meta = getModelTypeMeta(t);
+    return `[${meta.label}] ${buildEndpointPreviewUrl(raw, meta.endpoint, { ...opts, capability: t })}`;
+  });
+  $('#f-url-preview').textContent = lines.join('  |  ');
 }
 
 function setModalTestStatus(text, level = '') {
@@ -2776,10 +3208,11 @@ function checkModalDuplicateHint() {
   const el = $('#modal-dup-hint');
   if (!el) return { exact: null, sameEndpoint: null };
   const excludeId = $('#f-id')?.value || '';
+  const conn = getModalEffectiveConnection();
   const candidate = {
     modelName: $('#f-modelName')?.value || '',
-    baseUrl: $('#f-baseUrl')?.value || '',
-    apiKey: $('#f-apiKey')?.value || ''
+    baseUrl: conn.baseUrl || '',
+    apiKey: conn.apiKey || ''
   };
   const { exact, sameEndpoint } = findDuplicateInModels(candidate, excludeId);
   if (exact) {
@@ -2795,12 +3228,44 @@ function checkModalDuplicateHint() {
   return { exact, sameEndpoint };
 }
 
-function openModal(model = null) {
+let afterProviderSavedCallback = null;
+
+function openProviderModal(provider = null, onSaved = null) {
+  afterProviderSavedCallback = onSaved;
+  $('#provider-modal-title').textContent = provider ? '编辑服务商 (Provider)' : '添加服务商 (Provider)';
+  $('#pf-id').value = provider ? provider.id : '';
+  $('#pf-name').value = provider ? (provider.name || '') : '';
+  $('#pf-protocol').value = provider ? resolveProtocol(provider.protocol, provider.baseUrl) : 'openai';
+  $('#pf-baseUrl').value = provider ? (provider.baseUrl || '') : 'https://api.openai.com/v1';
+  $('#pf-apiKey').value = provider ? (provider.apiKey || '') : '';
+  $('#pf-sourceUrl').value = provider ? (provider.sourceUrl || '') : '';
+  $('#pf-quota').value = provider ? (provider.quota || '') : '';
+  $('#pf-expiresAt').value = provider ? (provider.expiresAt || '') : '';
+  $('#pf-notes').value = provider ? (provider.notes || '') : '';
+  $('#pf-useProxy').checked = Boolean(provider?.useProxy);
+  const ep = sanitizeEndpointsMap(provider?.endpoints);
+  $('#pf-ep-tts').value = ep.tts || '';
+  $('#pf-ep-stt').value = ep.stt || '';
+  $('#pf-ep-chat').value = ep.chat || '';
+  $('#pf-ep-embedding').value = ep.embedding || '';
+  if ($('#pf-endpoints-details')) $('#pf-endpoints-details').open = Object.keys(ep).length > 0;
+  $('#provider-modal').classList.remove('hidden');
+  setTimeout(() => $('#pf-name')?.focus(), 30);
+}
+
+function closeProviderModal() {
+  afterProviderSavedCallback = null;
+  $('#provider-modal')?.classList.add('hidden');
+}
+
+function openModal(model = null, presetProviderId = '') {
   $('#modal-title').textContent = model ? '编辑模型配置' : '添加模型配置';
   $('#f-id').value = model ? model.id : '';
+  renderProviderSelectOptions(model ? (model.providerId || '') : presetProviderId);
   $('#f-displayName').value = model ? model.displayName : '';
-  if ($('#f-modelType')) $('#f-modelType').value = model ? (model.modelType || 'chat') : 'chat';
+  setModalSelectedModelTypes(model ? getModelTypes(model) : ['chat']);
   $('#f-modelName').value = model ? model.modelName : '';
+  if ($('#f-protocol')) $('#f-protocol').value = model ? resolveProtocol(model.protocol, model.baseUrl) : 'openai';
   $('#f-baseUrl').value = model ? model.baseUrl : 'https://api.openai.com/v1';
   $('#f-apiKey').value = model ? model.apiKey : '';
   $('#f-source').value = model ? (model.source || '') : '';
@@ -2811,9 +3276,16 @@ function openModal(model = null) {
   $('#f-notes').value = model ? (model.notes || '') : '';
   $('#f-useProxy').checked = Boolean(model?.useProxy);
   $('#f-isDemo').checked = Boolean(model?.isDemo);
+  // 编辑绑定了服务商的模型时，仅回显模型级自定义覆盖（不重复填服务商默认值）
+  const prov = model?.providerId ? state.providers.find(p => p.id === model.providerId) : null;
+  const provEp = sanitizeEndpointsMap(prov?.endpoints);
+  const modelOwnEp = {};
+  for (const [k, v] of Object.entries(sanitizeEndpointsMap(model?.endpoints))) {
+    if (!prov || provEp[k] !== v) modelOwnEp[k] = v;
+  }
+  setModalCustomEndpoints(modelOwnEp);
   setModalTestStatus('');
-  updateModalUrlPreview();
-  checkModalDuplicateHint();
+  syncModelModalProviderFields();
   refreshSystemProxyHint();
   $('#model-modal').classList.remove('hidden');
 }
@@ -2878,7 +3350,9 @@ function bindEvents() {
   window.addEventListener('omnidesk:vault-changed', async (e) => {
     const v = e.detail || {};
     if (v.enabled && !v.unlocked) {
-      closeModal();
+      // 仅在编辑已有记录（可能含旧明文 Key）时关闭弹窗；新建时保留已填表单不丢失
+      if ($('#f-id')?.value) closeModal();
+      if ($('#pf-id')?.value) closeProviderModal();
       closeShareModal();
     }
     try {
@@ -2888,10 +3362,68 @@ function bindEvents() {
     } catch (_) {}
   });
 
+  // 切换「按服务商分组」与「平铺卡片」视图
+  $('#btn-toggle-group-view')?.addEventListener('click', () => {
+    state.groupByProvider = !state.groupByProvider;
+    localStorage.setItem('omnidesk_group_by_provider', String(state.groupByProvider));
+    renderModels();
+  });
+
+  // 服务商管理弹窗事件
+  $('#btn-add-provider')?.addEventListener('click', () => openProviderModal(null));
+  $('#btn-close-provider-modal')?.addEventListener('click', closeProviderModal);
+  $('#btn-cancel-provider-modal')?.addEventListener('click', closeProviderModal);
+  $('#pf-protocol')?.addEventListener('change', (e) => {
+    const val = e.target.value;
+    const baseInput = $('#pf-baseUrl');
+    if (val === 'fish-audio' && (!baseInput.value.trim() || baseInput.value.includes('api.openai.com'))) {
+      baseInput.value = 'https://api.fish.audio/v1';
+    }
+  });
+  $('#provider-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const pid = $('#pf-id').value;
+    const baseUrl = normalizeBaseUrl($('#pf-baseUrl').value.trim());
+    const payload = {
+      name: $('#pf-name').value.trim(),
+      protocol: $('#pf-protocol').value || 'openai',
+      baseUrl,
+      apiKey: $('#pf-apiKey').value.trim(),
+      sourceUrl: ($('#pf-sourceUrl').value || '').trim() ? normalizeBaseUrl($('#pf-sourceUrl').value.trim()) : '',
+      quota: $('#pf-quota').value.trim() || '未填写',
+      expiresAt: ($('#pf-expiresAt').value || '').trim(),
+      notes: $('#pf-notes').value.trim(),
+      useProxy: $('#pf-useProxy').checked,
+      endpoints: sanitizeEndpointsMap({
+        tts: ($('#pf-ep-tts').value || '').trim(),
+        stt: ($('#pf-ep-stt').value || '').trim(),
+        chat: ($('#pf-ep-chat').value || '').trim(),
+        embedding: ($('#pf-ep-embedding').value || '').trim()
+      })
+    };
+    try {
+      let saved;
+      if (pid) {
+        saved = await apiUpdateProvider(pid, payload);
+        toast('服务商配置已更新，旗下模型已实时同步', 'success');
+      } else {
+        saved = await apiCreateProvider(payload);
+        toast('服务商已保存，可直接在其下添加多个模型', 'success');
+      }
+      renderAllSelectors();
+      renderModels();
+      const cb = afterProviderSavedCallback;
+      closeProviderModal();
+      if (typeof cb === 'function' && saved) cb(saved);
+    } catch (err) {
+      toast(err.message, 'error');
+    }
+  });
+
   // 全卡片点击快速选中/取消选中（忽略按钮点击和拖选文字），配合底部悬浮栏
   const toggleSelectAllVisible = () => {
     if (!state.shareSelected) state.shareSelected = new Set();
-    const visibleCards = $$('#models-grid article[data-card-id]');
+    const visibleCards = $$('#providers-view article[data-card-id], #models-grid article[data-card-id]');
     const visibleIds = visibleCards.map(el => el.dataset.cardId);
     const allSelected = visibleIds.length > 0 && visibleIds.every(id => state.shareSelected.has(id));
     if (allSelected) {
@@ -3012,7 +3544,44 @@ function bindEvents() {
   });
 
   const revealedKeys = new Set();
-  $('#models-grid').addEventListener('click', async (e) => {
+  const handleModelCardContainerClick = async (e) => {
+    // 优先处理服务商分组头部按钮
+    const provBtn = e.target.closest('button[data-provider-action]');
+    if (provBtn) {
+      const pAction = provBtn.dataset.providerAction;
+      const pid = provBtn.dataset.providerId;
+      const prov = state.providers.find(p => p.id === pid);
+      if (!prov) return;
+      if (pAction === 'add-model') {
+        openModal(null, prov.id);
+      } else if (pAction === 'edit') {
+        if (window.__vaultStatus?.enabled && !window.__vaultStatus?.unlocked && typeof window.requestVaultUnlock === 'function') {
+          const ok = await window.requestVaultUnlock('编辑服务商需要先解锁加密金库以读取明文配置');
+          if (!ok) return;
+          await apiFetchModels();
+          const freshProv = state.providers.find(p => p.id === pid);
+          if (freshProv) openProviderModal(freshProv);
+          return;
+        }
+        openProviderModal(prov);
+      } else if (pAction === 'delete') {
+        const count = state.models.filter(m => m.providerId === pid).length;
+        const msg = count > 0
+          ? `确定删除服务商「${prov.name}」吗？\n其下 ${count} 个模型不会被删除，而是自动保留当前配置转为「独立配置模型」。`
+          : `确定删除服务商「${prov.name}」吗？`;
+        if (!confirm(msg)) return;
+        try {
+          await apiDeleteProvider(pid, false);
+          renderAllSelectors();
+          renderModels();
+          toast('服务商已删除', 'success');
+        } catch (err) {
+          toast(err.message, 'error');
+        }
+      }
+      return;
+    }
+
     // 点击来源外链时正常新窗口打开，不触发卡片多选
     if (e.target.closest('a[href]')) return;
     const btn = e.target.closest('button[data-action]');
@@ -3057,9 +3626,18 @@ function bindEvents() {
       pingSingleModel(id);
     } else if (action === 'test') {
       $('#pg-model').value = id;
-      updatePlaygroundMode(getModelTypeMeta(model.modelType).pgMode);
+      syncPlaygroundModesForSelectedModel();
+      updatePlaygroundMode(getModelTypeMeta(getModelTypes(model)[0]).pgMode);
       switchTab('playground');
     } else if (action === 'edit') {
+      if (window.__vaultStatus?.enabled && !window.__vaultStatus?.unlocked && typeof window.requestVaultUnlock === 'function') {
+        const ok = await window.requestVaultUnlock('编辑模型配置需要先解锁加密金库以读取明文');
+        if (!ok) return;
+        await apiFetchModels();
+        const freshModel = state.models.find(m => m.id === id);
+        if (freshModel) openModal(freshModel);
+        return;
+      }
       openModal(model);
     } else if (action === 'delete') {
       await apiDeleteModel(id);
@@ -3070,15 +3648,35 @@ function bindEvents() {
       renderModels();
       toast('已从本地库删除');
     }
-  });
+  };
+  $('#models-grid').addEventListener('click', handleModelCardContainerClick);
+  $('#providers-view')?.addEventListener('click', handleModelCardContainerClick);
 
   // Modal：仅通过关闭按钮、取消按钮或保存成功关闭，禁止点击外部遮罩误关导致输入丢失
   $('#btn-close-modal').addEventListener('click', closeModal);
   $('#btn-cancel-modal').addEventListener('click', closeModal);
+  $('#f-providerId')?.addEventListener('change', syncModelModalProviderFields);
+  $('#btn-quick-add-provider')?.addEventListener('click', () => {
+    openProviderModal(null, (createdProv) => {
+      renderProviderSelectOptions(createdProv.id);
+      syncModelModalProviderFields();
+    });
+  });
+  $('#f-protocol')?.addEventListener('change', updateModalUrlPreview);
+  ['#f-ep-tts', '#f-ep-stt', '#f-ep-chat', '#f-ep-embedding'].forEach(sel => {
+    $(sel)?.addEventListener('input', updateModalUrlPreview);
+  });
   $('#f-baseUrl').addEventListener('input', () => { updateModalUrlPreview(); checkModalDuplicateHint(); });
   $('#f-modelName').addEventListener('input', checkModalDuplicateHint);
   $('#f-apiKey').addEventListener('input', checkModalDuplicateHint);
-  $('#f-modelType')?.addEventListener('change', updateModalUrlPreview);
+  $('#f-modelTypes')?.addEventListener('change', (e) => {
+    const checked = $$('#f-modelTypes input[type="checkbox"]:checked');
+    if (checked.length === 0 && e.target?.type === 'checkbox') {
+      e.target.checked = true;
+      toast('请至少保留 1 种模型类型', 'warning');
+    }
+    updateModalUrlPreview();
+  });
 
   $('#btn-modal-test').addEventListener('click', async () => {
     const btn = $('#btn-modal-test');
@@ -3088,23 +3686,32 @@ function bindEvents() {
       return;
     }
 
-    const rawUrl = $('#f-baseUrl').value.trim();
-    const modelType = $('#f-modelType')?.value || 'chat';
+    const conn = getModalEffectiveConnection();
+    const modelTypes = getModalSelectedModelTypes();
+    const modelType = modelTypes[0];
     const tempModel = {
       id: '', // 测试时强制使用当前表单输入的 URL、类型和 Key，避免混用旧配置
+      providerId: conn.providerId,
+      protocol: conn.protocol,
+      endpoints: conn.endpoints,
       displayName: $('#f-displayName').value.trim() || '测试模型',
       modelType,
+      modelTypes,
       modelName: $('#f-modelName').value.trim(),
-      baseUrl: normalizeBaseUrl(rawUrl),
-      apiKey: $('#f-apiKey').value.trim(),
-      useProxy: $('#f-useProxy').checked,
+      baseUrl: normalizeBaseUrl(conn.baseUrl),
+      apiKey: conn.apiKey,
+      useProxy: conn.useProxy,
       isDemo: $('#f-isDemo').checked
     };
     if (!tempModel.modelName || !tempModel.baseUrl) {
       setModalTestStatus('请先填写「模型名字 (Model ID)」和「API Base URL」', 'error');
       return;
     }
-    const previewUrl = buildEndpointPreviewUrl(tempModel.baseUrl, getModelTypeMeta(modelType).endpoint);
+    const previewUrl = buildEndpointPreviewUrl(tempModel.baseUrl, getModelTypeMeta(modelType).endpoint, {
+      capability: modelType,
+      protocol: tempModel.protocol,
+      endpoints: tempModel.endpoints
+    });
     const controller = new AbortController();
     modalTestController = controller;
     let isTimeout = false;
@@ -3144,19 +3751,25 @@ function bindEvents() {
     e.preventDefault();
     abortModalTest();
     const id = $('#f-id').value;
+    const modelTypes = getModalSelectedModelTypes();
+    const conn = getModalEffectiveConnection();
     const payload = {
+      providerId: conn.providerId,
+      protocol: conn.protocol,
+      endpoints: getModalCustomEndpoints(),
       displayName: $('#f-displayName').value.trim(),
-      modelType: $('#f-modelType')?.value || 'chat',
+      modelType: modelTypes[0],
+      modelTypes,
       modelName: $('#f-modelName').value.trim(),
-      baseUrl: normalizeBaseUrl($('#f-baseUrl').value.trim()),
-      apiKey: $('#f-apiKey').value.trim(),
-      source: $('#f-source').value.trim() || inferSourceFromUrl($('#f-baseUrl').value.trim(), ''),
-      sourceUrl: ($('#f-sourceUrl')?.value || '').trim() ? normalizeBaseUrl($('#f-sourceUrl').value.trim()) : '',
-      quota: $('#f-quota').value.trim() || '未填写',
+      baseUrl: normalizeBaseUrl(conn.baseUrl),
+      apiKey: conn.apiKey,
+      source: conn.provider ? conn.provider.name : ($('#f-source').value.trim() || inferSourceFromUrl(conn.baseUrl, '')),
+      sourceUrl: conn.provider ? (conn.provider.sourceUrl || '') : (($('#f-sourceUrl')?.value || '').trim() ? normalizeBaseUrl($('#f-sourceUrl').value.trim()) : ''),
+      quota: $('#f-quota').value.trim() || conn.provider?.quota || '未填写',
       createdAt: ($('#f-createdAt')?.value || '').trim() || getTodayDateStr(),
-      expiresAt: ($('#f-expiresAt')?.value || '').trim(),
+      expiresAt: ($('#f-expiresAt')?.value || '').trim() || conn.provider?.expiresAt || '',
       notes: $('#f-notes').value.trim(),
-      useProxy: $('#f-useProxy').checked,
+      useProxy: conn.useProxy,
       isDemo: $('#f-isDemo').checked
     };
     const { exact } = checkModalDuplicateHint();

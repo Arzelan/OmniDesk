@@ -496,7 +496,7 @@
     // 金库锁定/解锁时重新拉取脱敏或解密后的软件记录
     window.addEventListener('omnidesk:vault-changed', async (e) => {
       const v = e.detail || {};
-      if (v.enabled && !v.unlocked) closeSoftwareModal();
+      if (v.enabled && !v.unlocked && $('#sf-id')?.value) closeSoftwareModal();
       try {
         await apiFetchSoftware();
         renderSoftware();
