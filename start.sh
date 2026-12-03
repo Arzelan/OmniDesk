@@ -9,10 +9,13 @@ if ! command -v node >/dev/null 2>&1; then
   exit 1
 fi
 
-# 复用 server.js --daemon 完成端口探测、PID 恢复、后台守护启动与就绪等待
+# 1. 检测并启动后台服务（如已开机自启运行中，自动复用已有服务，绝不重复启动）
 node "$DIR/server.js" --daemon
 
-# 在桌面环境（macOS / Linux X11 / Wayland）自动打开浏览器
+# 2. 检查是否已注册开机自启：未注册时交互询问一次，已注册直接提示并放行
+node "$DIR/server.js" --autostart-prompt
+
+# 3. 在桌面环境（macOS / Linux X11 / Wayland）自动打开浏览器
 URL="http://127.0.0.1:$PORT"
 if [ "$(uname)" = "Darwin" ] && command -v open >/dev/null 2>&1; then
   (open "$URL" >/dev/null 2>&1 &)

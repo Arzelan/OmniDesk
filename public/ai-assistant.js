@@ -807,10 +807,166 @@
     });
   }
 
+  // ==================== 版本检查、Git 更新与一键热重启 ====================
+  async function apiFetchAppVersion() {
+    try {
+      const res = await fetch('/api/system/version');
+      if (!res.ok) return;
+      const v = await res.json();
+      const badge = $('#app-version-badge');
+      if (badge) {
+        badge.textContent = `当前版本：${v.version || 'v1.0.0'}${v.commit ? ` (${v.commit})` : ''}`;
+      }
+    } catch (_) {}
+  }
+
+  function showUpdateBox(statusHtml, commitsHtml = '', actionsHtml = '') {
+    const box = $('#app-update-box');
+    const st = $('#app-update-status');
+    const cm = $('#app-update-commits');
+    const ac = $('#app-update-actions');
+    if (!box || !st) return;
+    box.classList.remove('hidden');
+    st.innerHTML = statusHtml;
+    if (cm) {
+      if (commitsHtml) {
+        cm.innerHTML = commitsHtml;
+        cm.classList.remove('hidden');
+      } else {
+        cm.innerHTML = '';
+        cm.classList.add('hidden');
+      }
+    }
+    if (ac) ac.innerHTML = actionsHtml;
+  }
+
+  async function runCheckUpdate(useProxy = false) {
+    const btn = $('#btn-check-update');
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = useProxy ? '代理检查中...' : '检查中...';
+    }
+    showUpdateBox(`正在${useProxy ? '通过本机系统代理' : '直连 GitHub'}检查远程仓库更新，请稍候...`);
+    try {
+      const res = await fetch('/api/system/check-update', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ useProxy })
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        const proxyBtnHtml = (!useProxy && (data.isNetworkError || data.systemProxy))
+          ? `<button type="button" id="btn-update-retry-proxy" class="btn btn-primary btn-xs">🌐 使用本机系统代理重试${data.systemProxy ? ` (${escapeHtml(data.systemProxy)})` : ''}</button>`
+          : '';
+        showUpdateBox(
+          `<span class="text-error fw-600">检查更新失败：</span>${escapeHtml(data.error || '未知错误')}${!useProxy ? '<br/><span class="text-muted">如直连 GitHub 网络受限，可点击下方按钮尝试走本机系统代理更新。</span>' : ''}`,
+          '',
+          proxyBtnHtml
+        );
+        $('#btn-update-retry-proxy')?.addEventListener('click', () => runCheckUpdate(true));
+        return;
+      }
+
+      if (!data.hasUpdate) {
+        showUpdateBox(
+          `<span class="text-success fw-600">✓ 当前已是最新版本</span>（${escapeHtml(data.currentVersion)} · commit <code>${escapeHtml(data.currentCommit)}</code> · 路由：${escapeHtml(data.proxyUsed === 'direct' ? '直连' : data.proxyUsed)}）`
+        );
+        return;
+      }
+
+      const commitsHtml = (data.commits || []).map(c =>
+        `<div><span style="color:var(--accent);">${escapeHtml(c.hash)}</span> <span class="text-muted">${escapeHtml(c.date)}</span> ${escapeHtml(c.message)}</div>`
+      ).join('');
+      const verHint = data.remoteVersion && data.remoteVersion !== data.currentVersion
+        ? `${escapeHtml(data.currentVersion)} → <strong>${escapeHtml(data.remoteVersion)}</strong>`
+        : `落后远端 <strong>${data.behindCount}</strong> 个提交`;
+      showUpdateBox(
+        `<span class="fw-600" style="color:var(--accent);">🎉 发现新版本！</span> ${verHint}（分支 <code>${escapeHtml(data.branch)}</code>）`,
+        commitsHtml,
+        `<button type="button" id="btn-apply-update" class="btn btn-primary btn-xs">⬇ 立即更新本地代码</button>`
+      );
+      $('#btn-apply-update')?.addEventListener('click', () => runApplyUpdate(useProxy));
+    } catch (err) {
+      showUpdateBox(`<span class="text-error">检查异常：${escapeHtml(err.message)}</span>`);
+    } finally {
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = '🔍 检查新版本';
+      }
+    }
+  }
+
+  async function runApplyUpdate(useProxy = false) {
+    if (!confirm('确认拉取 GitHub 最新代码更新本地项目吗？（你的 data/ 个人数据不会被覆盖）')) return;
+    showUpdateBox(`正在${useProxy ? '通过本机系统代理' : '直连'}执行 <code>git pull</code> 更新代码，请稍候...`);
+    try {
+      const res = await fetch('/api/system/apply-update', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ useProxy })
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        const proxyBtnHtml = (!useProxy && (data.isNetworkError || data.systemProxy))
+          ? `<button type="button" id="btn-pull-retry-proxy" class="btn btn-primary btn-xs">🌐 使用本机系统代理重试更新</button>`
+          : '';
+        showUpdateBox(`<span class="text-error fw-600">更新失败：</span>${escapeHtml(data.error || '未知错误')}`, '', proxyBtnHtml);
+        $('#btn-pull-retry-proxy')?.addEventListener('click', () => runApplyUpdate(true));
+        return;
+      }
+
+      apiFetchAppVersion();
+      showUpdateBox(
+        `<span class="text-success fw-600">✓ 本地代码已成功更新至 ${escapeHtml(data.version)} (${escapeHtml(data.commit)})！</span><br/><span class="text-muted">需要重启本地服务以生效最新代码，是否立即自动重启服务？</span>`,
+        '',
+        `<button type="button" id="btn-restart-server-now" class="btn btn-primary btn-xs">🔄 立即重启服务</button>`
+      );
+      $('#btn-restart-server-now')?.addEventListener('click', runServerRestart);
+    } catch (err) {
+      showUpdateBox(`<span class="text-error">更新请求异常：${escapeHtml(err.message)}</span>`);
+    }
+  }
+
+  async function runServerRestart() {
+    if (!confirm('确认立即重启 OmniDesk 本地服务吗？（重启约耗时 1~2 秒，完成后页面将自动刷新）')) return;
+    showUpdateBox('🔄 正在重启 OmniDesk 服务，请稍候（就绪后将自动刷新页面）...');
+    try {
+      await fetch('/api/system/restart', { method: 'POST' });
+    } catch (_) {}
+
+    // 轮询 /api/health 等待新进程就绪后自动刷新
+    let tries = 0;
+    const poll = setInterval(async () => {
+      tries++;
+      if (tries > 25) {
+        clearInterval(poll);
+        showUpdateBox('<span class="text-warning">等待重启超时，请手动重新运行 start.bat / start.sh 后刷新页面。</span>');
+        return;
+      }
+      try {
+        const res = await fetch('/api/health', { cache: 'no-store' });
+        if (res.ok) {
+          clearInterval(poll);
+          toast('服务已重启完成，正在刷新页面...', 'success');
+          window.location.reload();
+        }
+      } catch (_) {}
+    }, 800);
+  }
+
+  function bindUpdateEvents() {
+    $('#btn-check-update')?.addEventListener('click', () => runCheckUpdate(false));
+    window.addEventListener('omnidesk:module-change', (e) => {
+      if (e.detail?.module === 'settings') apiFetchAppVersion();
+    });
+  }
+
   bindEvents();
   bindVaultEvents();
   bindWebdavEvents();
+  bindUpdateEvents();
   apiFetchSettings();
   apiFetchWebdavConfig();
+  apiFetchAppVersion();
   refreshVaultStatus(false);
 })();

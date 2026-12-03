@@ -1527,6 +1527,128 @@ async function downloadImageToUploads(imageUrl, useProxy = false) {
   return { url: `/api/uploads/${fileName}`, fileName, sizeKB: Math.round(resp.buffer.length / 1024) };
 }
 
+const VERSION_FILE = path.join(ROOT_DIR, 'version.json');
+
+function readLocalAppVersion() {
+  let version = 'v1.0.0';
+  let releaseDate = '';
+  try {
+    if (fs.existsSync(VERSION_FILE)) {
+      const parsed = JSON.parse(fs.readFileSync(VERSION_FILE, 'utf8'));
+      if (parsed?.version) version = String(parsed.version).trim();
+      if (parsed?.releaseDate) releaseDate = String(parsed.releaseDate).trim();
+    }
+  } catch (_) {}
+  let commit = '';
+  let branch = 'main';
+  try {
+    commit = execFileSync('git', ['rev-parse', '--short', 'HEAD'], { cwd: ROOT_DIR, encoding: 'utf8', windowsHide: true }).trim();
+  } catch (_) {}
+  try {
+    const b = execFileSync('git', ['rev-parse', '--abbrev-ref', 'HEAD'], { cwd: ROOT_DIR, encoding: 'utf8', windowsHide: true }).trim();
+    if (b && b !== 'HEAD') branch = b;
+  } catch (_) {}
+  return { version, releaseDate, commit, branch };
+}
+
+function runGitAsync(args, opts = {}) {
+  const { useProxy = false, timeoutMs = 25000 } = opts;
+  return new Promise((resolve, reject) => {
+    const finalArgs = [];
+    let proxyUsed = 'direct';
+    if (useProxy) {
+      const proxyUrl = getSystemProxyUrl(true);
+      if (!proxyUrl) {
+        return reject(new Error('未检测到已开启的本机系统代理，请先开启代理软件后重试'));
+      }
+      proxyUsed = proxyUrl;
+      finalArgs.push('-c', `http.proxy=${proxyUrl}`, '-c', `https.proxy=${proxyUrl}`);
+    }
+    finalArgs.push(...args);
+
+    const child = spawn('git', finalArgs, {
+      cwd: ROOT_DIR,
+      windowsHide: true,
+      env: { ...process.env, GIT_TERMINAL_PROMPT: '0' }
+    });
+    let stdout = '';
+    let stderr = '';
+    let finished = false;
+    const timer = setTimeout(() => {
+      if (finished) return;
+      finished = true;
+      try { child.kill(); } catch (_) {}
+      const err = new Error(`Git 操作超时 (${Math.round(timeoutMs / 1000)}s)`);
+      err.isNetworkError = true;
+      reject(err);
+    }, timeoutMs);
+
+    child.stdout.on('data', (d) => { stdout += d.toString('utf8'); });
+    child.stderr.on('data', (d) => { stderr += d.toString('utf8'); });
+    child.on('error', (err) => {
+      if (finished) return;
+      finished = true;
+      clearTimeout(timer);
+      reject(new Error(`无法调用 git 命令：${err.message}`));
+    });
+    child.on('close', (code) => {
+      if (finished) return;
+      finished = true;
+      clearTimeout(timer);
+      if (code === 0) {
+        resolve({ stdout: stdout.trim(), stderr: stderr.trim(), proxyUsed });
+      } else {
+        const msg = (stderr || stdout || `git 退出码 ${code}`).trim();
+        const err = new Error(msg);
+        err.isNetworkError = /unable to access|failed to connect|timed out|could not resolve|connection reset|ssl_connect|recv failure|early eof|proxy/i.test(msg);
+        reject(err);
+      }
+    });
+  });
+}
+
+// 安全热重启当前 Node 服务（关闭监听释放端口后立即拉起新进程）
+function scheduleSelfRestart() {
+  const pidFile = path.join(ROOT_DIR, '.omnidesk.pid');
+  const logOut = path.join(LOGS_DIR, 'server.log');
+  const logErr = path.join(LOGS_DIR, 'server.err.log');
+  fs.mkdirSync(LOGS_DIR, { recursive: true });
+
+  let spawned = false;
+  const spawnNewServer = () => {
+    if (spawned) return;
+    spawned = true;
+    try {
+      const outFd = fs.openSync(logOut, 'a');
+      const errFd = fs.openSync(logErr, 'a');
+      const child = spawn(process.execPath, [__filename], {
+        cwd: ROOT_DIR,
+        env: process.env,
+        detached: true,
+        windowsHide: true,
+        stdio: ['ignore', outFd, errFd]
+      });
+      child.unref();
+      fs.closeSync(outFd);
+      fs.closeSync(errFd);
+      fs.writeFileSync(pidFile, String(child.pid));
+    } catch (err) {
+      console.error('[Restart Error]', err.message);
+    }
+    setTimeout(() => process.exit(0), 150);
+  };
+
+  setTimeout(() => {
+    try {
+      server.close(() => spawnNewServer());
+      // 防止长连接阻塞 close 回调，最多等 1.2 秒强制拉起新进程
+      setTimeout(() => spawnNewServer(), 1200).unref();
+    } catch (_) {
+      spawnNewServer();
+    }
+  }, 250);
+}
+
 // ==================== WebDAV 云端同步引擎（兼容坚果云 / Nextcloud / Alist / 群晖） ====================
 const WEBDAV_JSON_FILES = [
   'models.json',
@@ -3770,6 +3892,104 @@ const server = http.createServer(async (req, res) => {
       }
     }
 
+    // ==================== 版本检查、Git 更新与一键重启服务 ====================
+    if (req.method === 'GET' && pathname === '/api/system/version') {
+      return sendJson(res, 200, {
+        ...readLocalAppVersion(),
+        systemProxy: getSystemProxyUrl(true) || ''
+      });
+    }
+    if (req.method === 'POST' && pathname === '/api/system/check-update') {
+      const body = await readJsonBody(req).catch(() => ({}));
+      const useProxy = Boolean(body.useProxy);
+      const local = readLocalAppVersion();
+      try {
+        const fetchRes = await runGitAsync(['fetch', '--tags', 'origin', local.branch], { useProxy, timeoutMs: 22000 });
+        const countRes = await runGitAsync(['rev-list', '--count', `HEAD..origin/${local.branch}`]);
+        const behindCount = Number(countRes.stdout) || 0;
+        let commits = [];
+        if (behindCount > 0) {
+          const logRes = await runGitAsync(['log', `HEAD..origin/${local.branch}`, '--pretty=format:%h|%ad|%s', '--date=short', '-n', '10']);
+          commits = logRes.stdout
+            .split(/\r?\n/)
+            .filter(Boolean)
+            .map(line => {
+              const [hash, date, ...rest] = line.split('|');
+              return { hash, date, message: rest.join('|') };
+            });
+        }
+        let latestTag = '';
+        try {
+          const tagRes = await runGitAsync(['tag', '--sort=-v:refname']);
+          latestTag = (tagRes.stdout.split(/\r?\n/)[0] || '').trim();
+        } catch (_) {}
+        let remoteVersion = latestTag || local.version;
+        try {
+          const verRes = await runGitAsync(['show', `origin/${local.branch}:version.json`]);
+          const parsedVer = JSON.parse(verRes.stdout);
+          if (parsedVer?.version) remoteVersion = parsedVer.version;
+        } catch (_) {}
+
+        writeAppLog('INFO', 'UPDATE', '检查 GitHub 更新完成', { behindCount, latestTag, route: fetchRes.proxyUsed });
+        return sendJson(res, 200, {
+          ok: true,
+          currentVersion: local.version,
+          currentCommit: local.commit,
+          branch: local.branch,
+          remoteVersion,
+          latestTag,
+          behindCount,
+          hasUpdate: behindCount > 0,
+          commits,
+          proxyUsed: fetchRes.proxyUsed
+        });
+      } catch (err) {
+        writeAppLog('ERROR', 'UPDATE', `检查更新失败: ${err.message}`, { useProxy });
+        return sendJson(res, 502, {
+          error: err.message,
+          isNetworkError: Boolean(err.isNetworkError),
+          systemProxy: getSystemProxyUrl(true) || ''
+        });
+      }
+    }
+    if (req.method === 'POST' && pathname === '/api/system/apply-update') {
+      const body = await readJsonBody(req).catch(() => ({}));
+      const useProxy = Boolean(body.useProxy);
+      const local = readLocalAppVersion();
+      try {
+        // 检查跟踪文件是否有本地未提交修改（data/ 与 logs/ 不受影响）
+        const statusRes = await runGitAsync(['status', '--porcelain', '--untracked-files=no']);
+        if (statusRes.stdout) {
+          return sendJson(res, 409, {
+            error: `检测到本地代码文件有未提交的修改，为防止覆盖已中止自动更新：\n${statusRes.stdout.slice(0, 300)}`
+          });
+        }
+        const pullRes = await runGitAsync(['pull', '--ff-only', 'origin', local.branch], { useProxy, timeoutMs: 35000 });
+        const updatedLocal = readLocalAppVersion();
+        writeAppLog('INFO', 'UPDATE', '本地代码更新成功', { version: updatedLocal.version, commit: updatedLocal.commit, route: pullRes.proxyUsed });
+        return sendJson(res, 200, {
+          ok: true,
+          version: updatedLocal.version,
+          commit: updatedLocal.commit,
+          output: pullRes.stdout || '更新成功',
+          proxyUsed: pullRes.proxyUsed
+        });
+      } catch (err) {
+        writeAppLog('ERROR', 'UPDATE', `执行代码更新失败: ${err.message}`, { useProxy });
+        return sendJson(res, 502, {
+          error: err.message,
+          isNetworkError: Boolean(err.isNetworkError),
+          systemProxy: getSystemProxyUrl(true) || ''
+        });
+      }
+    }
+    if (req.method === 'POST' && pathname === '/api/system/restart') {
+      writeAppLog('INFO', 'SERVER', '收到前端请求，正在执行热重启...');
+      sendJson(res, 200, { ok: true, message: '服务正在重启...' });
+      scheduleSelfRestart();
+      return;
+    }
+
     // ==================== WebDAV 云端同步接口 ====================
     if (req.method === 'GET' && pathname === '/api/webdav/config') {
       return sendJson(res, 200, { config: prepareWebdavConfigForClient() });
@@ -4450,61 +4670,221 @@ async function runDaemonLauncher() {
 }
 
 /**
- * Windows 开机静默自启管理（写入当前用户 Startup 目录的 .vbs 脚本，无需管理员权限、无黑窗闪烁、不弹出浏览器）
+ * 跨平台开机静默自启管理（无需管理员/sudo权限，开机仅后台启动服务，绝不弹出浏览器）
+ * - Windows: %APPDATA%\...\Startup\OmniDesk-AutoStart.vbs
+ * - macOS:   ~/Library/LaunchAgents/com.omnidesk.server.plist (launchctl)
+ * - Linux:   ~/.config/systemd/user/omnidesk.service (systemd --user)，无 systemd 时自动回退 crontab @reboot
  */
-function getWindowsAutostartVbsPath() {
-  const appData = process.env.APPDATA || '';
-  if (!appData) return '';
-  return path.join(appData, 'Microsoft', 'Windows', 'Start Menu', 'Programs', 'Startup', 'OmniDesk-AutoStart.vbs');
+const os = require('os');
+
+function getAutostartTarget() {
+  if (process.platform === 'win32') {
+    const appData = process.env.APPDATA || '';
+    const filePath = appData
+      ? path.join(appData, 'Microsoft', 'Windows', 'Start Menu', 'Programs', 'Startup', 'OmniDesk-AutoStart.vbs')
+      : '';
+    return { platform: 'win32', filePath, hintScript: 'autostart.bat' };
+  }
+  if (process.platform === 'darwin') {
+    const home = os.homedir();
+    const filePath = home ? path.join(home, 'Library', 'LaunchAgents', 'com.omnidesk.server.plist') : '';
+    return { platform: 'darwin', filePath, hintScript: './autostart.sh' };
+  }
+  const home = os.homedir();
+  const filePath = home ? path.join(home, '.config', 'systemd', 'user', 'omnidesk.service') : '';
+  return { platform: 'linux', filePath, hintScript: './autostart.sh' };
 }
 
-function handleAutostartCli(action) {
-  if (process.platform !== 'win32') {
-    console.log('当前系统非 Windows，请使用 crontab/systemd/launchd 配置开机自启。');
-    process.exit(0);
+function hasSystemctlUser() {
+  try {
+    execFileSync('systemctl', ['--user', '--version'], { stdio: 'ignore' });
+    return true;
+  } catch {
+    return false;
   }
-  const vbsPath = getWindowsAutostartVbsPath();
-  if (!vbsPath) {
-    console.error('[错误] 未检测到 APPDATA 环境变量，无法定位 Windows 启动目录');
-    process.exit(1);
+}
+
+function isAutostartInstalled() {
+  const t = getAutostartTarget();
+  if (t.platform === 'win32' || t.platform === 'darwin') {
+    return Boolean(t.filePath && fs.existsSync(t.filePath));
+  }
+  if (t.filePath && fs.existsSync(t.filePath)) return true;
+  // 兜底检查 Linux crontab
+  try {
+    const out = execFileSync('crontab', ['-l'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
+    return out.includes('# OmniDesk-AutoStart');
+  } catch {
+    return false;
+  }
+}
+
+function installAutostart() {
+  const t = getAutostartTarget();
+  if (!t.filePath) {
+    throw new Error('无法定位当前用户的开机启动配置目录');
   }
 
-  if (action === 'status') {
-    process.exit(fs.existsSync(vbsPath) ? 0 : 1);
-  }
-
-  if (action === 'uninstall') {
-    if (fs.existsSync(vbsPath)) {
-      fs.unlinkSync(vbsPath);
-      console.log('[开机自启] 已成功取消 OmniDesk 开机自动启动。');
-    } else {
-      console.log('[开机自启] 当前未注册开机自动启动。');
-    }
-    process.exit(0);
-  }
-
-  if (action === 'install') {
+  if (t.platform === 'win32') {
     const nodeExe = process.execPath.replace(/"/g, '""');
     const serverJs = __filename.replace(/"/g, '""');
     const workDir = ROOT_DIR.replace(/"/g, '""');
-    // 使用 WScript.Shell 以隐藏窗口方式 (0) 静默执行 --daemon，仅拉起后台服务，绝不弹出浏览器
     const vbsContent = [
       'Set WshShell = CreateObject("WScript.Shell")',
       `WshShell.CurrentDirectory = "${workDir}"`,
       `WshShell.Run """${nodeExe}"" ""${serverJs}"" --daemon", 0, False`,
       'Set WshShell = Nothing'
     ].join('\r\n') + '\r\n';
-    fs.mkdirSync(path.dirname(vbsPath), { recursive: true });
-    fs.writeFileSync(vbsPath, vbsContent, 'utf8');
-    console.log('[开机自启] 注册成功！下次开机将自动在后台静默启动服务（不弹出浏览器）。');
-    console.log(`[开机自启] 启动脚本位置: ${vbsPath}`);
+    fs.mkdirSync(path.dirname(t.filePath), { recursive: true });
+    fs.writeFileSync(t.filePath, vbsContent, 'utf8');
+    return t.filePath;
+  }
+
+  if (t.platform === 'darwin') {
+    const xmlEsc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    const logOut = path.join(LOGS_DIR, 'server.log');
+    const logErr = path.join(LOGS_DIR, 'server.err.log');
+    fs.mkdirSync(LOGS_DIR, { recursive: true });
+    const plist = `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.omnidesk.server</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>${xmlEsc(process.execPath)}</string>
+    <string>${xmlEsc(__filename)}</string>
+  </array>
+  <key>WorkingDirectory</key>
+  <string>${xmlEsc(ROOT_DIR)}</string>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PORT</key>
+    <string>${xmlEsc(String(PORT))}</string>
+  </dict>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <false/>
+  <key>StandardOutPath</key>
+  <string>${xmlEsc(logOut)}</string>
+  <key>StandardErrorPath</key>
+  <string>${xmlEsc(logErr)}</string>
+</dict>
+</plist>
+`;
+    fs.mkdirSync(path.dirname(t.filePath), { recursive: true });
+    fs.writeFileSync(t.filePath, plist, 'utf8');
+    try { execFileSync('launchctl', ['unload', t.filePath], { stdio: 'ignore' }); } catch {}
+    try { execFileSync('launchctl', ['load', '-w', t.filePath], { stdio: 'ignore' }); } catch {}
+    return t.filePath;
+  }
+
+  // Linux: 优先 systemd --user，不可用时回退 crontab @reboot
+  if (hasSystemctlUser()) {
+    const unit = `[Unit]
+Description=OmniDesk Personal Workspace Server
+After=network.target
+
+[Service]
+Type=simple
+WorkingDirectory=${ROOT_DIR}
+Environment=PORT=${PORT}
+ExecStart="${process.execPath}" "${__filename}"
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=default.target
+`;
+    fs.mkdirSync(path.dirname(t.filePath), { recursive: true });
+    fs.writeFileSync(t.filePath, unit, 'utf8');
+    try { execFileSync('systemctl', ['--user', 'daemon-reload'], { stdio: 'ignore' }); } catch {}
+    try { execFileSync('systemctl', ['--user', 'enable', 'omnidesk.service'], { stdio: 'ignore' }); } catch {}
+    return t.filePath;
+  }
+
+  let curCron = '';
+  try {
+    curCron = execFileSync('crontab', ['-l'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
+  } catch {}
+  const lines = curCron.split(/\r?\n/).filter(l => l.trim() && !l.includes('# OmniDesk-AutoStart'));
+  lines.push(`@reboot cd "${ROOT_DIR}" && PORT=${PORT} "${process.execPath}" "${__filename}" --daemon >/dev/null 2>&1 # OmniDesk-AutoStart`);
+  execFileSync('crontab', ['-'], { input: lines.join('\n') + '\n', encoding: 'utf8' });
+  return 'crontab (@reboot)';
+}
+
+function uninstallAutostart() {
+  const t = getAutostartTarget();
+  let removed = false;
+
+  if (t.platform === 'win32') {
+    if (t.filePath && fs.existsSync(t.filePath)) {
+      fs.unlinkSync(t.filePath);
+      removed = true;
+    }
+    return removed;
+  }
+
+  if (t.platform === 'darwin') {
+    if (t.filePath && fs.existsSync(t.filePath)) {
+      try { execFileSync('launchctl', ['unload', '-w', t.filePath], { stdio: 'ignore' }); } catch {}
+      fs.unlinkSync(t.filePath);
+      removed = true;
+    }
+    return removed;
+  }
+
+  if (t.filePath && fs.existsSync(t.filePath)) {
+    try { execFileSync('systemctl', ['--user', 'disable', 'omnidesk.service'], { stdio: 'ignore' }); } catch {}
+    fs.unlinkSync(t.filePath);
+    try { execFileSync('systemctl', ['--user', 'daemon-reload'], { stdio: 'ignore' }); } catch {}
+    removed = true;
+  }
+  try {
+    const curCron = execFileSync('crontab', ['-l'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
+    if (curCron.includes('# OmniDesk-AutoStart')) {
+      const kept = curCron.split(/\r?\n/).filter(l => !l.includes('# OmniDesk-AutoStart')).join('\n').trim();
+      execFileSync('crontab', ['-'], { input: kept ? kept + '\n' : '', encoding: 'utf8' });
+      removed = true;
+    }
+  } catch {}
+  return removed;
+}
+
+function handleAutostartCli(action) {
+  const t = getAutostartTarget();
+
+  if (action === 'status') {
+    process.exit(isAutostartInstalled() ? 0 : 1);
+  }
+
+  if (action === 'uninstall') {
+    const removed = uninstallAutostart();
+    console.log(removed ? '[开机自启] 已成功取消 OmniDesk 开机自动启动。' : '[开机自启] 当前未注册开机自动启动。');
+    process.exit(0);
+  }
+
+  if (action === 'install') {
+    try {
+      const targetLoc = installAutostart();
+      console.log('[开机自启] 注册成功！下次开机将自动在后台静默启动服务（不弹出浏览器）。');
+      console.log(`[开机自启] 配置位置: ${targetLoc}`);
+    } catch (err) {
+      console.error(`[开机自启] 注册失败: ${err.message}`);
+      process.exit(1);
+    }
     if (process.argv.includes('--install-autostart')) process.exit(0);
     return;
   }
 
   if (action === 'prompt') {
-    if (fs.existsSync(vbsPath)) {
-      console.log('[开机自启] 已注册（开机自动静默启动服务；如需管理或取消请双击 autostart.bat）');
+    if (isAutostartInstalled()) {
+      console.log(`[开机自启] 已注册（开机自动静默启动服务；如需管理或取消请运行 ${t.hintScript}）`);
+      process.exit(0);
+    }
+    if (!process.stdin.isTTY) {
       process.exit(0);
     }
     const readline = require('readline');
@@ -4523,7 +4903,7 @@ function handleAutostartCli(action) {
     const readline = require('readline');
     const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
     const showMenu = () => {
-      const installed = fs.existsSync(vbsPath);
+      const installed = isAutostartInstalled();
       console.log('\n==================================================');
       console.log('        OmniDesk 开机自动启动管理工具');
       console.log('==================================================');
@@ -4537,16 +4917,18 @@ function handleAutostartCli(action) {
         const c = String(ans || '').trim();
         if (c === '1') {
           console.log('');
-          handleAutostartCli('install');
+          try {
+            const targetLoc = installAutostart();
+            console.log('[开机自启] 注册成功！下次开机将自动在后台静默启动服务（不弹出浏览器）。');
+            console.log(`[开机自启] 配置位置: ${targetLoc}`);
+          } catch (err) {
+            console.error(`[开机自启] 注册失败: ${err.message}`);
+          }
           showMenu();
         } else if (c === '2') {
           console.log('');
-          if (fs.existsSync(vbsPath)) {
-            fs.unlinkSync(vbsPath);
-            console.log('[开机自启] 已成功取消 OmniDesk 开机自动启动。');
-          } else {
-            console.log('[开机自启] 当前未注册开机自动启动。');
-          }
+          const removed = uninstallAutostart();
+          console.log(removed ? '[开机自启] 已成功取消 OmniDesk 开机自动启动。' : '[开机自启] 当前未注册开机自动启动。');
           showMenu();
         } else if (c === '0') {
           rl.close();
