@@ -28,6 +28,16 @@ const ASSETS_FILE = path.join(DATA_DIR, 'assets.json');
 const SETTINGS_FILE = path.join(DATA_DIR, 'settings.json');
 const MEMOS_FILE = path.join(DATA_DIR, 'memos.json');
 const REMINDERS_FILE = path.join(DATA_DIR, 'reminders.json');
+const BOOKMARKS_FILE = path.join(DATA_DIR, 'bookmarks.json');
+
+const DEFAULT_BOOKMARKS = [
+  { id: 'bm_github', name: 'GitHub', url: 'https://github.com', desc: '代码托管与开源社区' },
+  { id: 'bm_deepseek', name: 'DeepSeek', url: 'https://chat.deepseek.com', desc: '深度求索 AI 对话' },
+  { id: 'bm_fish', name: 'Fish Audio', url: 'https://fish.audio', desc: '语音合成与语音识别' },
+  { id: 'bm_openrouter', name: 'OpenRouter', url: 'https://openrouter.ai', desc: '多模型统一 API 网关' },
+  { id: 'bm_bilibili', name: 'Bilibili', url: 'https://www.bilibili.com', desc: '技术教程与视频' },
+  { id: 'bm_google', name: 'Google', url: 'https://www.google.com', desc: '搜索引擎' }
+];
 const UPLOADS_DIR = path.join(DATA_DIR, 'uploads');
 const MEMO_FILES_DIR = path.join(DATA_DIR, 'memo-files');
 const LOGS_DIR = path.join(ROOT_DIR, 'logs');
@@ -210,6 +220,13 @@ function readSettings() {
   const defaults = {
     assistantModelId: '',
     imageSearchUseProxy: false,
+    home: {
+      city: '北京',
+      commuteStart: '09:00',
+      commuteEnd: '18:00',
+      aiTodoEnabled: true,
+      aiCommuteAdviceEnabled: true
+    },
     vault: {
       enabled: false,
       salt: '',
@@ -224,11 +241,20 @@ function readSettings() {
     return {
       ...defaults,
       ...parsed,
+      home: { ...defaults.home, ...(parsed.home && typeof parsed.home === 'object' ? parsed.home : {}) },
       vault: { ...defaults.vault, ...(parsed.vault && typeof parsed.vault === 'object' ? parsed.vault : {}) }
     };
   } catch (_) {
     return defaults;
   }
+}
+
+function readBookmarks() {
+  if (!fs.existsSync(BOOKMARKS_FILE)) {
+    writeJsonArrayFile(BOOKMARKS_FILE, DEFAULT_BOOKMARKS);
+    return [...DEFAULT_BOOKMARKS];
+  }
+  return readJsonArrayFile(BOOKMARKS_FILE);
 }
 
 function writeSettings(settings) {
@@ -1171,19 +1197,19 @@ function extractJsonObjectFromText(rawText) {
   }
 }
 
-// AI 助手结构化提取（支持 model / vpn / software / asset 四个模块）
-async function callAssistantExtract(target, inputText, overrideModelId = '') {
-  const settings = readSettings();
-  const modelId = overrideModelId || settings.assistantModelId;
-  if (!modelId) {
-    throw new Error('请先在左侧「配置管理」中选择一个已有的对话模型作为 AI 助手');
-  }
-  let model = readModels().find(m => m.id === modelId);
-  if (!model) {
-    throw new Error('已配置的 AI 助手模型不存在，请在「配置管理」重新选择');
-  }
+function isLockedPlaceholderStr(val) {
+  const s = String(val || '');
+  return s === LOCKED_PLACEHOLDER || s.includes('已锁定') || s.includes('••••••');
+}
+
+// 仅服务端使用：提取指定模型（含所属服务商）的明文运行快照，供全局 AI 助手在金库锁定时免密后台运行
+function buildAssistantRuntimeSnapshot(modelId) {
+  const mid = String(modelId || '').trim();
+  if (!mid) return null;
+  let model = readModels().find(m => m.id === mid);
+  if (!model) return null;
   if (isVaultEnabled()) {
-    if (!isVaultUnlocked()) throw new Error('加密金库已锁定，请先输入主密码解锁后再使用 AI 助手');
+    if (!isVaultUnlocked()) return null;
     model = decryptRecordFromDisk(model, MODEL_SENSITIVE_FIELDS, vaultRuntime.key);
   }
   if (model.providerId) {
@@ -1193,9 +1219,56 @@ async function callAssistantExtract(target, inputText, overrideModelId = '') {
       model = hydrateModelWithProvider(model, prov);
     }
   }
-  if (model.isDemo) {
-    throw new Error('演示模型无法执行真实 AI 提取，请在「配置管理」选择真实可用的对话模型');
+  return {
+    modelId: model.id,
+    displayName: model.displayName || model.modelName,
+    modelName: model.modelName,
+    baseUrl: model.baseUrl,
+    apiKey: model.apiKey,
+    protocol: resolveProtocol(model.protocol, model.baseUrl),
+    endpoints: sanitizeEndpointsMap(model.endpoints),
+    useProxy: Boolean(model.useProxy),
+    isDemo: Boolean(model.isDemo),
+    updatedAt: Date.now()
+  };
+}
+
+// 下发给前端的配置视图：严格剥离服务端托管的 assistantRuntime，确保 F12 零明文泄露
+function prepareSettingsForClient(settings) {
+  const s = settings || readSettings();
+  const { assistantRuntime, ...safe } = s;
+  return {
+    ...safe,
+    assistantReady: Boolean(assistantRuntime && assistantRuntime.modelId === s.assistantModelId && assistantRuntime.apiKey)
+  };
+}
+
+// 同步更新全局 AI 助手托管凭证（当该模型或其所属服务商被编辑/删除时调用）
+function syncAssistantRuntimeIfNeeded(changedModelId = '', changedProviderId = '', deletedModelId = '') {
+  const s = readSettings();
+  if (!s.assistantModelId) return;
+  if (deletedModelId && s.assistantModelId === deletedModelId) {
+    s.assistantModelId = '';
+    delete s.assistantRuntime;
+    writeSettings(s);
+    return;
   }
+  const targetModel = readModels().find(m => m.id === s.assistantModelId);
+  if (!targetModel) return;
+  const affected = (changedModelId && changedModelId === s.assistantModelId) ||
+    (changedProviderId && targetModel.providerId === changedProviderId);
+  if (affected && (!isVaultEnabled() || isVaultUnlocked())) {
+    const snap = buildAssistantRuntimeSnapshot(s.assistantModelId);
+    if (snap) {
+      s.assistantRuntime = snap;
+      writeSettings(s);
+    }
+  }
+}
+
+// AI 助手结构化提取（支持 model / vpn / software / asset 四个模块）
+async function callAssistantExtract(target, inputText, overrideModelId = '') {
+  const model = resolveAssistantModelOrThrow('AI 智能填表', overrideModelId);
 
   const today = getLocalDateStr();
   const schemas = {
@@ -1318,29 +1391,7 @@ async function callAssistantExtract(target, inputText, overrideModelId = '') {
 
 // 随手记 AI 优化输入（润色整理 / 转待办 / 精简要点 / 推荐标签）
 async function callAssistantOptimizeMemo(inputText, mode = 'polish') {
-  const settings = readSettings();
-  const modelId = settings.assistantModelId;
-  if (!modelId) {
-    throw new Error('请先在左侧「配置管理」中选择一个可用的对话模型作为 AI 助手');
-  }
-  let model = readModels().find(m => m.id === modelId);
-  if (!model) {
-    throw new Error('已配置的 AI 助手模型不存在，请在「配置管理」重新选择');
-  }
-  if (isVaultEnabled()) {
-    if (!isVaultUnlocked()) throw new Error('加密金库已锁定，请先输入主密码解锁后再使用 AI 助手');
-    model = decryptRecordFromDisk(model, MODEL_SENSITIVE_FIELDS, vaultRuntime.key);
-  }
-  if (model.providerId) {
-    let prov = readProviders().find(p => p.id === model.providerId);
-    if (prov) {
-      if (isVaultEnabled()) prov = decryptRecordFromDisk(prov, PROVIDER_SENSITIVE_FIELDS, vaultRuntime.key);
-      model = hydrateModelWithProvider(model, prov);
-    }
-  }
-  if (model.isDemo) {
-    throw new Error('演示模型无法执行真实 AI 优化，请在「配置管理」选择真实对话模型');
-  }
+  const model = resolveAssistantModelOrThrow('随手记 AI 优化');
 
   const modePrompts = {
     polish: '请帮我润色并整理下面这段随手记：保持原意与个人口吻，理顺表达使其更清晰简洁；如果里面包含待办/计划，整理为 Markdown 的 "- [ ] 事项" 格式；最后在末尾补充 1~3 个贴切的 #标签。只输出整理后的正文，不要额外客套话。',
@@ -1470,10 +1521,218 @@ async function downloadImageToUploads(imageUrl, useProxy = false) {
   return { url: `/api/uploads/${fileName}`, fileName, sizeKB: Math.round(resp.buffer.length / 1024) };
 }
 
-// 随手记 AI 提醒意图识别：判断文本是否包含定时提醒任务，并提取精确触发时间
-async function callAssistantDetectReminder(inputText) {
+// ==================== 主页天气（Open-Meteo 免 Key + 通勤时段 + 30 分钟缓存） ====================
+const weatherCacheMap = new Map();
+const WEATHER_CACHE_TTL_MS = 30 * 60 * 1000;
+
+function wmoWeatherInfo(code) {
+  const c = Number(code);
+  if (c === 0) return { label: '晴朗', icon: '☀️' };
+  if (c === 1) return { label: '大致晴朗', icon: '🌤️' };
+  if (c === 2) return { label: '局部多云', icon: '⛅' };
+  if (c === 3) return { label: '阴天', icon: '☁️' };
+  if (c === 45 || c === 48) return { label: '有雾', icon: '🌫️' };
+  if (c >= 51 && c <= 57) return { label: '毛毛雨', icon: '🌦️' };
+  if (c >= 61 && c <= 65) return { label: c >= 65 ? '大雨' : c >= 63 ? '中雨' : '小雨', icon: '🌧️' };
+  if (c === 66 || c === 67) return { label: '冻雨', icon: '🌨️' };
+  if (c >= 71 && c <= 77) return { label: c >= 75 ? '大雪' : '降雪', icon: '❄️' };
+  if (c >= 80 && c <= 82) return { label: '阵雨', icon: '🌦️' };
+  if (c === 85 || c === 86) return { label: '阵雪', icon: '🌨️' };
+  if (c >= 95) return { label: '雷阵雨', icon: '⛈️' };
+  return { label: '多云', icon: '⛅' };
+}
+
+async function fetchJsonWithProxyFallback(url, preferProxy = false) {
+  const tryOnce = async (useProxy) => {
+    const resp = await httpRequestBuffer(url, {
+      method: 'GET',
+      headers: { 'User-Agent': 'OmniDesk/1.0', Accept: 'application/json' },
+      useProxy,
+      timeoutMs: 12000
+    });
+    if (resp.status < 200 || resp.status >= 300) {
+      throw new Error(`HTTP ${resp.status}`);
+    }
+    return JSON.parse(resp.buffer.toString('utf8'));
+  };
+  try {
+    return await tryOnce(preferProxy);
+  } catch (err) {
+    const hasProxy = Boolean(getSystemProxyUrl(true));
+    if (hasProxy) {
+      return await tryOnce(!preferProxy);
+    }
+    throw err;
+  }
+}
+
+function parseHourMinute(hhmm, fallbackHour) {
+  const m = String(hhmm || '').match(/^(\d{1,2}):(\d{2})$/);
+  if (!m) return { hour: fallbackHour, min: 0 };
+  const h = Math.max(0, Math.min(23, Number(m[1])));
+  const min = Math.max(0, Math.min(59, Number(m[2])));
+  return { hour: h, min };
+}
+
+function extractHourlyWindow(hourly, dateStr, startHour, endHour, labelTitle) {
+  const times = Array.isArray(hourly?.time) ? hourly.time : [];
+  const temps = hourly?.temperature_2m || [];
+  const feels = hourly?.apparent_temperature || [];
+  const precips = hourly?.precipitation_probability || [];
+  const codes = hourly?.weather_code || [];
+  const winds = hourly?.wind_speed_10m || [];
+
+  const pad2 = n => String(n).padStart(2, '0');
+  const h1 = Math.max(0, Math.min(23, startHour));
+  const h2 = Math.max(0, Math.min(23, endHour));
+  const targetPrefix1 = `${dateStr}T${pad2(h1)}:00`;
+  const targetPrefix2 = `${dateStr}T${pad2(h2)}:00`;
+
+  const idx1 = times.indexOf(targetPrefix1);
+  const idx2 = times.indexOf(targetPrefix2);
+  const picks = [idx1, idx2].filter(i => i >= 0);
+  if (!picks.length) return null;
+
+  const avg = (arr) => {
+    const vals = picks.map(i => Number(arr[i])).filter(v => !Number.isNaN(v));
+    return vals.length ? +(vals.reduce((a, b) => a + b, 0) / vals.length).toFixed(1) : null;
+  };
+  const maxVal = (arr) => {
+    const vals = picks.map(i => Number(arr[i])).filter(v => !Number.isNaN(v));
+    return vals.length ? Math.max(...vals) : 0;
+  };
+  const primaryIdx = picks[0];
+  const wmo = wmoWeatherInfo(codes[primaryIdx]);
+
+  return {
+    title: labelTitle,
+    timeRange: `${pad2(h1)}:00 ~ ${pad2(Math.min(23, h1 + 1))}:00`,
+    date: dateStr,
+    temp: avg(temps),
+    apparentTemp: avg(feels),
+    precipProb: Math.round(maxVal(precips)),
+    windSpeed: avg(winds),
+    weatherLabel: wmo.label,
+    weatherIcon: wmo.icon
+  };
+}
+
+// 内置中国主流城市精确经纬度速查表（0ms 命中，跳过海外地理编码请求，极大提速）
+const CN_CITY_COORDS = {
+  北京: { name: '北京', latitude: 39.9042, longitude: 116.4074, admin1: '北京市' },
+  上海: { name: '上海', latitude: 31.2304, longitude: 121.4737, admin1: '上海市' },
+  广州: { name: '广州', latitude: 23.1291, longitude: 113.2644, admin1: '广东省' },
+  深圳: { name: '深圳', latitude: 22.5431, longitude: 114.0579, admin1: '广东省' },
+  杭州: { name: '杭州', latitude: 30.2741, longitude: 120.1551, admin1: '浙江省' },
+  南京: { name: '南京', latitude: 32.0603, longitude: 118.7969, admin1: '江苏省' },
+  苏州: { name: '苏州', latitude: 31.2989, longitude: 120.5853, admin1: '江苏省' },
+  成都: { name: '成都', latitude: 30.5728, longitude: 104.0668, admin1: '四川省' },
+  重庆: { name: '重庆', latitude: 29.5630, longitude: 106.5516, admin1: '重庆市' },
+  武汉: { name: '武汉', latitude: 30.5928, longitude: 114.3055, admin1: '湖北省' },
+  西安: { name: '西安', latitude: 34.3416, longitude: 108.9398, admin1: '陕西省' },
+  天津: { name: '天津', latitude: 39.3434, longitude: 117.3616, admin1: '天津市' },
+  郑州: { name: '郑州', latitude: 34.7466, longitude: 113.6253, admin1: '河南省' },
+  长沙: { name: '长沙', latitude: 28.2282, longitude: 112.9388, admin1: '湖南省' },
+  青岛: { name: '青岛', latitude: 36.0671, longitude: 120.3826, admin1: '山东省' },
+  大连: { name: '大连', latitude: 38.9140, longitude: 121.6147, admin1: '辽宁省' },
+  厦门: { name: '厦门', latitude: 24.4798, longitude: 118.0894, admin1: '福建省' },
+  宁波: { name: '宁波', latitude: 29.8683, longitude: 121.5440, admin1: '浙江省' },
+  无锡: { name: '无锡', latitude: 31.4912, longitude: 120.3119, admin1: '江苏省' },
+  合肥: { name: '合肥', latitude: 31.8206, longitude: 117.2272, admin1: '安徽省' },
+  福州: { name: '福州', latitude: 26.0745, longitude: 119.2965, admin1: '福建省' },
+  济南: { name: '济南', latitude: 36.6512, longitude: 117.1201, admin1: '山东省' },
+  哈尔滨: { name: '哈尔滨', latitude: 45.8038, longitude: 126.5349, admin1: '黑龙江省' },
+  长春: { name: '长春', latitude: 43.8171, longitude: 125.3235, admin1: '吉林省' },
+  沈阳: { name: '沈阳', latitude: 41.8057, longitude: 123.4315, admin1: '辽宁省' },
+  昆明: { name: '昆明', latitude: 24.8801, longitude: 102.8329, admin1: '云南省' },
+  贵阳: { name: '贵阳', latitude: 26.6470, longitude: 106.6302, admin1: '贵州省' },
+  南宁: { name: '南宁', latitude: 22.8170, longitude: 108.3665, admin1: '广西' },
+  海口: { name: '海口', latitude: 20.0440, longitude: 110.1999, admin1: '海南省' },
+  太原: { name: '太原', latitude: 37.8706, longitude: 112.5489, admin1: '山西省' },
+  石家庄: { name: '石家庄', latitude: 38.0428, longitude: 114.5149, admin1: '河北省' },
+  南昌: { name: '南昌', latitude: 28.6820, longitude: 115.8579, admin1: '江西省' },
+  兰州: { name: '兰州', latitude: 36.0611, longitude: 103.8343, admin1: '甘肃省' },
+  乌鲁木齐: { name: '乌鲁木齐', latitude: 43.8256, longitude: 87.6168, admin1: '新疆' },
+  香港: { name: '香港', latitude: 22.3193, longitude: 114.1694, admin1: '香港' },
+  台北: { name: '台北', latitude: 25.0330, longitude: 121.5654, admin1: '台湾' }
+};
+
+async function fetchHomeWeather(city, commuteStart = '09:00', commuteEnd = '18:00', force = false) {
+  const cleanCity = String(city || '北京').trim().replace(/市$/, '') || '北京';
+  const cacheKey = `${cleanCity}||${commuteStart}||${commuteEnd}`;
+  const cached = weatherCacheMap.get(cacheKey);
+  if (!force && cached && (Date.now() - cached.fetchedAt) < WEATHER_CACHE_TTL_MS) {
+    return cached.data;
+  }
+
+  // Open-Meteo 位于海外：检测到已开启系统代理时优先走代理（失败自动回退直连），避免国内直连白等 12s 超时
+  const hasSystemProxy = Boolean(getSystemProxyUrl(true));
+  const preferProxy = hasSystemProxy || Boolean(readSettings().imageSearchUseProxy);
+
+  let loc = CN_CITY_COORDS[cleanCity] || null;
+  if (!loc) {
+    const geoUrl = `https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(cleanCity)}&count=1&language=zh&format=json`;
+    const geo = await fetchJsonWithProxyFallback(geoUrl, preferProxy);
+    loc = geo?.results?.[0];
+  }
+  if (!loc) {
+    throw new Error(`未找到城市「${cleanCity}」，请尝试输入标准城市名（如 北京 / 上海 / 深圳）`);
+  }
+
+  const fcUrl = `https://api.open-meteo.com/v1/forecast?latitude=${loc.latitude}&longitude=${loc.longitude}&current=temperature_2m,relative_humidity_2m,apparent_temperature,weather_code,wind_speed_10m&hourly=temperature_2m,apparent_temperature,precipitation_probability,weather_code,wind_speed_10m&daily=temperature_2m_max,temperature_2m_min&timezone=auto&forecast_days=2`;
+  const fc = await fetchJsonWithProxyFallback(fcUrl, preferProxy);
+  const cur = fc?.current || {};
+  const curWmo = wmoWeatherInfo(cur.weather_code);
+  const todayStr = fc?.daily?.time?.[0] || getLocalDateStr();
+  const tomorrowStr = fc?.daily?.time?.[1] || getLocalDateStr(new Date(Date.now() + 86400000));
+
+  const endHM = parseHourMinute(commuteEnd, 18);
+  const startHM = parseHourMinute(commuteStart, 9);
+  const morningStartHour = Math.max(0, startHM.hour - 1);
+
+  const eveningWindow = extractHourlyWindow(
+    fc.hourly,
+    todayStr,
+    endHM.hour,
+    Math.min(23, endHM.hour + 1),
+    `今日下班 (${commuteEnd} 后1小时)`
+  );
+  const tomorrowMorningWindow = extractHourlyWindow(
+    fc.hourly,
+    tomorrowStr,
+    morningStartHour,
+    startHM.hour,
+    `明日上班 (${commuteStart} 前1小时)`
+  );
+
+  const data = {
+    city: loc.name || cleanCity,
+    admin: loc.admin1 || loc.country || '',
+    commuteStart,
+    commuteEnd,
+    current: {
+      temp: cur.temperature_2m !== undefined ? +Number(cur.temperature_2m).toFixed(1) : null,
+      apparentTemp: cur.apparent_temperature !== undefined ? +Number(cur.apparent_temperature).toFixed(1) : null,
+      humidity: cur.relative_humidity_2m ?? null,
+      windSpeed: cur.wind_speed_10m !== undefined ? +Number(cur.wind_speed_10m).toFixed(1) : null,
+      weatherLabel: curWmo.label,
+      weatherIcon: curWmo.icon,
+      tempMax: fc?.daily?.temperature_2m_max?.[0] ?? null,
+      tempMin: fc?.daily?.temperature_2m_min?.[0] ?? null
+    },
+    eveningWindow,
+    tomorrowMorningWindow,
+    updatedAt: Date.now()
+  };
+
+  weatherCacheMap.set(cacheKey, { fetchedAt: Date.now(), data });
+  return data;
+}
+
+// 获取已配置的全局 AI 助手模型（金库锁定时自动使用服务端托管的只读运行凭证，实现免密后台运行且前端零明文泄露）
+function resolveAssistantModelOrThrow(actionLabel = 'AI 分析', overrideModelId = '') {
   const settings = readSettings();
-  const modelId = settings.assistantModelId;
+  const modelId = overrideModelId || settings.assistantModelId;
   if (!modelId) {
     throw new Error('请先在左侧「配置管理」中选择一个可用的对话模型作为 AI 助手');
   }
@@ -1483,7 +1742,13 @@ async function callAssistantDetectReminder(inputText) {
   }
   if (isVaultEnabled()) {
     if (!isVaultUnlocked()) {
-      const err = new Error('加密金库已锁定，请先输入主密码解锁后再使用 AI 提醒分析');
+      // 金库锁定时：若目标正是全局 AI 助手且已存在服务端托管运行凭证，则免密直接运行
+      const rt = settings.assistantRuntime;
+      if (!overrideModelId && rt && rt.modelId === modelId && rt.baseUrl && rt.apiKey) {
+        if (rt.isDemo) throw new Error('演示模型无法执行真实 AI 分析，请在「配置管理」选择真实对话模型');
+        return rt;
+      }
+      const err = new Error(`请先解锁加密金库并在「配置管理」重新保存一次全局 AI 助手（保存后即可免密后台运行 ${actionLabel}）`);
       err.statusCode = 423;
       throw err;
     }
@@ -1499,6 +1764,223 @@ async function callAssistantDetectReminder(inputText) {
   if (model.isDemo) {
     throw new Error('演示模型无法执行真实 AI 分析，请在「配置管理」选择真实对话模型');
   }
+  // 顺手补齐服务端托管快照（针对升级前已配置过助手的用户，解锁调用一次后以后即可免密）
+  if (!overrideModelId && model.id === settings.assistantModelId && (!settings.assistantRuntime || settings.assistantRuntime.modelId !== model.id)) {
+    settings.assistantRuntime = {
+      modelId: model.id,
+      displayName: model.displayName || model.modelName,
+      modelName: model.modelName,
+      baseUrl: model.baseUrl,
+      apiKey: model.apiKey,
+      protocol: resolveProtocol(model.protocol, model.baseUrl),
+      endpoints: sanitizeEndpointsMap(model.endpoints),
+      useProxy: Boolean(model.useProxy),
+      isDemo: Boolean(model.isDemo),
+      updatedAt: Date.now()
+    };
+    writeSettings(settings);
+  }
+  return model;
+}
+
+// AI 通勤穿衣与出行建议
+async function callAssistantCommuteAdvice(weatherData) {
+  const model = resolveAssistantModelOrThrow('AI 通勤天气建议');
+  const systemPrompt = `你是一位贴心、精炼的个人天气与通勤出行顾问。
+请根据提供的城市当前天气、今日下班后 1 小时天气以及明日上班前 1 小时天气，给出实用具体的穿衣建议与出行提醒。
+严格只输出一个 JSON 对象，不要附加其他说明：
+{
+  "clothing": "穿衣建议（不超过45字，结合下班与明早温差给出具体穿着建议）",
+  "travel": "出行提醒（不超过45字，重点提醒带伞、防风、路滑或防晒）",
+  "summary": "一句温暖简短的总览（不超过25字）"
+}`;
+  const userText = JSON.stringify({
+    city: weatherData.city,
+    commuteStart: weatherData.commuteStart,
+    commuteEnd: weatherData.commuteEnd,
+    current: weatherData.current,
+    todayEveningCommute: weatherData.eveningWindow,
+    tomorrowMorningCommute: weatherData.tomorrowMorningWindow
+  });
+  const upstreamUrl = buildUpstreamUrl(model.baseUrl, '/chat/completions', {
+    protocol: model.protocol,
+    endpoints: model.endpoints
+  });
+  const startMs = Date.now();
+  const resp = await httpRequestBuffer(upstreamUrl, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${model.apiKey}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      model: model.modelName,
+      messages: [
+        { role: 'system', content: systemPrompt },
+        { role: 'user', content: userText }
+      ],
+      temperature: 0.3,
+      stream: false
+    }),
+    useProxy: Boolean(model.useProxy),
+    timeoutMs: 35000
+  });
+  const text = resp.buffer.toString('utf8');
+  if (resp.status < 200 || resp.status >= 300) {
+    throw new Error(`AI 接口返回 HTTP ${resp.status}: ${text.slice(0, 200)}`);
+  }
+  const data = JSON.parse(text);
+  let content = String(data?.choices?.[0]?.message?.content || '').trim();
+  content = content.replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
+  const parsed = extractJsonObjectFromText(content);
+  return {
+    clothing: String(parsed?.clothing || '').trim(),
+    travel: String(parsed?.travel || '').trim(),
+    summary: String(parsed?.summary || '').trim(),
+    modelName: model.displayName,
+    ms: Date.now() - startMs,
+    generatedAt: Date.now()
+  };
+}
+
+// AI 分析近 7 天随手记，提取未完成待办事项
+async function callAssistantMemoTodos(days = 7) {
+  const model = resolveAssistantModelOrThrow('AI 随手记待办分析');
+  const allMemos = readJsonArrayFile(MEMOS_FILE);
+  const cutoffMs = Date.now() - Math.max(1, Number(days) || 7) * 86400000;
+  const recent = allMemos.filter(m => {
+    const t = m.createdAt || new Date(`${m.date || ''}T00:00:00`).getTime() || 0;
+    return t >= cutoffMs;
+  }).slice(0, 40);
+
+  if (!recent.length) {
+    return { todos: [], summary: '最近 7 天暂无随手记记录', modelName: model.displayName, ms: 0, generatedAt: Date.now() };
+  }
+
+  const now = new Date();
+  const pad2 = n => String(n).padStart(2, '0');
+  const nowStr = `${now.getFullYear()}-${pad2(now.getMonth() + 1)}-${pad2(now.getDate())} ${pad2(now.getHours())}:${pad2(now.getMinutes())}`;
+  const memoDigest = recent.map(m => `[${m.date}] ${String(m.content || '').slice(0, 300)}`).join('\n---\n');
+
+  const systemPrompt = `你是一位高效的个人工作台助理。当前本地时间是 ${nowStr}。
+请阅读用户最近 7 天的随手记，找出其中尚未完成、需要办理的待办事项或隐含任务（已打勾 - [x] 或明确表示已完成的不要列出）。
+严格只输出一个 JSON 对象：
+{
+  "summary": "一句简短总结（如：近7天共梳理出3项待办，其中1项较紧急）",
+  "todos": [
+    {
+      "title": "待办事项标题（简洁明确，不超过24字）",
+      "detail": "来源日期或补充说明（不超过40字）",
+      "priority": "high|medium|low",
+      "suggestedRemindAt": "建议提醒时间 YYYY-MM-DDTHH:mm（若无明确时间可留空）"
+    }
+  ]
+}`;
+
+  const upstreamUrl = buildUpstreamUrl(model.baseUrl, '/chat/completions', {
+    protocol: model.protocol,
+    endpoints: model.endpoints
+  });
+  const startMs = Date.now();
+  const resp = await httpRequestBuffer(upstreamUrl, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${model.apiKey}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      model: model.modelName,
+      messages: [
+        { role: 'system', content: systemPrompt },
+        { role: 'user', content: memoDigest.slice(0, 8000) }
+      ],
+      temperature: 0.2,
+      stream: false
+    }),
+    useProxy: Boolean(model.useProxy),
+    timeoutMs: 40000
+  });
+  const text = resp.buffer.toString('utf8');
+  if (resp.status < 200 || resp.status >= 300) {
+    throw new Error(`AI 接口返回 HTTP ${resp.status}: ${text.slice(0, 200)}`);
+  }
+  const data = JSON.parse(text);
+  let content = String(data?.choices?.[0]?.message?.content || '').trim();
+  content = content.replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
+  const parsed = extractJsonObjectFromText(content);
+  const todos = Array.isArray(parsed?.todos)
+    ? parsed.todos.slice(0, 12).map(t => ({
+        title: String(t?.title || '').trim(),
+        detail: String(t?.detail || '').trim(),
+        priority: ['high', 'medium', 'low'].includes(t?.priority) ? t.priority : 'medium',
+        suggestedRemindAt: String(t?.suggestedRemindAt || '').trim()
+      })).filter(t => t.title)
+    : [];
+  writeAppLog('INFO', 'AI_HOME_TODOS', `AI 分析近7天随手记待办完成 (${todos.length} 项)`, { model: model.displayName, ms: Date.now() - startMs });
+  return {
+    todos,
+    summary: String(parsed?.summary || `近 7 天梳理出 ${todos.length} 项待办`).trim(),
+    modelName: model.displayName,
+    ms: Date.now() - startMs,
+    generatedAt: Date.now()
+  };
+}
+
+// 聚合主页全局状态与 15 天内到期预警（仅返回非敏感展示字段，严防泄露 Key/密码）
+function buildHomeSummary() {
+  const models = readModels();
+  const vpns = readVpnSubs();
+  const sws = readJsonArrayFile(SOFTWARE_FILE);
+  const assets = readJsonArrayFile(ASSETS_FILE);
+  const memos = readJsonArrayFile(MEMOS_FILE);
+  const reminders = readJsonArrayFile(REMINDERS_FILE);
+
+  const today = new Date(`${getLocalDateStr()}T00:00:00`).getTime();
+  const alerts = [];
+  const checkExpire = (name, expiresAt, moduleKey, moduleLabel) => {
+    if (!expiresAt) return;
+    const ms = new Date(`${expiresAt}T00:00:00`).getTime();
+    if (Number.isNaN(ms)) return;
+    const daysLeft = Math.round((ms - today) / 86400000);
+    if (daysLeft <= 15) {
+      alerts.push({ name, expiresAt, daysLeft, moduleKey, moduleLabel });
+    }
+  };
+  models.forEach(m => checkExpire(m.displayName || '未命名模型', m.expiresAt, 'models', '模型'));
+  vpns.forEach(v => checkExpire(v.airportName || v.accountLabel || 'VPN 订阅', v.expiresAt, 'vpn', 'VPN'));
+  sws.forEach(s => checkExpire(s.name || '软件订阅', s.nextBillingDate || s.expiresAt, 'software', '软件'));
+  alerts.sort((a, b) => a.daysLeft - b.daysLeft);
+
+  // 扫描最近 7 天随手记中原生未勾选的 - [ ] 待办
+  const cutoffMs = Date.now() - 7 * 86400000;
+  const nativeMemoTodos = [];
+  for (const m of memos) {
+    const t = m.createdAt || new Date(`${m.date || ''}T00:00:00`).getTime() || 0;
+    if (t < cutoffMs) continue;
+    const lines = String(m.content || '').split('\n');
+    lines.forEach((line, lineIdx) => {
+      const match = line.match(/^\s*[-*]\s*\[\s\]\s+(.+)$/);
+      if (match) {
+        nativeMemoTodos.push({
+          memoId: m.id,
+          lineIdx,
+          date: m.date,
+          text: match[1].trim()
+        });
+      }
+    });
+  }
+
+  return {
+    stats: {
+      modelsTotal: models.length,
+      modelsOnline: models.filter(m => m.status === 'online').length,
+      remindersPending: reminders.filter(r => r.status === 'pending').length,
+      memosTotal: memos.length,
+      assetsTotal: assets.length
+    },
+    alerts: alerts.slice(0, 10),
+    nativeMemoTodos: nativeMemoTodos.slice(0, 15)
+  };
+}
+
+// 随手记 AI 提醒意图识别：判断文本是否包含定时提醒任务，并提取精确触发时间
+async function callAssistantDetectReminder(inputText) {
+  const model = resolveAssistantModelOrThrow('AI 提醒分析');
 
   const now = new Date();
   const pad2 = n => String(n).padStart(2, '0');
@@ -1660,10 +2142,10 @@ function resolveUpstreamCredentials(meta) {
         ...sanitizeEndpointsMap(effective.endpoints),
         ...sanitizeEndpointsMap(meta.endpoints)
       };
-      const finalBase = normalizeBaseUrl(meta.baseUrl && meta.baseUrl !== LOCKED_PLACEHOLDER ? meta.baseUrl : effective.baseUrl);
+      const finalBase = normalizeBaseUrl(meta.baseUrl && !isLockedPlaceholderStr(meta.baseUrl) ? meta.baseUrl : effective.baseUrl);
       return {
         baseUrl: finalBase,
-        apiKey: (meta.apiKey && meta.apiKey !== LOCKED_PLACEHOLDER) ? meta.apiKey : effective.apiKey,
+        apiKey: (meta.apiKey && !isLockedPlaceholderStr(meta.apiKey)) ? meta.apiKey : effective.apiKey,
         modelName: effective.modelName,
         protocol: resolveProtocol(meta.protocol || effective.protocol, finalBase),
         endpoints: mergedEndpoints,
@@ -1676,10 +2158,10 @@ function resolveUpstreamCredentials(meta) {
   if (meta.providerId) {
     const prov = getDecryptedProviderById(meta.providerId);
     if (prov) {
-      const finalBase = normalizeBaseUrl(meta.baseUrl && meta.baseUrl !== LOCKED_PLACEHOLDER ? meta.baseUrl : prov.baseUrl);
+      const finalBase = normalizeBaseUrl(meta.baseUrl && !isLockedPlaceholderStr(meta.baseUrl) ? meta.baseUrl : prov.baseUrl);
       return {
         baseUrl: finalBase,
-        apiKey: (meta.apiKey && meta.apiKey !== LOCKED_PLACEHOLDER) ? meta.apiKey : prov.apiKey,
+        apiKey: (meta.apiKey && !isLockedPlaceholderStr(meta.apiKey)) ? meta.apiKey : prov.apiKey,
         protocol: resolveProtocol(meta.protocol || prov.protocol, finalBase),
         endpoints: {
           ...sanitizeEndpointsMap(prov.endpoints),
@@ -2152,6 +2634,7 @@ const server = http.createServer(async (req, res) => {
           ? encryptRecordForDisk(updated, PROVIDER_SENSITIVE_FIELDS, vaultRuntime.key)
           : updated;
         writeProviders(rawDiskProviders);
+        syncAssistantRuntimeIfNeeded('', updated.id, '');
         writeAppLog('INFO', 'PROVIDER', '更新服务商配置', { id: updated.id, name: updated.name, protocol: updated.protocol });
         return sendJson(res, 200, {
           provider: updated,
@@ -2370,6 +2853,7 @@ const server = http.createServer(async (req, res) => {
           ? encryptRecordForDisk(updated, MODEL_SENSITIVE_FIELDS, vaultRuntime.key)
           : updated;
         writeModels(rawDiskModels);
+        syncAssistantRuntimeIfNeeded(updated.id, '', '');
         const isPingOnly = Object.keys(patch).every(k => ['status', 'lastTtft', 'lastTps', 'lastError', 'lastChecked'].includes(k));
         writeAppLog('INFO', 'MODEL', isPingOnly ? '更新模型测活状态' : '编辑模型配置', {
           id: updated.id,
@@ -2389,6 +2873,7 @@ const server = http.createServer(async (req, res) => {
         const removed = rawDiskModels[idx];
         rawDiskModels.splice(idx, 1);
         writeModels(rawDiskModels);
+        syncAssistantRuntimeIfNeeded('', '', id);
         writeAppLog('INFO', 'MODEL', '删除模型配置', { id: removed.id, displayName: removed.displayName });
         return sendJson(res, 200, { ok: true, id });
       }
@@ -2679,24 +3164,60 @@ const server = http.createServer(async (req, res) => {
 
     // ==================== 系统配置管理 & AI 助手提取 & 搜图下载 ====================
     if (req.method === 'GET' && pathname === '/api/settings') {
-      return sendJson(res, 200, { settings: readSettings() });
+      return sendJson(res, 200, { settings: prepareSettingsForClient(readSettings()) });
     }
     if ((req.method === 'PUT' || req.method === 'POST') && pathname === '/api/settings') {
       const patch = await readJsonBody(req);
       const cur = readSettings();
+      const changingAssistant = patch.assistantModelId !== undefined &&
+        String(patch.assistantModelId || '').trim() !== String(cur.assistantModelId || '').trim();
+      const refreshingAssistant = patch.assistantModelId !== undefined &&
+        String(patch.assistantModelId || '').trim() !== '' &&
+        (!cur.assistantRuntime || cur.assistantRuntime.modelId !== String(patch.assistantModelId || '').trim());
+
+      // 切换或首次绑定全局 AI 助手时，若开启了加密金库则必须先解锁验证主密码
+      if ((changingAssistant || refreshingAssistant) && isVaultEnabled() && !isVaultUnlocked()) {
+        return sendJson(res, 423, { error: '切换或绑定全局 AI 助手模型需要先输入金库主密码验证' });
+      }
+
+      const nextAssistantId = patch.assistantModelId !== undefined
+        ? String(patch.assistantModelId || '').trim()
+        : cur.assistantModelId;
+      let nextRuntime = cur.assistantRuntime;
+      if (patch.assistantModelId !== undefined) {
+        if (!nextAssistantId) {
+          nextRuntime = undefined;
+        } else {
+          nextRuntime = buildAssistantRuntimeSnapshot(nextAssistantId) || undefined;
+        }
+      }
+
       const next = {
         ...cur,
-        ...(patch.assistantModelId !== undefined ? { assistantModelId: String(patch.assistantModelId || '').trim() } : {}),
+        ...(patch.assistantModelId !== undefined ? { assistantModelId: nextAssistantId } : {}),
         ...(patch.imageSearchUseProxy !== undefined ? { imageSearchUseProxy: Boolean(patch.imageSearchUseProxy) } : {}),
+        home: {
+          ...cur.home,
+          ...(patch.home && typeof patch.home === 'object' ? {
+            ...(patch.home.city !== undefined ? { city: String(patch.home.city || '北京').trim() || '北京' } : {}),
+            ...(patch.home.commuteStart !== undefined ? { commuteStart: String(patch.home.commuteStart || '09:00').trim() } : {}),
+            ...(patch.home.commuteEnd !== undefined ? { commuteEnd: String(patch.home.commuteEnd || '18:00').trim() } : {}),
+            ...(patch.home.aiTodoEnabled !== undefined ? { aiTodoEnabled: Boolean(patch.home.aiTodoEnabled) } : {}),
+            ...(patch.home.aiCommuteAdviceEnabled !== undefined ? { aiCommuteAdviceEnabled: Boolean(patch.home.aiCommuteAdviceEnabled) } : {})
+          } : {})
+        },
         vault: {
           ...cur.vault,
           ...(patch.vaultAutoLockSeconds !== undefined ? { autoLockSeconds: Math.max(10, Number(patch.vaultAutoLockSeconds) || 15) } : {})
         }
       };
+      if (nextRuntime) next.assistantRuntime = nextRuntime;
+      else delete next.assistantRuntime;
+
       writeSettings(next);
       if (patch.vaultAutoLockSeconds !== undefined && isVaultUnlocked()) touchVaultUnlock();
-      writeAppLog('INFO', 'SETTINGS', '更新系统配置', { assistantModelId: next.assistantModelId, imageSearchUseProxy: next.imageSearchUseProxy, autoLockSeconds: next.vault.autoLockSeconds });
-      return sendJson(res, 200, { settings: next });
+      writeAppLog('INFO', 'SETTINGS', '更新系统配置', { assistantModelId: next.assistantModelId, assistantReady: Boolean(next.assistantRuntime), imageSearchUseProxy: next.imageSearchUseProxy, autoLockSeconds: next.vault.autoLockSeconds });
+      return sendJson(res, 200, { settings: prepareSettingsForClient(next) });
     }
     if (req.method === 'POST' && pathname === '/api/ai/extract') {
       const body = await readJsonBody(req);
@@ -2735,6 +3256,91 @@ const server = http.createServer(async (req, res) => {
       } catch (err) {
         writeAppLog('ERROR', 'AI_REMINDER', err.message);
         return sendJson(res, err.statusCode || 502, { error: err.message });
+      }
+    }
+
+    // ==================== 主页：天气/通勤建议/7天待办洞察/常用网站/汇总 ====================
+    if (req.method === 'GET' && pathname === '/api/home/weather') {
+      const settings = readSettings();
+      const city = urlObj.searchParams.get('city') || settings.home?.city || '北京';
+      const commuteStart = urlObj.searchParams.get('commuteStart') || settings.home?.commuteStart || '09:00';
+      const commuteEnd = urlObj.searchParams.get('commuteEnd') || settings.home?.commuteEnd || '18:00';
+      const force = urlObj.searchParams.get('force') === '1';
+      try {
+        const weather = await fetchHomeWeather(city, commuteStart, commuteEnd, force);
+        return sendJson(res, 200, { weather });
+      } catch (err) {
+        writeAppLog('ERROR', 'WEATHER', err.message, { city });
+        return sendJson(res, 502, { error: err.message });
+      }
+    }
+    if (req.method === 'GET' && pathname === '/api/home/summary') {
+      return sendJson(res, 200, buildHomeSummary());
+    }
+    if (req.method === 'POST' && pathname === '/api/ai/commute-advice') {
+      const body = await readJsonBody(req);
+      if (!body || !body.weather) {
+        return sendJson(res, 400, { error: '缺少天气数据' });
+      }
+      try {
+        const advice = await callAssistantCommuteAdvice(body.weather);
+        return sendJson(res, 200, { advice });
+      } catch (err) {
+        writeAppLog('ERROR', 'AI_COMMUTE', err.message);
+        return sendJson(res, err.statusCode || 502, { error: err.message });
+      }
+    }
+    if (req.method === 'POST' && pathname === '/api/ai/memo-todos') {
+      const body = await readJsonBody(req);
+      try {
+        const result = await callAssistantMemoTodos(body?.days || 7);
+        return sendJson(res, 200, result);
+      } catch (err) {
+        writeAppLog('ERROR', 'AI_HOME_TODOS', err.message);
+        return sendJson(res, err.statusCode || 502, { error: err.message });
+      }
+    }
+    if (req.method === 'GET' && pathname === '/api/bookmarks') {
+      return sendJson(res, 200, { items: readBookmarks() });
+    }
+    if (req.method === 'POST' && pathname === '/api/bookmarks') {
+      const body = await readJsonBody(req);
+      const name = String(body.name || '').trim();
+      const url = normalizeBaseUrl(body.url || '');
+      if (!name || !url) return sendJson(res, 400, { error: '请填写网站名称与网址' });
+      const list = readBookmarks();
+      const item = {
+        id: `bm_${uid()}`,
+        name,
+        url,
+        desc: String(body.desc || '').trim()
+      };
+      list.push(item);
+      writeJsonArrayFile(BOOKMARKS_FILE, list);
+      return sendJson(res, 201, { item, items: list });
+    }
+    const bmMatch = pathname.match(/^\/api\/bookmarks\/([^/]+)$/);
+    if (bmMatch) {
+      const id = decodeURIComponent(bmMatch[1]);
+      const list = readBookmarks();
+      const idx = list.findIndex(b => b.id === id);
+      if (req.method === 'PUT' || req.method === 'PATCH') {
+        if (idx === -1) return sendJson(res, 404, { error: '书签不存在' });
+        const patch = await readJsonBody(req);
+        list[idx] = {
+          ...list[idx],
+          name: patch.name !== undefined ? (String(patch.name).trim() || list[idx].name) : list[idx].name,
+          url: patch.url !== undefined ? normalizeBaseUrl(patch.url) : list[idx].url,
+          desc: patch.desc !== undefined ? String(patch.desc).trim() : list[idx].desc
+        };
+        writeJsonArrayFile(BOOKMARKS_FILE, list);
+        return sendJson(res, 200, { item: list[idx], items: list });
+      }
+      if (req.method === 'DELETE') {
+        if (idx === -1) return sendJson(res, 404, { error: '书签不存在' });
+        list.splice(idx, 1);
+        writeJsonArrayFile(BOOKMARKS_FILE, list);
+        return sendJson(res, 200, { ok: true, id, items: list });
       }
     }
 

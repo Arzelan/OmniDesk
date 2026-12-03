@@ -13,7 +13,7 @@
   <div class="app-shell">
     <!-- ==================== 左侧功能侧栏 ==================== -->
     <aside class="app-sidebar" aria-label="功能模块导航">
-      <div class="sidebar-brand">
+      <div id="sidebar-brand-home" class="sidebar-brand" style="cursor:pointer;" title="返回工作台主页">
         <img src="/favicon.svg" alt="OmniDesk" width="34" height="34" style="border-radius:9px; flex-shrink:0;" />
         <div style="min-width:0;">
           <div class="sidebar-title truncate">OmniDesk</div>
@@ -23,7 +23,14 @@
 
       <nav id="sidebar-nav" class="sidebar-nav">
         <div class="sidebar-group-label">功能模块</div>
-        <button type="button" class="sidebar-item" data-module="models" data-active="true">
+        <button type="button" class="sidebar-item" data-module="home" data-active="true">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"></path>
+            <polyline points="9 22 9 12 15 12 15 22"></polyline>
+          </svg>
+          <span class="sidebar-item-text">工作台主页</span>
+        </button>
+        <button type="button" class="sidebar-item" data-module="models" data-active="false">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
             <path d="M12 2L2 7l10 5 10-5-10-5z"></path>
             <path d="M2 17l10 5 10-5"></path>
@@ -101,7 +108,11 @@
       <header class="topbar">
         <div class="topbar-inner">
           <div class="row" style="min-width:0; gap:10px;">
-            <nav id="main-nav" class="nav-wrap" aria-label="模型管理子导航">
+            <div id="home-topbar-title" class="row" style="gap:8px;">
+              <strong style="font-size:15px;">工作台主页</strong>
+              <span class="text-xs text-muted">个人驾驶舱 · 通勤天气与穿衣建议 · 快捷导航 · AI 待办洞察</span>
+            </div>
+            <nav id="main-nav" class="nav-wrap hidden" aria-label="模型管理子导航">
               <button data-tab="models" data-active="true" class="tab-btn">
                 模型库 <span id="nav-count" class="badge-count">0</span>
               </button>
@@ -154,8 +165,146 @@
       </header>
 
       <main class="container">
+    <!-- ==================== MODULE 0: 工作台主页 (HOME DASHBOARD) ==================== -->
+    <section id="view-home" class="section">
+      <!-- 顶部 Hero：左侧时钟与农历 + 右侧天气与通勤穿衣建议 -->
+      <div class="home-hero-grid">
+        <div class="card home-clock-card">
+          <div class="row-between" style="align-items:flex-start; gap:8px;">
+            <div>
+              <div id="home-greeting" class="home-greeting">你好，欢迎回到 OmniDesk</div>
+              <div id="home-clock-time" class="home-clock-time mono tabular">--:--:--</div>
+            </div>
+            <div class="row" style="gap:6px;">
+              <button type="button" id="btn-home-quick-memo" class="btn btn-secondary btn-xs">⚡ 速记一笔</button>
+              <button type="button" id="btn-home-quick-rem" class="btn btn-primary btn-xs">⏰ 新建提醒</button>
+            </div>
+          </div>
+          <div class="home-date-row">
+            <span id="home-solar-date" class="home-date-pill">--</span>
+            <span id="home-lunar-date" class="home-date-pill is-lunar">--</span>
+          </div>
+          <div id="home-kpi-strip" class="home-kpi-strip">
+            <button type="button" class="home-kpi-item" data-jump-module="models">
+              <span class="text-xs text-muted">在线模型</span>
+              <strong id="home-kpi-models" class="mono tabular">--</strong>
+            </button>
+            <button type="button" class="home-kpi-item" data-jump-module="reminders">
+              <span class="text-xs text-muted">待触发提醒</span>
+              <strong id="home-kpi-reminders" class="mono tabular">--</strong>
+            </button>
+            <button type="button" class="home-kpi-item" data-jump-module="memos">
+              <span class="text-xs text-muted">随手记</span>
+              <strong id="home-kpi-memos" class="mono tabular">--</strong>
+            </button>
+            <button type="button" class="home-kpi-item" data-jump-module="assets">
+              <span class="text-xs text-muted">物品展台</span>
+              <strong id="home-kpi-assets" class="mono tabular">--</strong>
+            </button>
+          </div>
+        </div>
+
+        <div class="card home-weather-card">
+          <div class="row-between" style="gap:8px; flex-wrap:wrap;">
+            <div class="row" style="gap:6px; align-items:center;">
+              <span id="home-weather-icon" style="font-size:22px; line-height:1;">⛅</span>
+              <div>
+                <div class="row" style="gap:6px; align-items:baseline;">
+                  <strong id="home-weather-city" style="font-size:15px;">北京</strong>
+                  <span id="home-weather-temp" class="mono tabular" style="font-size:20px; font-weight:700; color:var(--accent);">--°C</span>
+                  <span id="home-weather-desc" class="text-xs text-muted">加载中...</span>
+                </div>
+                <div id="home-weather-sub" class="text-xs text-muted tabular">体感 --°C · 今日 --°C ~ --°C</div>
+              </div>
+            </div>
+            <div class="row" style="gap:5px;">
+              <button type="button" id="btn-home-weather-cfg" class="btn btn-outline btn-xs" title="配置城市与上下班时间">⚙ 地点/通勤</button>
+              <button type="button" id="btn-home-weather-refresh" class="btn btn-outline btn-xs" title="刷新天气">↻</button>
+            </div>
+          </div>
+
+          <div id="home-commute-windows" class="home-commute-grid">
+            <div class="home-commute-box">
+              <div class="text-xs text-muted">今日下班时段</div>
+              <div class="text-xs mono">等待天气数据...</div>
+            </div>
+            <div class="home-commute-box">
+              <div class="text-xs text-muted">明日上班时段</div>
+              <div class="text-xs mono">等待天气数据...</div>
+            </div>
+          </div>
+
+          <div class="home-ai-advice-bar">
+            <div class="row-between" style="gap:6px; flex-wrap:wrap;">
+              <label class="row text-xs text-muted" style="cursor:pointer; gap:5px;">
+                <input id="home-ai-commute-toggle" type="checkbox" checked />
+                <span class="fw-600">✨ AI 穿衣与出行建议</span>
+              </label>
+              <button type="button" id="btn-home-ai-commute-run" class="btn btn-secondary btn-xs">生成穿衣/出行建议</button>
+            </div>
+            <div id="home-ai-commute-body" class="home-ai-advice-body text-xs text-muted">
+              点击右侧按钮，结合今日下班与明早上班天气生成穿衣与出行提醒（结果自动缓存）。
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 常用网站快捷导航 -->
+      <div class="card col" style="gap:10px;">
+        <div class="row-between">
+          <div class="row" style="gap:8px;">
+            <span class="fw-600">常用网站快捷导航</span>
+            <span class="text-xs text-muted">点击直达，悬停卡片可编辑或删除</span>
+          </div>
+          <button type="button" id="btn-add-bookmark" class="btn btn-outline btn-xs">+ 添加网站</button>
+        </div>
+        <div id="home-bookmarks-grid" class="home-bookmarks-grid"></div>
+      </div>
+
+      <!-- 下半区双栏 Bento：左侧近 7 天随手记待办洞察，右侧近期提醒 + 全局到期预警 -->
+      <div class="home-main-grid">
+        <div class="card col" style="gap:10px;">
+          <div class="row-between" style="flex-wrap:wrap; gap:8px;">
+            <div class="row" style="gap:8px; align-items:center;">
+              <span class="fw-600">近 7 天随手记 · 待办洞察</span>
+              <label class="siri-ai-toggle" title="关闭后停用 AI 分析，仅显示原生未勾选待办">
+                <input id="home-ai-todo-toggle" type="checkbox" checked />
+                <span class="siri-ai-toggle-track"><span class="siri-ai-toggle-thumb"></span></span>
+                <span class="siri-ai-toggle-text">✨ AI 分析</span>
+              </label>
+            </div>
+            <div class="row" style="gap:6px;">
+              <span id="home-ai-todo-time" class="text-xs text-muted"></span>
+              <button type="button" id="btn-home-ai-todo-run" class="btn btn-primary btn-xs">✨ 立即分析近 7 天</button>
+            </div>
+          </div>
+
+          <div id="home-native-todos-wrap" class="col" style="gap:6px;"></div>
+          <div id="home-ai-todos-wrap" class="col" style="gap:6px;"></div>
+        </div>
+
+        <div class="col" style="gap:14px;">
+          <div class="card col" style="gap:10px;">
+            <div class="row-between">
+              <span class="fw-600">⏰ 近期定时提醒</span>
+              <button type="button" class="btn btn-outline btn-xs" data-jump-module="reminders">管理全部 ↗</button>
+            </div>
+            <div id="home-reminders-preview" class="col" style="gap:8px;"></div>
+          </div>
+
+          <div class="card col" style="gap:10px;">
+            <div class="row-between">
+              <span class="fw-600">🔔 15 天内到期预警雷达</span>
+              <span class="text-xs text-muted">模型 · VPN · 软件</span>
+            </div>
+            <div id="home-alerts-list" class="col" style="gap:6px;"></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
     <!-- ==================== TAB 1: MODELS ==================== -->
-    <section id="view-models" class="section">
+    <section id="view-models" class="section hidden">
       <div class="stats-grid stats-compact">
         <div class="card stat-card-compact">
           <div class="row-between">
@@ -1919,6 +2068,65 @@ Python 是一种广泛用于人工智能和后端开发的高级编程语言。
     </div>
   </div>
 
+  <!-- 主页天气与上下班时间配置弹窗 -->
+  <div id="home-weather-modal" class="modal-backdrop hidden">
+    <div class="modal-card col" style="max-width:460px; gap:14px;">
+      <div class="row-between" style="padding-bottom:10px; border-bottom:1px solid var(--border);">
+        <h2 style="margin:0; font-size:15px;">配置天气地点与上下班时间</h2>
+        <button type="button" id="btn-close-hw-modal" class="btn btn-outline btn-xs">&times;</button>
+      </div>
+      <form id="home-weather-form" class="col text-xs" style="gap:12px;">
+        <div>
+          <div class="text-muted" style="margin-bottom:4px;">所在城市 *</div>
+          <input id="hw-city" type="text" required placeholder="例如：北京 / 上海 / 深圳 / 杭州" />
+        </div>
+        <div class="form-grid-2">
+          <div>
+            <div class="text-muted" style="margin-bottom:4px;">上班时间 *（取前 1 小时天气）</div>
+            <input id="hw-commute-start" type="time" required value="09:00" />
+          </div>
+          <div>
+            <div class="text-muted" style="margin-bottom:4px;">下班时间 *（取后 1 小时天气）</div>
+            <input id="hw-commute-end" type="time" required value="18:00" />
+          </div>
+        </div>
+        <div class="row" style="justify-content:flex-end; gap:8px; padding-top:6px; border-top:1px solid var(--border);">
+          <button type="button" id="btn-cancel-hw-modal" class="btn btn-outline">取消</button>
+          <button type="submit" class="btn btn-primary">保存并刷新天气</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- 常用网站添加/编辑弹窗 -->
+  <div id="bookmark-modal" class="modal-backdrop hidden">
+    <div class="modal-card col" style="max-width:460px; gap:14px;">
+      <div class="row-between" style="padding-bottom:10px; border-bottom:1px solid var(--border);">
+        <h2 id="bookmark-modal-title" style="margin:0; font-size:15px;">添加常用网站</h2>
+        <button type="button" id="btn-close-bm-modal" class="btn btn-outline btn-xs">&times;</button>
+      </div>
+      <form id="bookmark-form" class="col text-xs" style="gap:12px;">
+        <input type="hidden" id="bm-id" />
+        <div>
+          <div class="text-muted" style="margin-bottom:4px;">网站名称 *</div>
+          <input id="bm-name" type="text" required placeholder="例如：GitHub / DeepSeek" />
+        </div>
+        <div>
+          <div class="text-muted" style="margin-bottom:4px;">网址 URL *</div>
+          <input id="bm-url" type="text" required class="mono" placeholder="https://github.com" />
+        </div>
+        <div>
+          <div class="text-muted" style="margin-bottom:4px;">简短说明（可选）</div>
+          <input id="bm-desc" type="text" placeholder="例如：代码仓库 / AI 对话" />
+        </div>
+        <div class="row" style="justify-content:flex-end; gap:8px; padding-top:6px; border-top:1px solid var(--border);">
+          <button type="button" id="btn-cancel-bm-modal" class="btn btn-outline">取消</button>
+          <button type="submit" class="btn btn-primary">保存网站</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
   <!-- 定时提醒任务弹窗 -->
   <div id="reminder-modal" class="modal-backdrop hidden">
     <div class="modal-card modal-card-wide col" style="max-width:560px; gap:14px;">
@@ -2001,5 +2209,6 @@ Python 是一种广泛用于人工智能和后端开发的高级编程语言。
   <script src="/ai-assistant.js"></script>
   <script src="/reminders.js"></script>
   <script src="/memos.js"></script>
+  <script src="/home.js"></script>
 </body>
 </html>

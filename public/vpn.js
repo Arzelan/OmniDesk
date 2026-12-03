@@ -65,6 +65,7 @@
 
   // ==================== 左侧模块切换（支持 6 大模块并同步左下角存储路径） ====================
   const MODULE_STORAGE_FILES = {
+    home: 'data/settings.json',
     models: 'data/models.json',
     vpn: 'data/vpn-subs.json',
     software: 'data/software-subs.json',
@@ -87,6 +88,7 @@
     }
     const isModels = mod === 'models';
     $('#main-nav')?.classList.toggle('hidden', !isModels);
+    $('#home-topbar-title')?.classList.toggle('hidden', mod !== 'home');
     $('#vpn-topbar-title')?.classList.toggle('hidden', mod !== 'vpn');
     $('#software-topbar-title')?.classList.toggle('hidden', mod !== 'software');
     $('#assets-topbar-title')?.classList.toggle('hidden', mod !== 'assets');
@@ -94,6 +96,7 @@
     $('#reminders-topbar-title')?.classList.toggle('hidden', mod !== 'reminders');
     $('#settings-topbar-title')?.classList.toggle('hidden', mod !== 'settings');
 
+    $('#view-home')?.classList.toggle('hidden', mod !== 'home');
     $('#view-vpn')?.classList.toggle('hidden', mod !== 'vpn');
     $('#view-software')?.classList.toggle('hidden', mod !== 'software');
     $('#view-assets')?.classList.toggle('hidden', mod !== 'assets');
