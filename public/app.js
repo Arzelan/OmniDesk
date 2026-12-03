@@ -1556,7 +1556,7 @@ function renderModels() {
   const btnToggleView = $('#btn-toggle-group-view');
   const useGrouped = Boolean(state.groupByProvider);
   if (btnToggleView) {
-    btnToggleView.textContent = useGrouped ? '视图：按服务商分组' : '视图：平铺卡片';
+    btnToggleView.textContent = useGrouped ? '分组视图' : '平铺视图';
   }
 
   const hasFilter = Boolean(q || typeFilter !== 'all' || statusFilter !== 'all' || sourceFilter !== 'all');
@@ -1576,14 +1576,14 @@ function renderModels() {
 
     return `
       <article class="card model-card ${isChecked ? 'is-selected' : ''}" data-card-id="${escapeHtml(m.id)}">
-        <div class="col">
+        <div class="col" style="gap:8px;">
           <div class="row-between" style="align-items:flex-start; gap:8px;">
             <div style="min-width:0; flex:1;">
-              <div class="row" style="gap:6px; flex-wrap:wrap;">
-                <span class="fw-600 truncate" title="${escapeHtml(m.displayName)}">${escapeHtml(m.displayName)}</span>
+              <div class="row" style="gap:5px; flex-wrap:wrap; align-items:center;">
+                <span class="fw-600 truncate" style="font-size:14px;" title="${escapeHtml(m.displayName)}">${escapeHtml(m.displayName)}</span>
                 ${renderModelTypeBadgesHtml(m)}
-                ${m.useProxy ? '<span class="tag" style="font-size:11px;">走系统代理</span>' : ''}
-                ${m.isDemo ? '<span class="tag" style="font-size:11px;">演示</span>' : ''}
+                ${m.useProxy ? '<span class="tag" style="font-size:10.5px;">代理</span>' : ''}
+                ${m.isDemo ? '<span class="tag" style="font-size:10.5px;">演示</span>' : ''}
               </div>
             </div>
             <div class="row" style="gap:6px; flex-shrink:0;">
@@ -1597,53 +1597,61 @@ function renderModels() {
             </div>
           </div>
 
-          <div class="row" style="flex-wrap:wrap;">
+          <div class="row" style="flex-wrap:wrap; gap:5px;">
             ${m.sourceUrl
-              ? `<a href="${escapeHtml(m.sourceUrl)}" target="_blank" rel="noopener noreferrer" class="tag source-link-tag" title="点击在新窗口打开来源地址：${escapeHtml(m.sourceUrl)}">${escapeHtml(m.source || '来源网址')} ↗</a>`
+              ? `<a href="${escapeHtml(m.sourceUrl)}" target="_blank" rel="noopener noreferrer" class="tag source-link-tag" title="打开来源网址：${escapeHtml(m.sourceUrl)}">${escapeHtml(m.source || '来源')} ↗</a>`
               : `<span class="tag">${escapeHtml(m.source || '未分类')}</span>`}
-            <span class="tag tag-outline">额度: ${escapeHtml(m.quota || '未填写')}</span>
-            <span class="tag tag-outline mono" title="添加日期">添加: ${escapeHtml(m.createdAt || '--')}</span>
+            ${m.quota && m.quota !== '未填写' ? `<span class="tag tag-outline">${escapeHtml(m.quota)}</span>` : ''}
             ${renderExpireTag(m.expiresAt)}
           </div>
 
-          <div class="col" style="gap:6px;">
-            <div class="kv-line">
-              <span class="kv-text mono sensitive-field" title="${isMasked ? '已开启隐私遮罩' : escapeHtml(m.modelName)}">模型: ${escapeHtml(m.modelName)}</span>
-              <button data-action="copy-model" data-id="${escapeHtml(m.id)}" class="copy-btn">复制模型</button>
+          <div class="card-code-box">
+            <div class="card-mini-kv" data-action="copy-model" data-id="${escapeHtml(m.id)}" title="${isMasked ? '点击复制模型 ID' : escapeHtml(m.modelName)}">
+              <span class="card-mini-kv-label mono">ID</span>
+              <span class="card-mini-kv-val mono sensitive-field">${escapeHtml(m.modelName)}</span>
+              <span class="card-mini-kv-hint">复制</span>
             </div>
-            <div class="kv-line">
-              <span class="kv-text mono sensitive-field" title="${isMasked ? '已开启隐私遮罩' : escapeHtml(m.baseUrl)}">URL: ${escapeHtml(m.baseUrl)}</span>
-              <button data-action="copy-url" data-id="${escapeHtml(m.id)}" class="copy-btn">复制 URL</button>
+            <div class="card-mini-kv" data-action="copy-url" data-id="${escapeHtml(m.id)}" title="${isMasked ? '点击复制 Base URL' : escapeHtml(m.baseUrl)}">
+              <span class="card-mini-kv-label mono">URL</span>
+              <span class="card-mini-kv-val mono sensitive-field">${escapeHtml(m.baseUrl)}</span>
+              <span class="card-mini-kv-hint">复制</span>
             </div>
-            <div class="kv-line">
-              <span class="kv-text mono sensitive-field" data-key-display="${escapeHtml(m.id)}">KEY: ${escapeHtml(maskKey(m.apiKey))}</span>
-              <div class="row" style="gap:4px; flex-shrink:0;">
-                <button data-action="toggle-key" data-id="${escapeHtml(m.id)}" class="copy-btn">显隐</button>
-                <button data-action="copy-key" data-id="${escapeHtml(m.id)}" class="copy-btn">复制 Key</button>
-              </div>
+            <div class="card-mini-kv" data-action="copy-key" data-id="${escapeHtml(m.id)}" title="点击直接复制 API Key">
+              <span class="card-mini-kv-label mono">KEY</span>
+              <span class="card-mini-kv-val mono sensitive-field" data-key-display="${escapeHtml(m.id)}">${escapeHtml(maskKey(m.apiKey))}</span>
+              <span class="card-mini-kv-actions">
+                <button type="button" data-action="toggle-key" data-id="${escapeHtml(m.id)}" class="card-mini-eye" title="切换显示/隐藏 API Key">显隐</button>
+                <span class="card-mini-kv-hint">复制</span>
+              </span>
             </div>
           </div>
 
           ${m.status === 'error' && m.lastError
             ? `<div class="error-box" title="${escapeHtml(m.lastError)}">${escapeHtml(m.lastError.slice(0, 140))}</div>`
-            : `<div class="row-between divider-top text-xs text-muted tabular">
-                <span>TTFT: <strong style="color:var(--text);">${m.lastTtft ? m.lastTtft + 'ms' : '--'}</strong></span>
-                <span>TPS: <strong style="color:var(--text);">${m.lastTps ? m.lastTps + ' t/s' : '--'}</strong></span>
+            : `<div class="card-meta-strip tabular">
+                <span>TTFT <strong style="color:var(--text);">${m.lastTtft ? m.lastTtft + 'ms' : '--'}</strong></span>
+                <span>TPS <strong style="color:var(--text);">${m.lastTps ? m.lastTps + ' t/s' : '--'}</strong></span>
                 <span>${formatTimeAgo(m.lastChecked)}</span>
               </div>`
           }
         </div>
 
-        <div class="row-between divider-top">
-          <div class="row" style="gap:5px;">
-            <button data-action="ping" data-id="${escapeHtml(m.id)}" class="btn btn-secondary btn-xs">测活</button>
+        <div class="row-between divider-top" style="padding-top:8px;">
+          <div class="row" style="gap:6px;">
             <button data-action="test" data-id="${escapeHtml(m.id)}" class="btn btn-primary btn-xs">去测试</button>
-            <button data-action="copy-all" data-id="${escapeHtml(m.id)}" class="btn btn-outline btn-xs" title="复制 Base URL + Key + 模型名">复制配置</button>
-            <button data-action="copy-env" data-id="${escapeHtml(m.id)}" class="btn btn-outline btn-xs" title="复制 .env 环境变量格式">复制 .env</button>
+            <button data-action="copy-all" data-id="${escapeHtml(m.id)}" class="btn btn-outline btn-xs" title="一键复制 Base URL + Key + 模型名">复制配置</button>
           </div>
-          <div class="row" style="gap:2px;">
+          <div class="row" style="gap:6px;">
             <button data-action="edit" data-id="${escapeHtml(m.id)}" class="btn btn-outline btn-xs">编辑</button>
-            <button data-action="delete" data-id="${escapeHtml(m.id)}" class="btn btn-ghost-danger btn-xs">删除</button>
+            <div class="dropdown-wrap">
+              <button type="button" data-action="toggle-card-menu" data-id="${escapeHtml(m.id)}" class="btn btn-outline btn-xs" title="更多操作">⋯</button>
+              <div class="dropdown-menu is-up hidden" data-card-menu="${escapeHtml(m.id)}">
+                <button type="button" data-action="ping" data-id="${escapeHtml(m.id)}" class="dropdown-item">⚡ 立即测活</button>
+                <button type="button" data-action="copy-env" data-id="${escapeHtml(m.id)}" class="dropdown-item">⚙ 复制 .env 格式</button>
+                <div class="dropdown-divider"></div>
+                <button type="button" data-action="delete" data-id="${escapeHtml(m.id)}" class="dropdown-item is-danger">🗑 删除模型</button>
+              </div>
+            </div>
           </div>
         </div>
       </article>
@@ -1735,13 +1743,13 @@ function renderModels() {
   const count = selectedSet.size;
   const btnShare = $('#btn-share-selected');
   if (btnShare) {
-    btnShare.textContent = `分享已选 (${count})`;
+    btnShare.textContent = `📤 分享已选 (${count})`;
     btnShare.disabled = count === 0;
   }
   const btnSelectAll = $('#btn-select-all-models');
   const allSelected = filtered.length > 0 && filtered.every(m => selectedSet.has(m.id));
   if (btnSelectAll) {
-    btnSelectAll.textContent = allSelected ? '取消全选' : '全选';
+    btnSelectAll.textContent = allSelected ? '☐ 取消全选' : '☑ 全选当前模型';
   }
   updateFloatingShareBar(count, allSelected);
 }
@@ -3284,6 +3292,7 @@ function openModal(model = null, presetProviderId = '') {
     if (!prov || provEp[k] !== v) modelOwnEp[k] = v;
   }
   setModalCustomEndpoints(modelOwnEp);
+  if ($('#f-optional-details')) $('#f-optional-details').open = false;
   setModalTestStatus('');
   syncModelModalProviderFields();
   refreshSystemProxyHint();
@@ -3367,6 +3376,29 @@ function bindEvents() {
     state.groupByProvider = !state.groupByProvider;
     localStorage.setItem('omnidesk_group_by_provider', String(state.groupByProvider));
     renderModels();
+  });
+
+  // 关闭所有下拉菜单（工具栏「更多」与卡片「⋯」）
+  const closeAllDropdownMenus = (exceptEl = null) => {
+    $$('.dropdown-menu').forEach(menu => {
+      if (menu !== exceptEl) menu.classList.add('hidden');
+    });
+  };
+  $('#btn-models-more')?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    const menu = $('#models-more-menu');
+    if (!menu) return;
+    const willOpen = menu.classList.contains('hidden');
+    closeAllDropdownMenus(menu);
+    menu.classList.toggle('hidden', !willOpen);
+  });
+  $('#models-more-menu')?.addEventListener('click', () => {
+    closeAllDropdownMenus();
+  });
+  document.addEventListener('click', (e) => {
+    if (!e.target.closest('.dropdown-wrap')) {
+      closeAllDropdownMenus();
+    }
   });
 
   // 服务商管理弹窗事件
@@ -3584,7 +3616,7 @@ function bindEvents() {
 
     // 点击来源外链时正常新窗口打开，不触发卡片多选
     if (e.target.closest('a[href]')) return;
-    const btn = e.target.closest('button[data-action]');
+    const btn = e.target.closest('[data-action]');
     if (!btn) {
       // 点击卡片任意非按钮空白处：直接快速选中/取消选中（若正在划选文字则不触发）
       const card = e.target.closest('article[data-card-id]');
@@ -3598,6 +3630,16 @@ function bindEvents() {
       return;
     }
     const { action, id } = btn.dataset;
+    if (action === 'toggle-card-menu') {
+      e.stopPropagation();
+      const menu = btn.parentElement?.querySelector(`[data-card-menu="${CSS.escape(id)}"]`);
+      if (!menu) return;
+      const willOpen = menu.classList.contains('hidden');
+      closeAllDropdownMenus(menu);
+      menu.classList.toggle('hidden', !willOpen);
+      return;
+    }
+    closeAllDropdownMenus();
     const model = state.models.find(m => m.id === id);
     if (!model) return;
 
@@ -3615,12 +3657,14 @@ function bindEvents() {
       copyText(envText, '.env 配置');
     } else if (action === 'toggle-key') {
       const el = document.querySelector(`[data-key-display="${id}"]`);
-      if (revealedKeys.has(id)) {
-        revealedKeys.delete(id);
-        el.textContent = 'KEY: ' + maskKey(model.apiKey);
-      } else {
-        revealedKeys.add(id);
-        el.textContent = 'KEY: ' + model.apiKey;
+      if (el) {
+        if (revealedKeys.has(id)) {
+          revealedKeys.delete(id);
+          el.textContent = maskKey(model.apiKey);
+        } else {
+          revealedKeys.add(id);
+          el.textContent = model.apiKey;
+        }
       }
     } else if (action === 'ping') {
       pingSingleModel(id);

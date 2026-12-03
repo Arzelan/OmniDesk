@@ -134,40 +134,40 @@
       <main class="container">
     <!-- ==================== TAB 1: MODELS ==================== -->
     <section id="view-models" class="section">
-      <div class="stats-grid">
-        <div class="card">
-          <div class="stat-label">已配置模型</div>
+      <div class="stats-grid stats-compact">
+        <div class="card stat-card-compact">
           <div class="row-between">
-            <span id="stat-total" class="stat-val tabular">0</span>
+            <span class="stat-label">已配置模型</span>
             <span id="stat-sources" class="stat-sub">0 个来源</span>
           </div>
+          <div class="stat-val tabular" id="stat-total">0</div>
         </div>
-        <div class="card">
-          <div class="stat-label">在线可用</div>
+        <div class="card stat-card-compact">
           <div class="row-between">
-            <span id="stat-online" class="stat-val tabular text-success">0</span>
+            <span class="stat-label">在线可用</span>
             <span id="stat-failed" class="stat-sub text-error">0 异常</span>
           </div>
+          <div class="stat-val tabular text-success" id="stat-online">0</div>
         </div>
-        <div class="card">
-          <div class="stat-label">平均首字延迟 (TTFT)</div>
+        <div class="card stat-card-compact">
           <div class="row-between">
-            <span id="stat-avg-ttft" class="stat-val tabular">--</span>
+            <span class="stat-label">平均首字 (TTFT)</span>
             <span class="stat-sub">ms</span>
           </div>
+          <div class="stat-val tabular" id="stat-avg-ttft">--</div>
         </div>
-        <div class="card">
-          <div class="stat-label">平均生成速度 (TPS)</div>
+        <div class="card stat-card-compact">
           <div class="row-between">
-            <span id="stat-avg-tps" class="stat-val tabular">--</span>
+            <span class="stat-label">平均速度 (TPS)</span>
             <span class="stat-sub">tok/s</span>
           </div>
+          <div class="stat-val tabular" id="stat-avg-tps">--</div>
         </div>
       </div>
 
-      <div class="card row-between">
-        <div class="row" style="flex:1; min-width:220px;">
-          <input id="search-models" type="text" placeholder="搜索显示名、模型ID、来源、URL..." style="max-width:260px;" />
+      <div class="card models-toolbar">
+        <div class="models-toolbar-left">
+          <input id="search-models" type="text" placeholder="搜索模型名、ID、服务商、URL..." style="width:210px;" />
           <select id="filter-type" style="width:auto;">
             <option value="all">全部类型</option>
             <option value="chat">对话文本</option>
@@ -187,22 +187,29 @@
           <select id="filter-source" style="width:auto;">
             <option value="all">全部来源</option>
           </select>
+          <button id="btn-toggle-group-view" class="btn btn-outline btn-xs" title="切换按服务商分组视图或平铺视图">分组视图</button>
         </div>
 
-        <div class="row">
-          <button id="btn-toggle-group-view" class="btn btn-outline" title="切换按服务商分组视图或平铺视图">视图：按服务商分组</button>
-          <button id="btn-add-provider" class="btn btn-secondary">+ 添加服务商</button>
-          <button id="btn-select-all-models" class="btn btn-outline">全选</button>
-          <button id="btn-share-selected" class="btn btn-secondary" disabled>分享已选 (0)</button>
-          <button id="btn-check-duplicates" class="btn btn-outline">检查重复</button>
-          <button id="btn-check-all" class="btn btn-secondary">一键全部测活</button>
-          <button id="btn-goto-parser" class="btn btn-secondary">粘贴文本解析</button>
-          <button id="btn-export-json" class="btn btn-outline">导出 JSON</button>
-          <label class="btn btn-outline" style="cursor:pointer;">
-            导入 JSON
-            <input id="input-import-json" type="file" accept=".json" class="hidden" />
-          </label>
+        <div class="models-toolbar-right">
+          <button id="btn-check-all" class="btn btn-outline">全部测活</button>
+          <button id="btn-add-provider" class="btn btn-secondary">+ 服务商</button>
           <button id="btn-add-model" class="btn btn-primary">+ 添加模型</button>
+          <div class="dropdown-wrap">
+            <button type="button" id="btn-models-more" class="btn btn-outline" title="更多工具（解析/导入导出/查重/批量分享）">更多 ▾</button>
+            <div id="models-more-menu" class="dropdown-menu hidden">
+              <button type="button" id="btn-goto-parser" class="dropdown-item">📋 粘贴文本智能解析</button>
+              <button type="button" id="btn-check-duplicates" class="dropdown-item">🔍 检查重复配置</button>
+              <div class="dropdown-divider"></div>
+              <button type="button" id="btn-select-all-models" class="dropdown-item">☑ 全选当前模型</button>
+              <button type="button" id="btn-share-selected" class="dropdown-item" disabled>📤 分享已选 (0)</button>
+              <div class="dropdown-divider"></div>
+              <button type="button" id="btn-export-json" class="dropdown-item">⬇ 导出 JSON 备份</button>
+              <label class="dropdown-item" style="cursor:pointer;">
+                ⬆ 导入 JSON 配置
+                <input id="input-import-json" type="file" accept=".json" class="hidden" />
+              </label>
+            </div>
+          </div>
         </div>
       </div>
 
@@ -1130,37 +1137,41 @@ Python 是一种广泛用于人工智能和后端开发的高级编程语言。
 
   <!-- ==================== MODAL ==================== -->
   <div id="model-modal" class="modal-backdrop hidden">
-    <div class="modal-card col">
-      <div class="row-between" style="padding-bottom:10px; border-bottom:1px solid var(--border);">
-        <h2 id="modal-title" style="margin:0; font-size:15px;">添加模型配置</h2>
+    <div class="modal-card modal-card-wide col" style="gap:16px;">
+      <div class="row-between" style="padding-bottom:12px; border-bottom:1px solid var(--border);">
+        <h2 id="modal-title" style="margin:0; font-size:16px;">添加模型配置</h2>
         <button id="btn-close-modal" class="btn btn-outline btn-xs">&times;</button>
       </div>
 
-      <form id="model-form" class="col text-xs">
-        <div class="ai-fill-box">
-          <div class="row-between">
-            <span class="fw-600" style="color:var(--primary,#2563eb);">AI 智能填表（粘贴一段文字，自动识别所有字段）</span>
-            <button type="button" class="btn btn-primary btn-xs ai-fill-btn" data-ai-target="model">AI 识别并填充</button>
+      <form id="model-form" class="col text-xs" style="gap:14px;">
+        <details class="modal-collapse-box ai-fill-collapse">
+          <summary class="modal-collapse-summary">
+            <span style="color:var(--accent); font-weight:600;">✨ AI 智能填表（展开粘贴文档/聊天记录，自动提取字段）</span>
+          </summary>
+          <div class="col" style="gap:6px; margin-top:8px;">
+            <textarea id="ai-input-model" rows="2" placeholder="直接粘贴厂商文档、聊天记录、URL+Key+额度说明..."></textarea>
+            <div class="row" style="justify-content:flex-end;">
+              <button type="button" class="btn btn-primary btn-xs ai-fill-btn" data-ai-target="model">AI 识别并填充</button>
+            </div>
           </div>
-          <textarea id="ai-input-model" rows="2" placeholder="直接粘贴厂商文档、聊天记录、URL+Key+额度说明，例如：硅基流动 Qwen3 额度50元 baseUrl https://... key sk-..."></textarea>
-        </div>
+        </details>
         <input type="hidden" id="f-id" />
 
-        <div style="padding:10px; border-radius:8px; background:var(--surface-2); border:1px solid var(--border);">
-          <div class="row-between" style="margin-bottom:6px;">
+        <div class="provider-picker-bar">
+          <div class="row-between" style="margin-bottom:5px;">
             <span class="fw-600">所属服务商 (Provider)</span>
             <button type="button" id="btn-quick-add-provider" class="btn btn-outline btn-xs">+ 新建服务商</button>
           </div>
           <select id="f-providerId">
             <option value="">独立配置（不绑定服务商，手动填写 URL 与 Key）</option>
           </select>
-          <div id="f-provider-inherited-box" class="hidden text-xs text-muted" style="margin-top:6px; line-height:1.5;"></div>
+          <div id="f-provider-inherited-box" class="hidden text-xs text-muted" style="margin-top:5px; line-height:1.45;"></div>
         </div>
 
         <div class="form-grid-2">
           <div>
             <div class="text-muted" style="margin-bottom:4px;">显示名字 *</div>
-            <input id="f-displayName" type="text" required placeholder="例如：DeepSeek-R1 / Fish Audio S3 Pro" />
+            <input id="f-displayName" type="text" required placeholder="例如：DeepSeek-R1 / Fish S3 Pro" />
           </div>
           <div>
             <div class="text-muted" style="margin-bottom:4px;">模型名字 (Model ID) *</div>
@@ -1169,19 +1180,19 @@ Python 是一种广泛用于人工智能和后端开发的高级编程语言。
         </div>
 
         <div>
-          <div class="text-muted" style="margin-bottom:6px;">模型类型 *（支持多选，例如同时勾选 TTS + STT）</div>
+          <div class="text-muted" style="margin-bottom:5px;">模型能力 *（可多选，点击切换）</div>
           <div id="f-modelTypes" class="type-checkbox-group">
-            <label class="type-chip"><input type="checkbox" value="chat" checked />对话文本 (Chat)</label>
-            <label class="type-chip"><input type="checkbox" value="vision" />视觉多模态 (Vision)</label>
-            <label class="type-chip"><input type="checkbox" value="embedding" />向量 (Embedding)</label>
-            <label class="type-chip"><input type="checkbox" value="rerank" />重排 (Rerank)</label>
-            <label class="type-chip"><input type="checkbox" value="image" />图片生成 (Image)</label>
-            <label class="type-chip"><input type="checkbox" value="tts" />语音合成 (TTS)</label>
-            <label class="type-chip"><input type="checkbox" value="stt" />语音识别 (STT)</label>
+            <label class="type-chip"><input type="checkbox" value="chat" checked />对话</label>
+            <label class="type-chip"><input type="checkbox" value="vision" />视觉</label>
+            <label class="type-chip"><input type="checkbox" value="embedding" />向量</label>
+            <label class="type-chip"><input type="checkbox" value="rerank" />重排</label>
+            <label class="type-chip"><input type="checkbox" value="image" />生图</label>
+            <label class="type-chip"><input type="checkbox" value="tts" />TTS</label>
+            <label class="type-chip"><input type="checkbox" value="stt" />STT</label>
           </div>
         </div>
 
-        <div id="f-standalone-fields" class="col" style="gap:10px;">
+        <div id="f-standalone-fields" class="col" style="gap:8px;">
           <div class="form-grid-2">
             <div>
               <div class="text-muted" style="margin-bottom:4px;">接口协议</div>
@@ -1192,7 +1203,7 @@ Python 是一种广泛用于人工智能和后端开发的高级编程语言。
               </select>
             </div>
             <div>
-              <div class="text-muted" style="margin-bottom:4px;">来源 (从哪来的)</div>
+              <div class="text-muted" style="margin-bottom:4px;">来源 (可选)</div>
               <input id="f-source" type="text" list="source-presets" placeholder="例如：硅基流动 / Fish Audio" />
               <datalist id="source-presets">
                 <option value="OpenAI 官方"></option>
@@ -1209,19 +1220,15 @@ Python 是一种广泛用于人工智能和后端开发的高级编程语言。
             </div>
           </div>
 
-          <div>
-            <div class="text-muted" style="margin-bottom:4px;">API Base URL *（填到 /v1 即可；末尾加 # 禁用自动补全）</div>
-            <input id="f-baseUrl" type="text" required class="mono" placeholder="例如：https://api.deepseek.com/v1 或 https://api.fish.audio/v1" />
-          </div>
-
-          <div>
-            <div class="text-muted" style="margin-bottom:4px;">API Key *</div>
-            <input id="f-apiKey" type="text" required class="mono" placeholder="sk-..." />
-          </div>
-
-          <div>
-            <div class="text-muted" style="margin-bottom:4px;">来源地址 URL (可选，点击卡片来源标签可在新窗口打开控制台/官网)</div>
-            <input id="f-sourceUrl" type="text" class="mono" placeholder="例如：https://platform.deepseek.com 或购买/中转站网址" />
+          <div class="form-grid-2">
+            <div>
+              <div class="text-muted" style="margin-bottom:4px;">API Base URL *（末尾加 # 禁用补全）</div>
+              <input id="f-baseUrl" type="text" required class="mono" placeholder="https://api.deepseek.com/v1" />
+            </div>
+            <div>
+              <div class="text-muted" style="margin-bottom:4px;">API Key *</div>
+              <input id="f-apiKey" type="text" required class="mono" placeholder="sk-..." />
+            </div>
           </div>
         </div>
 
@@ -1230,61 +1237,59 @@ Python 是一种广泛用于人工智能和后端开发的高级编程语言。
           <code id="f-url-preview" class="mono url-preview-val">--</code>
         </div>
 
-        <details id="f-endpoints-details" style="padding:8px 10px; border-radius:8px; background:var(--surface-2); border:1px solid var(--border);">
-          <summary style="cursor:pointer; font-weight:600; color:var(--text-muted);">高级：按能力自定义端点覆盖（可选，留空走协议默认路径）</summary>
-          <div class="form-grid-2" style="margin-top:8px;">
-            <div>
-              <div class="text-muted" style="margin-bottom:3px;">TTS 端点覆盖</div>
-              <input id="f-ep-tts" type="text" class="mono" placeholder="如 /tts 或完整 URL" />
+        <details id="f-optional-details" class="modal-collapse-box">
+          <summary class="modal-collapse-summary">更多可选配置（额度、日期、代理、来源网址、自定义端点与演示模式）</summary>
+          <div class="col" style="gap:8px; margin-top:10px;">
+            <div class="form-grid-2">
+              <div>
+                <div class="text-muted" style="margin-bottom:4px;">额度 / 余额</div>
+                <input id="f-quota" type="text" placeholder="例如：$15 / 100万Tokens / 免费" />
+              </div>
+              <div>
+                <div class="text-muted" style="margin-bottom:4px;">来源地址 URL (可选)</div>
+                <input id="f-sourceUrl" type="text" class="mono" placeholder="https://platform.deepseek.com" />
+              </div>
             </div>
-            <div>
-              <div class="text-muted" style="margin-bottom:3px;">STT 端点覆盖</div>
-              <input id="f-ep-stt" type="text" class="mono" placeholder="如 /asr 或完整 URL" />
+
+            <div class="form-grid-2">
+              <div>
+                <div class="text-muted" style="margin-bottom:4px;">添加日期</div>
+                <input id="f-createdAt" type="date" />
+              </div>
+              <div>
+                <div class="text-muted" style="margin-bottom:4px;">到期日期 (可选)</div>
+                <input id="f-expiresAt" type="date" />
+              </div>
             </div>
+
             <div>
-              <div class="text-muted" style="margin-bottom:3px;">Chat 端点覆盖</div>
-              <input id="f-ep-chat" type="text" class="mono" placeholder="如 /chat/completions" />
+              <div class="text-muted" style="margin-bottom:4px;">备注 (可选)</div>
+              <input id="f-notes" type="text" placeholder="例如：限速 60 RPM，账号信息等" />
             </div>
-            <div>
-              <div class="text-muted" style="margin-bottom:3px;">Embedding 端点覆盖</div>
-              <input id="f-ep-embedding" type="text" class="mono" placeholder="如 /embeddings" />
+
+            <div class="col" style="gap:6px; padding-top:4px;">
+              <div id="f-proxy-row" class="row-between" style="flex-wrap:wrap; gap:6px;">
+                <label class="row text-muted" style="cursor:pointer;">
+                  <input id="f-useProxy" type="checkbox" /> 走系统代理（海外模型勾选）
+                </label>
+                <span id="f-proxy-hint" class="text-xs mono text-muted"></span>
+              </div>
+              <label class="row text-muted" style="cursor:pointer;">
+                <input id="f-isDemo" type="checkbox" /> 模拟演示模型（不请求外部网络）
+              </label>
+            </div>
+
+            <div id="f-endpoints-details" class="divider-top" style="padding-top:8px;">
+              <div class="text-muted fw-600" style="margin-bottom:6px;">按能力自定义端点覆盖（留空走协议默认路径）</div>
+              <div class="form-grid-2">
+                <input id="f-ep-tts" type="text" class="mono" placeholder="TTS 端点，如 /tts" />
+                <input id="f-ep-stt" type="text" class="mono" placeholder="STT 端点，如 /asr" />
+                <input id="f-ep-chat" type="text" class="mono" placeholder="Chat 端点，如 /chat/completions" />
+                <input id="f-ep-embedding" type="text" class="mono" placeholder="Embedding 端点，如 /embeddings" />
+              </div>
             </div>
           </div>
         </details>
-
-        <div class="form-grid-2">
-          <div>
-            <div class="text-muted" style="margin-bottom:4px;">额度 / 余额</div>
-            <input id="f-quota" type="text" placeholder="例如：$15 / 100万Tokens / 免费" />
-          </div>
-          <div>
-            <div class="text-muted" style="margin-bottom:4px;">备注 (可选)</div>
-            <input id="f-notes" type="text" placeholder="例如：限速 60 RPM，账号信息等" />
-          </div>
-        </div>
-
-        <div class="form-grid-2">
-          <div>
-            <div class="text-muted" style="margin-bottom:4px;">添加日期</div>
-            <input id="f-createdAt" type="date" />
-          </div>
-          <div>
-            <div class="text-muted" style="margin-bottom:4px;">到期日期 (可选)</div>
-            <input id="f-expiresAt" type="date" />
-          </div>
-        </div>
-
-        <div class="col" style="gap:6px;">
-          <div id="f-proxy-row" class="row-between" style="flex-wrap:wrap; gap:6px;">
-            <label class="row text-muted" style="cursor:pointer;">
-              <input id="f-useProxy" type="checkbox" /> 走系统代理（海外模型勾选，国内模型建议不勾选）
-            </label>
-            <span id="f-proxy-hint" class="text-xs mono text-muted"></span>
-          </div>
-          <label class="row text-muted" style="cursor:pointer;">
-            <input id="f-isDemo" type="checkbox" /> 模拟演示模型（不请求外部网络）
-          </label>
-        </div>
 
         <div id="modal-dup-hint" class="modal-test-result hidden"></div>
         <div id="modal-test-result" class="modal-test-result hidden"></div>
@@ -1302,12 +1307,12 @@ Python 是一种广泛用于人工智能和后端开发的高级编程语言。
 
   <!-- ==================== PROVIDER MODAL (服务商配置) ==================== -->
   <div id="provider-modal" class="modal-backdrop hidden" style="z-index:65;">
-    <div class="modal-card col" style="max-width:560px;">
-      <div class="row-between" style="padding-bottom:10px; border-bottom:1px solid var(--border);">
-        <h2 id="provider-modal-title" style="margin:0; font-size:15px;">添加服务商 (Provider)</h2>
+    <div class="modal-card modal-card-wide col" style="max-width:640px; gap:16px;">
+      <div class="row-between" style="padding-bottom:12px; border-bottom:1px solid var(--border);">
+        <h2 id="provider-modal-title" style="margin:0; font-size:16px;">添加服务商 (Provider)</h2>
         <button id="btn-close-provider-modal" class="btn btn-outline btn-xs">&times;</button>
       </div>
-      <form id="provider-form" class="col text-xs">
+      <form id="provider-form" class="col text-xs" style="gap:14px;">
         <input type="hidden" id="pf-id" />
         <div class="form-grid-2">
           <div>
