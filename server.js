@@ -466,9 +466,22 @@ function normalizeBaseUrl(url) {
   return u;
 }
 
-// 智能拼接上游实际请求地址，兼容填到 /v1 或直接填完整端点路径（chat/embeddings/rerank/images/audio）
+// 判断是否为 Fish Audio TTS 接口地址
+function isFishAudioTtsUrl(url) {
+  const clean = normalizeBaseUrl(url);
+  if (!clean) return false;
+  return /fish\.audio/i.test(clean) || /\/tts$/i.test(clean);
+}
+
+// 智能拼接上游实际请求地址，兼容填到 /v1、完整端点路径，以及末尾加 # 强制原样使用
 function buildUpstreamUrl(baseUrl, endpointPath) {
-  const clean = normalizeBaseUrl(baseUrl);
+  const raw = String(baseUrl || '').trim();
+  if (!raw) return '';
+  // 约定：末尾带 # 表示禁用自动补全，原样使用用户输入地址（去掉末尾 #）
+  if (raw.endsWith('#')) {
+    return normalizeBaseUrl(raw.slice(0, -1));
+  }
+  const clean = normalizeBaseUrl(raw);
   if (!clean) return '';
   const ep = String(endpointPath || '').trim();
   if (!ep) return clean;
@@ -480,25 +493,37 @@ function buildUpstreamUrl(baseUrl, endpointPath) {
       return clean;
     }
   }
+  // TTS 专用兼容：已填写完整非 OpenAI 端点（如 /tts、/t2a_v2、/text-to-speech/...）时不再追加 /audio/speech
+  if (ep === '/audio/speech') {
+    if (/\/(tts|t2a_v2)$/i.test(clean) || /\/text-to-speech(\/[^/]+)?$/i.test(clean)) {
+      return clean;
+    }
+    // Fish Audio 填写到域名或 /v1 时，自动补全为 /v1/tts 或 /tts
+    if (/fish\.audio/i.test(clean)) {
+      return /\/v1$/i.test(clean) ? `${clean}/tts` : `${clean}/v1/tts`;
+    }
+  }
   const stripped = clean
     .replace(/\/chat\/completions$/i, '')
     .replace(/\/completions$/i, '')
     .replace(/\/embeddings$/i, '')
     .replace(/\/rerank$/i, '')
     .replace(/\/images\/generations$/i, '')
-    .replace(/\/audio\/(speech|transcriptions)$/i, '');
+    .replace(/\/audio\/(speech|transcriptions)$/i, '')
+    .replace(/\/tts$/i, '');
   return `${stripped}${ep}`;
 }
 
 // 提取用于查重的规范化 Base URL（忽略大小写、末尾斜杠和常见端点后缀）
 function getCanonicalBaseUrl(url) {
-  return normalizeBaseUrl(url)
+  return normalizeBaseUrl(String(url || '').replace(/#$/, ''))
     .replace(/\/chat\/completions$/i, '')
     .replace(/\/completions$/i, '')
     .replace(/\/embeddings$/i, '')
     .replace(/\/rerank$/i, '')
     .replace(/\/images\/generations$/i, '')
     .replace(/\/audio\/(speech|transcriptions)$/i, '')
+    .replace(/\/tts$/i, '')
     .replace(/\/+$/, '')
     .toLowerCase();
 }
@@ -1411,11 +1436,22 @@ async function handleProxyRequest(req, res, endpointPath) {
       }
       upstreamUrl = buildUpstreamUrl(creds.baseUrl, endpointPath);
       useProxy = creds.useProxy;
-      targetModelName = String(data.payload?.model || '');
       headers = {
         Authorization: `Bearer ${creds.apiKey}`,
         'Content-Type': 'application/json'
       };
+      // 支持透传安全的自定义请求头（例如 Fish Audio TTS 需要在 Header 中传 model）
+      if (data.extraHeaders && typeof data.extraHeaders === 'object' && !Array.isArray(data.extraHeaders)) {
+        const forbidden = new Set(['host', 'content-length', 'transfer-encoding', 'connection', 'authorization', 'content-type']);
+        for (const [k, v] of Object.entries(data.extraHeaders)) {
+          const hk = String(k || '').trim();
+          const hv = String(v ?? '').trim();
+          if (!hk || !hv || forbidden.has(hk.toLowerCase())) continue;
+          if (/[\r\n]/.test(hk) || /[\r\n]/.test(hv)) continue;
+          headers[hk] = hv;
+        }
+      }
+      targetModelName = String(data.payload?.model || headers.model || creds.modelName || '');
       body = JSON.stringify(data.payload || {});
     }
 

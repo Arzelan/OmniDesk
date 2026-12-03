@@ -162,9 +162,22 @@ function getChatCapableModels() {
   return state.models.filter(m => getModelTypeMeta(m.modelType).canChat);
 }
 
-// 通用实际请求地址拼接（支持 chat / completions / embeddings / rerank / images / tts / stt）
+// 判断是否为 Fish Audio TTS 接口地址（域名包含 fish.audio 或路径以 /tts 结尾）
+function isFishAudioTtsUrl(url) {
+  const clean = normalizeBaseUrl(String(url || '').replace(/#$/, ''));
+  if (!clean) return false;
+  return /fish\.audio/i.test(clean) || /\/tts$/i.test(clean);
+}
+
+// 通用实际请求地址拼接（与后端 buildUpstreamUrl 保持一致，支持末尾加 # 禁用自动补全）
 function buildEndpointPreviewUrl(url, endpointPath) {
-  const clean = normalizeBaseUrl(url);
+  const raw = String(url || '').trim();
+  if (!raw) return '--';
+  // 末尾带 # 表示原样使用用户输入地址，不自动拼接任何端点后缀
+  if (raw.endsWith('#')) {
+    return normalizeBaseUrl(raw.slice(0, -1)) || '--';
+  }
+  const clean = normalizeBaseUrl(raw);
   if (!clean) return '--';
   const ep = String(endpointPath || '').trim();
   if (!ep) return clean;
@@ -172,13 +185,23 @@ function buildEndpointPreviewUrl(url, endpointPath) {
   if (new RegExp(`${escapedEp}$`, 'i').test(clean)) {
     if (!(ep === '/completions' && /\/chat\/completions$/i.test(clean))) return clean;
   }
+  // TTS 专用兼容：已填写完整非 OpenAI 端点（如 /tts、/t2a_v2、/text-to-speech/...）时不再追加 /audio/speech
+  if (ep === '/audio/speech') {
+    if (/\/(tts|t2a_v2)$/i.test(clean) || /\/text-to-speech(\/[^/]+)?$/i.test(clean)) {
+      return clean;
+    }
+    if (/fish\.audio/i.test(clean)) {
+      return /\/v1$/i.test(clean) ? `${clean}/tts` : `${clean}/v1/tts`;
+    }
+  }
   const stripped = clean
     .replace(/\/chat\/completions$/i, '')
     .replace(/\/completions$/i, '')
     .replace(/\/embeddings$/i, '')
     .replace(/\/rerank$/i, '')
     .replace(/\/images\/generations$/i, '')
-    .replace(/\/audio\/(speech|transcriptions)$/i, '');
+    .replace(/\/audio\/(speech|transcriptions)$/i, '')
+    .replace(/\/tts$/i, '');
   return `${stripped}${ep}`;
 }
 
@@ -403,6 +426,8 @@ async function callModel({
   toolsJson = '',
   ttsVoice = 'alloy',
   ttsSpeed = 1.0,
+  ttsReferenceId = '',
+  ttsFormat = 'mp3',
   audioBlob = null,
   audioFilename = 'audio.wav',
   embeddingDimensions = '',
@@ -424,14 +449,23 @@ async function callModel({
     });
   }
 
-  // 1. TTS via local proxy
+  // 1. TTS via local proxy（自动适配 OpenAI /audio/speech 与 Fish Audio /v1/tts 协议）
   if (mode === 'tts') {
-    const ttsPayload = customPayload || {
-      model: model.modelName,
-      input: prompt,
-      voice: ttsVoice,
-      speed: Number(ttsSpeed)
-    };
+    const isFishAudio = isFishAudioTtsUrl(model.baseUrl);
+    const extraHeaders = isFishAudio && model.modelName ? { model: model.modelName } : {};
+    const defaultTtsPayload = isFishAudio
+      ? {
+          text: prompt,
+          ...(ttsReferenceId ? { reference_id: ttsReferenceId } : {}),
+          format: ttsFormat || 'mp3'
+        }
+      : {
+          model: model.modelName,
+          input: prompt,
+          voice: ttsVoice,
+          speed: Number(ttsSpeed)
+        };
+    const ttsPayload = customPayload || defaultTtsPayload;
     const res = await fetch('/api/proxy/audio/speech', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -440,6 +474,7 @@ async function callModel({
         baseUrl: model.baseUrl,
         apiKey: model.apiKey,
         useProxy: Boolean(model.useProxy),
+        extraHeaders,
         payload: ttsPayload
       }),
       signal
@@ -1849,6 +1884,15 @@ function syncPlaygroundModesForSelectedModel() {
   if (model && !allowed.has(state.pgMode)) {
     updatePlaygroundMode(meta.pgMode);
   }
+  syncTtsExtraPanel(model);
+}
+
+// 按当前 TTS 模型的接口协议切换额外参数面板（OpenAI vs Fish Audio）
+function syncTtsExtraPanel(model = null) {
+  const m = model || state.models.find(item => item.id === $('#pg-model')?.value);
+  const isFish = isFishAudioTtsUrl(m?.baseUrl);
+  $('#tts-openai-opts')?.classList.toggle('hidden', isFish);
+  $('#tts-fish-opts')?.classList.toggle('hidden', !isFish);
 }
 
 function updatePlaygroundMode(mode) {
@@ -1862,6 +1906,7 @@ function updatePlaygroundMode(mode) {
   $('#extra-stt').classList.toggle('hidden', mode !== 'stt');
   $('#extra-tools').classList.toggle('hidden', mode !== 'tools');
   $('#pg-prompt-wrap').classList.toggle('hidden', mode === 'stt');
+  if (mode === 'tts') syncTtsExtraPanel();
 
   const promptLabels = {
     embedding: '待向量化文本（每行一条，2 条以上自动算余弦相似度）',
@@ -1917,6 +1962,8 @@ function buildPlaygroundRequestSpec() {
   let endpointPath = '/chat/completions';
   let contentType = 'application/json';
   let payload = null;
+  let extraHeaders = {};
+  let ttsProtocol = 'openai';
 
   if (mode === 'embedding') {
     endpointPath = '/embeddings';
@@ -1948,12 +1995,23 @@ function buildPlaygroundRequestSpec() {
     };
   } else if (mode === 'tts') {
     endpointPath = '/audio/speech';
-    payload = {
-      model: model?.modelName || '<model_id>',
-      input: prompt || '<待合成文本>',
-      voice: $('#tts-voice')?.value || 'alloy',
-      speed: Number($('#tts-speed')?.value ?? 1.0)
-    };
+    if (isFishAudioTtsUrl(model?.baseUrl)) {
+      ttsProtocol = 'fish';
+      extraHeaders = { model: model?.modelName || '<model_id>' };
+      const refId = ($('#tts-reference-id')?.value || '').trim();
+      payload = {
+        text: prompt || '<待合成文本>',
+        ...(refId ? { reference_id: refId } : {}),
+        format: $('#tts-format')?.value || 'mp3'
+      };
+    } else {
+      payload = {
+        model: model?.modelName || '<model_id>',
+        input: prompt || '<待合成文本>',
+        voice: $('#tts-voice')?.value || 'alloy',
+        speed: Number($('#tts-speed')?.value ?? 1.0)
+      };
+    }
   } else if (mode === 'stt') {
     endpointPath = '/audio/transcriptions';
     contentType = 'multipart/form-data';
@@ -2018,11 +2076,14 @@ function buildPlaygroundRequestSpec() {
     method: 'POST',
     url,
     endpointPath,
+    ttsProtocol,
     contentType,
     headers: {
       'Content-Type': contentType,
-      Authorization: `Bearer ${displayKey}`
+      Authorization: `Bearer ${displayKey}`,
+      ...extraHeaders
     },
+    extraHeaders,
     rawKey,
     payload,
     stream,
@@ -2055,7 +2116,11 @@ function buildCurlCommand(spec) {
     if (custom) bodyObj = custom;
   } catch (_) {}
   const bodyJson = JSON.stringify(bodyObj, null, 2).replace(/'/g, `'\\''`);
-  return `curl -X POST "${spec.url}" \\\n  -H "Content-Type: application/json" \\\n  -H "Authorization: Bearer ${key}" \\\n  -d '${bodyJson}'`;
+  const extraHeaderLines = Object.entries(spec.extraHeaders || {})
+    .filter(([, v]) => v !== undefined && v !== null && String(v).trim() !== '')
+    .map(([k, v]) => `  -H "${k}: ${v}" \\`)
+    .join('\n');
+  return `curl -X POST "${spec.url}" \\\n  -H "Content-Type: application/json" \\\n  -H "Authorization: Bearer ${key}" \\\n${extraHeaderLines ? extraHeaderLines + '\n' : ''}  -d '${bodyJson}'`;
 }
 
 function updateCustomBadge() {
@@ -2080,7 +2145,11 @@ function renderRequestInspector(forceSyncEditor = false) {
   inspectorState.lastSpec = spec;
 
   const routeText = spec.isDemo ? '本地模拟（不发真实网络请求）' : (spec.useProxy ? '走系统代理' : '直连');
-  metaEl.innerHTML = `<strong>${spec.method}</strong> ${escapeHtml(spec.url)} &nbsp;|&nbsp; 路由: <strong>${escapeHtml(routeText)}</strong> &nbsp;|&nbsp; Authorization: <code>${escapeHtml(spec.headers.Authorization)}</code>`;
+  const extraHeaderHtml = Object.entries(spec.extraHeaders || {})
+    .filter(([, v]) => v !== undefined && v !== null && String(v).trim() !== '')
+    .map(([k, v]) => ` &nbsp;|&nbsp; ${escapeHtml(k)}: <code>${escapeHtml(String(v))}</code>`)
+    .join('');
+  metaEl.innerHTML = `<strong>${spec.method}</strong> ${escapeHtml(spec.url)} &nbsp;|&nbsp; 路由: <strong>${escapeHtml(routeText)}</strong> &nbsp;|&nbsp; Authorization: <code>${escapeHtml(spec.headers.Authorization)}</code>${extraHeaderHtml}`;
 
   const pills = [];
   if (spec.endpointPath === '/chat/completions' || spec.endpointPath === '/completions') {
@@ -2092,6 +2161,12 @@ function renderRequestInspector(forceSyncEditor = false) {
     pills.push(`<span class="param-pill">重排端点：<code>POST /rerank</code>（传入 <code>query</code> + <code>documents</code> + <code>top_n</code>）</span>`);
   } else if (spec.endpointPath === '/images/generations') {
     pills.push(`<span class="param-pill">生图端点：<code>POST /images/generations</code>（传入 <code>prompt</code> + <code>size</code>）</span>`);
+  } else if (spec.endpointPath === '/audio/speech') {
+    if (spec.ttsProtocol === 'fish') {
+      pills.push(`<span class="param-pill">Fish Audio 协议：Header 传 <code>model</code>，Body 传 <code>text</code> + <code>reference_id</code> + <code>format</code></span>`);
+    } else {
+      pills.push(`<span class="param-pill">OpenAI TTS 协议：<code>POST /audio/speech</code>（传入 <code>model</code> + <code>input</code> + <code>voice</code>）</span>`);
+    }
   }
   if (spec.thinkingParam === 'enable_thinking_false') {
     pills.push(`<span class="param-pill">思考控制：<code>"enable_thinking": false</code></span>`);
@@ -2257,6 +2332,8 @@ async function runPlayground() {
       toolsJson: $('#pg-tools-json').value,
       ttsVoice: $('#tts-voice').value,
       ttsSpeed: $('#tts-speed').value,
+      ttsReferenceId: ($('#tts-reference-id')?.value || '').trim(),
+      ttsFormat: $('#tts-format')?.value || 'mp3',
       audioBlob: state.sttBlob,
       audioFilename: state.sttFilename,
       embeddingDimensions: $('#emb-dimensions')?.value || '',
@@ -3171,11 +3248,11 @@ function bindEvents() {
     renderRequestInspector(false);
   });
   // 任何请求参数变化时，实时更新下方协议检视器的请求报文预览
-  ['#pg-stream', '#pg-thinking-param', '#pg-endpoint-type', '#tts-voice', '#emb-encoding', '#rerank-return-docs', '#img-size'].forEach(sel => {
+  ['#pg-stream', '#pg-thinking-param', '#pg-endpoint-type', '#tts-voice', '#tts-format', '#emb-encoding', '#rerank-return-docs', '#img-size'].forEach(sel => {
     const el = $(sel);
     if (el) el.addEventListener('change', () => renderRequestInspector(false));
   });
-  ['#pg-system', '#pg-prompt', '#pg-tools-json', '#vision-url', '#emb-dimensions', '#rerank-topn', '#rerank-docs', '#img-n'].forEach(sel => {
+  ['#pg-system', '#pg-prompt', '#pg-tools-json', '#vision-url', '#tts-reference-id', '#emb-dimensions', '#rerank-topn', '#rerank-docs', '#img-n'].forEach(sel => {
     const el = $(sel);
     if (el) el.addEventListener('input', () => renderRequestInspector(false));
   });

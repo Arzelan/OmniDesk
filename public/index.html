@@ -362,21 +362,38 @@
             </div>
           </div>
 
-          <div id="extra-tts" class="hidden form-grid-2 text-xs" style="padding:10px; border-radius:8px; background:var(--surface-2); border:1px solid var(--border);">
-            <div>
-              <div class="text-muted" style="margin-bottom:4px;">音色 (Voice)</div>
-              <select id="tts-voice">
-                <option value="alloy">alloy</option>
-                <option value="echo">echo</option>
-                <option value="fable">fable</option>
-                <option value="onyx">onyx</option>
-                <option value="nova">nova</option>
-                <option value="shimmer">shimmer</option>
-              </select>
+          <div id="extra-tts" class="hidden col text-xs" style="padding:10px; border-radius:8px; background:var(--surface-2); border:1px solid var(--border);">
+            <div id="tts-openai-opts" class="form-grid-2">
+              <div>
+                <div class="text-muted" style="margin-bottom:4px;">音色 (Voice)</div>
+                <select id="tts-voice">
+                  <option value="alloy">alloy</option>
+                  <option value="echo">echo</option>
+                  <option value="fable">fable</option>
+                  <option value="onyx">onyx</option>
+                  <option value="nova">nova</option>
+                  <option value="shimmer">shimmer</option>
+                </select>
+              </div>
+              <div>
+                <div class="text-muted" style="margin-bottom:4px;">语速 (<span id="tts-speed-val">1.0</span>x)</div>
+                <input id="tts-speed" type="range" min="0.5" max="2.0" step="0.1" value="1.0" />
+              </div>
             </div>
-            <div>
-              <div class="text-muted" style="margin-bottom:4px;">语速 (<span id="tts-speed-val">1.0</span>x)</div>
-              <input id="tts-speed" type="range" min="0.5" max="2.0" step="0.1" value="1.0" />
+            <div id="tts-fish-opts" class="hidden form-grid-2">
+              <div>
+                <div class="text-muted" style="margin-bottom:4px;">参考音色 ID (reference_id，可选)</div>
+                <input id="tts-reference-id" type="text" class="mono" placeholder="例如：933563129e564b19a115bedd57b7406a" />
+              </div>
+              <div>
+                <div class="text-muted" style="margin-bottom:4px;">输出格式 (format)</div>
+                <select id="tts-format">
+                  <option value="mp3">mp3</option>
+                  <option value="wav">wav</option>
+                  <option value="opus">opus</option>
+                  <option value="pcm">pcm</option>
+                </select>
+              </div>
             </div>
           </div>
 
@@ -1137,8 +1154,8 @@ Python 是一种广泛用于人工智能和后端开发的高级编程语言。
         </div>
 
         <div>
-          <div class="text-muted" style="margin-bottom:4px;">API Base URL *（填到 /v1 或完整 /chat/completions 均可）</div>
-          <input id="f-baseUrl" type="text" required class="mono" placeholder="例如：https://api.deepseek.com/v1 或 https://.../v1/chat/completions" />
+          <div class="text-muted" style="margin-bottom:4px;">API Base URL *（填到 /v1 或完整端点均可；末尾加 # 禁用自动补全）</div>
+          <input id="f-baseUrl" type="text" required class="mono" placeholder="例如：https://api.deepseek.com/v1 或 https://api.fish.audio/v1/tts" />
           <div id="f-url-preview-box" class="url-preview-box">
             <span class="url-preview-label">实际请求预览 (POST)：</span>
             <code id="f-url-preview" class="mono url-preview-val">--</code>
