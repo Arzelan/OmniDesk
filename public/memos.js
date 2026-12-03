@@ -101,7 +101,49 @@
     if (el) el.textContent = String(mState.items.length);
   }
 
-  // ==================== 轻量安全 Markdown + 交互待办 + #标签 渲染 ====================
+  // ==================== 多巴胺标签配色索引（同标签全局稳定同色） ====================
+  const DOPAMINE_TAG_COUNT = 10;
+
+  function getDopamineTagClass(tag) {
+    const s = String(tag || '');
+    let hash = 2166136261;
+    for (let i = 0; i < s.length; i++) {
+      hash ^= s.charCodeAt(i);
+      hash = Math.imul(hash, 16777619);
+    }
+    const idx = Math.abs(hash) % DOPAMINE_TAG_COUNT;
+    return `dopamine-tag-${idx}`;
+  }
+
+  // 从正文提取标签（与后端保持一致，用于兜底补齐）
+  function extractInlineTags(content) {
+    const tags = [];
+    const seen = new Set();
+    const withoutCode = String(content || '').replace(/```[\s\S]*?```/g, '');
+    const re = /(?:^|[\s\u3000])#([^\s#`'"<>()[\]{}.,;:!?，。；：！？]+)/g;
+    let m;
+    while ((m = re.exec(withoutCode)) !== null) {
+      const t = m[1].replace(/\/+$/, '').trim();
+      if (t && !/^\d+$/.test(t) && !seen.has(t)) {
+        seen.add(t);
+        tags.push(t);
+      }
+    }
+    return tags;
+  }
+
+  // 剥离单行文本中的 #标签（保留纯数字如 #123），避免正文夹杂标签影响阅读
+  function stripInlineTagsFromLine(line) {
+    return String(line || '')
+      .replace(/(^|[\s\u3000])#([^\s#`'"<>()[\]{}.,;:!?，。；：！？]+)/g, (match, pre, tag) => {
+        if (/^\d+$/.test(tag)) return match;
+        return pre ? ' ' : '';
+      })
+      .replace(/[ \t]{2,}/g, ' ')
+      .trim();
+  }
+
+  // ==================== 轻量安全 Markdown + 交互待办渲染（标签统一移至卡片底部） ====================
   function renderMemoContentHtml(memo) {
     const raw = String(memo.content || '');
     const lines = raw.split('\n');
@@ -118,11 +160,6 @@
       s = s.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
       // URL 链接
       s = s.replace(/(https?:\/\/[^\s<]+)/g, '<a href="$1" target="_blank" rel="noopener noreferrer" style="color:var(--primary,#2563eb);">$1</a>');
-      // #标签
-      s = s.replace(/(^|[\s\u3000])#([^\s#`'"<>()[\]{}.,;:!?，。；：！？]+)/g, (_, pre, tag) => {
-        if (/^\d+$/.test(tag)) return `${pre}#${tag}`;
-        return `${pre}<span class="memo-inline-tag" data-memo-tag="${tag}">#${tag}</span>`;
-      });
       return s;
     };
 
@@ -142,27 +179,40 @@
         codeBuf.push(line);
         continue;
       }
-      // 交互式待办行：- [ ] 或 - [x]（紧凑单行，避免 pre-wrap 放大换行）
+      // 交互式待办行：- [ ] 或 - [x]（紧凑单行，剥离行内标签）
       const todoMatch = line.match(/^(\s*[-*]\s*)\[([ xX])\]\s+(.*)$/);
       if (todoMatch) {
         todoLineIdx++;
         const done = todoMatch[2].toLowerCase() === 'x';
-        out.push(`<label class="memo-todo-line ${done ? 'is-done' : ''}"><input type="checkbox" data-memo-todo="${escapeHtml(memo.id)}" data-line-idx="${i}" ${done ? 'checked' : ''} /><span>${formatInline(todoMatch[3])}</span></label>`);
+        const cleanTodoText = stripInlineTagsFromLine(todoMatch[3]);
+        out.push(`<label class="memo-todo-line ${done ? 'is-done' : ''}"><input type="checkbox" data-memo-todo="${escapeHtml(memo.id)}" data-line-idx="${i}" ${done ? 'checked' : ''} /><span>${formatInline(cleanTodoText)}</span></label>`);
+        continue;
+      }
+      // 如果整行原本包含 #标签 且剥离后为空，直接跳过该行，避免首尾出现多余空行
+      const hadTag = /(?:^|[\s\u3000])#([^\s#`'"<>()[\]{}.,;:!?，。；：！？]+)/.test(line);
+      const cleanLine = stripInlineTagsFromLine(line);
+      if (hadTag && !cleanLine) {
         continue;
       }
       // 引用行
-      if (line.startsWith('> ')) {
-        out.push(`<div style="border-left:3px solid var(--primary,#2563eb); padding-left:10px; color:var(--text-muted); margin:2px 0;">${formatInline(line.slice(2))}</div>`);
+      if (cleanLine.startsWith('> ')) {
+        out.push(`<div style="border-left:3px solid var(--primary,#2563eb); padding-left:10px; color:var(--text-muted); margin:2px 0;">${formatInline(cleanLine.slice(2))}</div>`);
         continue;
       }
-      if (line.trim() === '') {
-        out.push('<div class="memo-empty-gap"></div>');
-      } else {
-        out.push(`<div class="memo-text-line">${formatInline(line)}</div>`);
+      if (!cleanLine) {
+        if (out.length > 0 && out[out.length - 1] !== '<div class="memo-empty-gap"></div>') {
+          out.push('<div class="memo-empty-gap"></div>');
+        }
+        continue;
       }
+      out.push(`<div class="memo-text-line">${formatInline(cleanLine)}</div>`);
     }
     if (inCode && codeBuf.length) {
       out.push(`<pre class="code-block" style="margin:6px 0; font-size:12px;">${escapeHtml(codeBuf.join('\n'))}</pre>`);
+    }
+    // 清理末尾多余空行占位
+    while (out.length > 0 && out[out.length - 1] === '<div class="memo-empty-gap"></div>') {
+      out.pop();
     }
     return out.join('');
   }
@@ -254,12 +304,66 @@
     if (countEl) countEl.textContent = `${sorted.length} 个`;
     if (!sorted.length) {
       cloudEl.innerHTML = '<span class="text-xs text-muted">暂无标签（正文输入 #标签 自动生成）</span>';
+      renderComposerQuickTags([]);
       return;
     }
     cloudEl.innerHTML = sorted.map(([tag, cnt]) => {
       const active = mState.filterTag === tag;
-      return `<button type="button" data-memo-tag="${escapeHtml(tag)}" class="btn ${active ? 'btn-primary' : 'btn-outline'} btn-xs">#${escapeHtml(tag)} (${cnt})</button>`;
+      const colorCls = getDopamineTagClass(tag);
+      return `<button type="button" data-memo-tag="${escapeHtml(tag)}" class="memo-dopamine-tag ${colorCls} ${active ? 'is-active' : ''}">#${escapeHtml(tag)} <span class="memo-tag-cnt">${cnt}</span></button>`;
     }).join('');
+    renderComposerQuickTags(sorted);
+  }
+
+  // ==================== 渲染发布区「已有标签快速选择条」 ====================
+  function renderComposerQuickTags(sortedTags = null) {
+    const wrap = $('#memo-quick-tags');
+    if (!wrap) return;
+    let list = sortedTags;
+    if (!list) {
+      const tagMap = new Map();
+      for (const item of mState.items) {
+        for (const t of (item.tags || [])) {
+          tagMap.set(t, (tagMap.get(t) || 0) + 1);
+        }
+      }
+      list = Array.from(tagMap.entries()).sort((a, b) => b[1] - a[1]);
+    }
+    if (!list.length) {
+      wrap.innerHTML = '';
+      wrap.classList.add('hidden');
+      return;
+    }
+    const curVal = $('#memo-input')?.value || '';
+    const activeSet = new Set(extractInlineTags(curVal));
+    wrap.classList.remove('hidden');
+    wrap.innerHTML = `<span class="memo-quick-tags-label">常用标签：</span>` + list.map(([tag]) => {
+      const isSelected = activeSet.has(tag);
+      const colorCls = getDopamineTagClass(tag);
+      return `<button type="button" data-quick-tag="${escapeHtml(tag)}" class="memo-dopamine-tag ${colorCls} ${isSelected ? 'is-active' : ''}" title="${isSelected ? '点击从当前输入移除' : '点击快速添加到当前输入'}">${isSelected ? '✓ ' : '+ '}#${escapeHtml(tag)}</button>`;
+    }).join('');
+  }
+
+  // 点击快速标签：已有则移除，未有则追加到输入框末尾
+  function toggleComposerQuickTag(tag) {
+    const ta = $('#memo-input');
+    if (!ta || !tag) return;
+    const val = ta.value;
+    const curTags = new Set(extractInlineTags(val));
+    if (curTags.has(tag)) {
+      const escaped = tag.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const next = val
+        .replace(new RegExp(`(^|[\\s\\u3000])#${escaped}(?=$|[\\s\\u3000#\`'"<>()\\[\\]{}.,;:!?，。；：！？])`, 'g'), (_, pre) => (pre ? ' ' : ''))
+        .replace(/[ \t]{2,}/g, ' ')
+        .replace(/[ \t]+\n/g, '\n')
+        .trim();
+      ta.value = next;
+    } else {
+      const sep = !val ? '' : (/[\s\n]$/.test(val) ? '' : ' ');
+      ta.value = `${val}${sep}#${tag} `;
+    }
+    ta.focus();
+    renderComposerQuickTags();
   }
 
   // ==================== 渲染时间线动态流 ====================
@@ -353,6 +457,9 @@
     const isEditing = mState.editingId === memo.id;
     const imgs = (memo.attachments || []).filter(a => a.isImage);
     const files = (memo.attachments || []).filter(a => !a.isImage);
+    const tagSet = new Set([...(memo.tags || []), ...extractInlineTags(memo.content)]);
+    const cardTags = Array.from(tagSet);
+    const bodyHtml = renderMemoContentHtml(memo);
 
     return `
       <article class="memo-card ${memo.pinned ? 'is-pinned' : ''}" data-memo-id="${escapeHtml(memo.id)}">
@@ -376,7 +483,7 @@
               <button type="button" data-maction="save-edit" data-mid="${escapeHtml(memo.id)}" class="btn btn-primary btn-xs">保存修改</button>
             </div>
           </div>
-        ` : `<div class="memo-body">${renderMemoContentHtml(memo)}</div>`}
+        ` : (bodyHtml ? `<div class="memo-body">${bodyHtml}</div>` : '')}
 
         ${imgs.length ? `
           <div class="memo-img-grid">
@@ -387,6 +494,16 @@
         ${files.length ? `
           <div class="memo-file-list">
             ${files.map(f => `<a class="memo-file-pill" href="${escapeHtml(f.url)}?name=${encodeURIComponent(f.name)}" target="_blank" download="${escapeHtml(f.name)}"><span>📎</span><span>${escapeHtml(f.name)}</span><span class="text-muted">(${fmtSize(f.size)})</span></a>`).join('')}
+          </div>
+        ` : ''}
+
+        ${!isEditing && cardTags.length ? `
+          <div class="memo-footer-tags">
+            ${cardTags.map(tag => {
+              const active = mState.filterTag === tag;
+              const colorCls = getDopamineTagClass(tag);
+              return `<button type="button" data-memo-tag="${escapeHtml(tag)}" class="memo-dopamine-tag ${colorCls} ${active ? 'is-active' : ''}" title="点击按 #${escapeHtml(tag)} 筛选">#${escapeHtml(tag)}</button>`;
+            }).join('')}
           </div>
         ` : ''}
       </article>
@@ -639,6 +756,16 @@
       const tag = btn.dataset.memoTag;
       mState.filterTag = (mState.filterTag === tag) ? '' : tag;
       renderAllMemosUI();
+    });
+
+    // 发布区：点击已有标签快速添加/取消，输入变化时同步选中状态
+    $('#memo-quick-tags')?.addEventListener('click', (e) => {
+      const btn = e.target.closest('button[data-quick-tag]');
+      if (!btn) return;
+      toggleComposerQuickTag(btn.dataset.quickTag);
+    });
+    $('#memo-input')?.addEventListener('input', () => {
+      renderComposerQuickTags();
     });
 
     // 时间线内交互（点击 #标签、勾选待办、图片灯箱、置顶/编辑/保存/复制/删除）

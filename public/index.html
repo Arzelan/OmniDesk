@@ -126,7 +126,17 @@
 
           <div class="row" style="flex-shrink:0;">
             <button id="btn-privacy-mask" class="btn btn-secondary btn-xs" title="遮罩/显示敏感信息（15 秒无操作自动遮罩）">已遮罩 · 点击显示</button>
-            <button id="btn-theme" class="btn btn-outline btn-xs" title="切换浅色 / 深色主题">切换主题</button>
+            <button id="btn-theme" type="button" class="theme-switch" title="切换浅色 / 深色主题" aria-label="切换浅色 / 深色主题">
+              <span class="theme-switch-track">
+                <span class="theme-switch-icon is-sun" aria-hidden="true">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"></circle><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"></path></svg>
+                </span>
+                <span class="theme-switch-icon is-moon" aria-hidden="true">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path></svg>
+                </span>
+                <span class="theme-switch-thumb"></span>
+              </span>
+            </button>
           </div>
         </div>
       </header>
@@ -915,6 +925,8 @@ Python 是一种广泛用于人工智能和后端开发的高级编程语言。
         <div class="memos-main col" style="gap:14px;">
           <div id="memo-composer" class="card col memo-composer-card">
             <textarea id="memo-input" rows="4" placeholder="记下此刻的想法、灵感或待办... 支持 #标签、- [ ] 待办、Markdown、直接 Ctrl+V 粘贴截图或拖拽文件（Ctrl+Enter 发送）"></textarea>
+
+            <div id="memo-quick-tags" class="memo-quick-tags hidden"></div>
 
             <div id="memo-draft-attachments" class="memo-att-preview hidden"></div>
 

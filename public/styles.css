@@ -1,4 +1,5 @@
 :root {
+  color-scheme: light;
   --bg: #f4f7fb;
   --surface: rgba(255, 255, 255, 0.92);
   --surface-solid: #ffffff;
@@ -32,36 +33,38 @@
 }
 
 [data-theme="dark"] {
-  --bg: #080c14;
-  --surface: rgba(17, 24, 39, 0.82);
-  --surface-solid: #111827;
-  --surface-2: rgba(15, 23, 42, 0.78);
-  --sidebar: rgba(12, 17, 29, 0.88);
-  --border: rgba(148, 163, 184, 0.16);
-  --border-glow: rgba(56, 189, 248, 0.42);
-  --text: #f1f5f9;
-  --muted: #94a3b8;
-  --primary: #3b82f6;
-  --accent: #38bdf8;
-  --accent-2: #818cf8;
+  color-scheme: dark;
+  /* 借鉴 GitHub Dark Dimmed 经典护眼暗灰蓝色阶 */
+  --bg: #22272e;
+  --surface: #2d333b;
+  --surface-solid: #2d333b;
+  --surface-2: #22272e;
+  --sidebar: rgba(28, 33, 40, 0.94);
+  --border: #444c56;
+  --border-glow: rgba(83, 155, 245, 0.55);
+  --text: #cdd9e5;
+  --muted: #8b949e;
+  --primary: #316dca;
+  --accent: #539bf5;
+  --accent-2: #986ee2;
   --primary-fg: #ffffff;
-  --secondary: rgba(30, 41, 59, 0.85);
-  --secondary-fg: #e2e8f0;
-  --success: #34d399;
-  --warning: #fbbf24;
-  --error: #f87171;
-  --link: #38bdf8;
-  --chart-1: #38bdf8;
-  --chart-2: #34d399;
-  --chart-3: #fbbf24;
-  --chart-4: #22d3ee;
-  --chart-5: #fb7185;
-  --chart-6: #818cf8;
-  --shadow: 0 4px 16px rgba(0, 0, 0, 0.4);
-  --shadow-hover: 0 10px 30px rgba(56, 189, 248, 0.14);
-  --bg-grid-dot: rgba(56, 189, 248, 0.07);
-  --bg-ambient: radial-gradient(960px 460px at 15% -10%, rgba(56, 189, 248, 0.13), transparent 62%),
-                radial-gradient(760px 400px at 88% -5%, rgba(129, 140, 248, 0.13), transparent 58%);
+  --secondary: #373e47;
+  --secondary-fg: #cdd9e5;
+  --success: #57ab5a;
+  --warning: #c69026;
+  --error: #e5534b;
+  --link: #539bf5;
+  --chart-1: #539bf5;
+  --chart-2: #57ab5a;
+  --chart-3: #c69026;
+  --chart-4: #39c5cf;
+  --chart-5: #e5534b;
+  --chart-6: #986ee2;
+  --shadow: 0 3px 12px rgba(0, 0, 0, 0.24);
+  --shadow-hover: 0 8px 24px rgba(0, 0, 0, 0.34);
+  --bg-grid-dot: rgba(139, 148, 158, 0.08);
+  --bg-ambient: radial-gradient(900px 420px at 18% -10%, rgba(83, 155, 245, 0.08), transparent 62%),
+                radial-gradient(720px 360px at 88% -5%, rgba(152, 110, 226, 0.07), transparent 58%);
 }
 
 * { box-sizing: border-box; }
@@ -290,7 +293,14 @@ pre, code, .mono {
 .stat-sub { font-size: 12px; color: var(--muted); }
 
 /* Inputs & Buttons */
-input[type="text"], input[type="number"], select, textarea {
+input[type="text"],
+input[type="number"],
+input[type="password"],
+input[type="date"],
+input[type="url"],
+input[type="search"],
+select,
+textarea {
   width: 100%;
   padding: 7px 10px;
   border-radius: 8px;
@@ -299,9 +309,58 @@ input[type="text"], input[type="number"], select, textarea {
   color: var(--text);
   font-size: 13px;
   outline: none;
-  transition: border-color 0.15s;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease, background 0.15s ease;
 }
-input:focus, select:focus, textarea:focus { border-color: var(--primary); }
+input:focus, select:focus, textarea:focus {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px rgba(59, 130, 246, 0.16);
+}
+[data-theme="dark"] input:focus,
+[data-theme="dark"] select:focus,
+[data-theme="dark"] textarea:focus {
+  box-shadow: 0 0 0 3px rgba(56, 189, 248, 0.18);
+}
+
+/* 现代科技风日期选择组件适配（覆盖全站所有 date 输入框与原生暗黑日历弹窗） */
+input[type="date"] {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.02em;
+  cursor: pointer;
+  min-height: 34px;
+}
+input[type="date"]::-webkit-datetime-edit {
+  padding: 0 2px;
+}
+input[type="date"]::-webkit-datetime-edit-fields-wrapper {
+  color: var(--text);
+}
+input[type="date"]::-webkit-datetime-edit-text {
+  color: var(--muted);
+  padding: 0 2px;
+}
+input[type="date"]::-webkit-datetime-edit-year-field:focus,
+input[type="date"]::-webkit-datetime-edit-month-field:focus,
+input[type="date"]::-webkit-datetime-edit-day-field:focus {
+  background: var(--accent);
+  color: #ffffff;
+  border-radius: 4px;
+}
+input[type="date"]::-webkit-calendar-picker-indicator {
+  cursor: pointer;
+  padding: 3px;
+  border-radius: 6px;
+  opacity: 0.78;
+  transition: opacity 0.15s ease, background 0.15s ease, transform 0.15s ease;
+}
+input[type="date"]::-webkit-calendar-picker-indicator:hover {
+  opacity: 1;
+  background: rgba(59, 130, 246, 0.14);
+  transform: scale(1.06);
+}
+[data-theme="dark"] input[type="date"]::-webkit-calendar-picker-indicator {
+  filter: drop-shadow(0 0 4px rgba(56, 189, 248, 0.35));
+}
 textarea { resize: vertical; }
 
 .btn {
@@ -919,13 +978,14 @@ th { color: var(--muted); font-weight: 500; }
 }
 .card-mini-kv-hint {
   font-size: 11px;
-  color: var(--accent);
-  opacity: 0.65;
+  color: var(--muted);
+  opacity: 0.45;
   flex-shrink: 0;
-  transition: opacity 0.14s ease;
+  transition: opacity 0.14s ease, color 0.14s ease;
 }
 .card-mini-kv:hover .card-mini-kv-hint {
   opacity: 1;
+  color: var(--accent);
 }
 .card-mini-eye {
   border: none;
@@ -966,12 +1026,116 @@ th { color: var(--muted); font-weight: 500; }
 .model-card {
   backdrop-filter: blur(10px);
   -webkit-backdrop-filter: blur(10px);
-  transition: transform 0.18s ease, border-color 0.18s ease, box-shadow 0.18s ease;
+  transition: transform 0.18s ease, border-color 0.18s ease, box-shadow 0.18s ease, background 0.18s ease;
 }
 .model-card:hover {
   transform: translateY(-2px);
   border-color: var(--border-glow);
   box-shadow: var(--shadow-hover);
+}
+/* GitHub Dark Dimmed 柔和暗色 4 级明度阶梯：分组底(#1c2128) < 画布(#22272e) < 浮起模型卡(#2d333b) > 内凹代码槽(#22272e) */
+[data-theme="dark"] .provider-group-card {
+  background: #1c2128;
+  border-color: #373e47;
+}
+[data-theme="dark"] .model-card {
+  background: #2d333b;
+  border: 1px solid #444c56;
+  box-shadow: 0 3px 12px rgba(0, 0, 0, 0.22), inset 0 1px 0 rgba(205, 217, 229, 0.05);
+}
+[data-theme="dark"] .model-card:hover {
+  background: #323942;
+  border-color: #539bf5;
+  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.30), 0 0 0 1px rgba(83, 155, 245, 0.22);
+}
+[data-theme="dark"] .card-code-box {
+  background: #22272e;
+  border: 1px solid #373e47;
+  box-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.2);
+}
+[data-theme="dark"] .card-mini-kv:hover {
+  background: rgba(83, 155, 245, 0.10);
+  border-color: rgba(83, 155, 245, 0.38);
+}
+
+/* 右上角：太阳 - 月亮 科技风主题开关 */
+.theme-switch {
+  border: none;
+  background: transparent;
+  padding: 0;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  outline: none;
+}
+.theme-switch-track {
+  position: relative;
+  width: 56px;
+  height: 28px;
+  border-radius: 999px;
+  background: linear-gradient(135deg, #e0ecff, #eef2ff);
+  border: 1px solid rgba(37, 99, 235, 0.28);
+  box-shadow: inset 0 1px 3px rgba(15, 23, 42, 0.08);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 6px;
+  transition: background 0.25s ease, border-color 0.25s ease, box-shadow 0.25s ease;
+}
+.theme-switch:hover .theme-switch-track {
+  border-color: var(--accent);
+  box-shadow: 0 0 10px rgba(37, 99, 235, 0.22);
+}
+.theme-switch-icon {
+  width: 14px;
+  height: 14px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 2;
+  transition: color 0.25s ease, opacity 0.25s ease, transform 0.25s ease;
+}
+.theme-switch-icon svg {
+  width: 13px;
+  height: 13px;
+}
+.theme-switch-icon.is-sun {
+  color: #f59e0b;
+  opacity: 1;
+}
+.theme-switch-icon.is-moon {
+  color: #64748b;
+  opacity: 0.5;
+}
+.theme-switch-thumb {
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: linear-gradient(135deg, #ffffff, #fef3c7);
+  box-shadow: 0 2px 6px rgba(245, 158, 11, 0.35), 0 0 0 1px rgba(245, 158, 11, 0.25);
+  transition: transform 0.26s cubic-bezier(0.34, 1.45, 0.64, 1), background 0.25s ease, box-shadow 0.25s ease;
+  z-index: 1;
+}
+[data-theme="dark"] .theme-switch-track {
+  background: linear-gradient(135deg, #0b1222, #172038);
+  border-color: rgba(56, 189, 248, 0.38);
+  box-shadow: inset 0 1px 4px rgba(0, 0, 0, 0.5), 0 0 10px rgba(56, 189, 248, 0.14);
+}
+[data-theme="dark"] .theme-switch-thumb {
+  transform: translateX(28px);
+  background: linear-gradient(135deg, #38bdf8, #6366f1);
+  box-shadow: 0 0 12px rgba(56, 189, 248, 0.65);
+}
+[data-theme="dark"] .theme-switch-icon.is-sun {
+  color: #64748b;
+  opacity: 0.45;
+}
+[data-theme="dark"] .theme-switch-icon.is-moon {
+  color: #ffffff;
+  opacity: 1;
 }
 .dot-online {
   box-shadow: 0 0 8px var(--success);
@@ -1784,3 +1948,82 @@ body.privacy-masked .sensitive-field {
 .text-xs { font-size: 12px; }
 .text-sm { font-size: 13px; }
 .fw-600 { font-weight: 600; }
+
+/* 随手记发布区：已有标签快速选择条 */
+.memo-quick-tags {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 2px 2px;
+}
+.memo-quick-tags-label {
+  font-size: 11px;
+  color: var(--muted);
+  flex-shrink: 0;
+}
+
+/* 随手记底部统一标签栏 + 10 组多巴胺配色 */
+.memo-footer-tags {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px dashed var(--border);
+}
+
+.memo-dopamine-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 10px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 1.4;
+  border: 1px solid var(--d-border, rgba(59, 130, 246, 0.35));
+  background: var(--d-bg, rgba(59, 130, 246, 0.14));
+  color: var(--d-fg, #2563eb);
+  cursor: pointer;
+  transition: transform 0.14s ease, box-shadow 0.14s ease, background 0.14s ease, color 0.14s ease;
+}
+.memo-dopamine-tag:hover {
+  transform: translateY(-1px);
+  box-shadow: 0 3px 10px var(--d-glow, rgba(59, 130, 246, 0.25));
+}
+.memo-dopamine-tag.is-active {
+  background: var(--d-solid, #2563eb);
+  border-color: transparent;
+  color: #ffffff !important;
+  box-shadow: 0 3px 12px var(--d-glow, rgba(59, 130, 246, 0.38));
+}
+.memo-tag-cnt {
+  font-size: 10.5px;
+  opacity: 0.78;
+}
+
+/* 亮色模式：通透明快多巴胺色板 */
+.dopamine-tag-0 { --d-bg: rgba(255, 77, 141, 0.13); --d-fg: #e11d68; --d-border: rgba(255, 77, 141, 0.32); --d-solid: #ff4d8d; --d-glow: rgba(255, 77, 141, 0.32); } /* 珊瑚粉 */
+.dopamine-tag-1 { --d-bg: rgba(255, 122, 0, 0.13);  --d-fg: #d95b00; --d-border: rgba(255, 122, 0, 0.32);  --d-solid: #ff7a00; --d-glow: rgba(255, 122, 0, 0.32); }  /* 活力橙 */
+.dopamine-tag-2 { --d-bg: rgba(234, 179, 8, 0.16);  --d-fg: #a16207; --d-border: rgba(234, 179, 8, 0.40);  --d-solid: #eab308; --d-glow: rgba(234, 179, 8, 0.32); }  /* 柠檬黄 */
+.dopamine-tag-3 { --d-bg: rgba(34, 197, 94, 0.14);  --d-fg: #15803d; --d-border: rgba(34, 197, 94, 0.34);  --d-solid: #22c55e; --d-glow: rgba(34, 197, 94, 0.32); }  /* 青柠绿 */
+.dopamine-tag-4 { --d-bg: rgba(6, 182, 212, 0.14);  --d-fg: #0e7490; --d-border: rgba(6, 182, 212, 0.34);  --d-solid: #06b6d4; --d-glow: rgba(6, 182, 212, 0.32); }  /* 薄荷青 */
+.dopamine-tag-5 { --d-bg: rgba(37, 99, 235, 0.13);  --d-fg: #1d4ed8; --d-border: rgba(37, 99, 235, 0.32);  --d-solid: #2563eb; --d-glow: rgba(37, 99, 235, 0.32); }  /* 电光蓝 */
+.dopamine-tag-6 { --d-bg: rgba(139, 92, 246, 0.14); --d-fg: #6d28d9; --d-border: rgba(139, 92, 246, 0.34); --d-solid: #8b5cf6; --d-glow: rgba(139, 92, 246, 0.32); } /* 梦幻紫 */
+.dopamine-tag-7 { --d-bg: rgba(217, 70, 239, 0.14); --d-fg: #a21caf; --d-border: rgba(217, 70, 239, 0.34); --d-solid: #d946ef; --d-glow: rgba(217, 70, 239, 0.32); } /* 莓果洋红 */
+.dopamine-tag-8 { --d-bg: rgba(244, 63, 94, 0.13);  --d-fg: #be123c; --d-border: rgba(244, 63, 94, 0.32);  --d-solid: #f43f5e; --d-glow: rgba(244, 63, 94, 0.32); }  /* 草莓红 */
+.dopamine-tag-9 { --d-bg: rgba(16, 185, 129, 0.14); --d-fg: #047857; --d-border: rgba(16, 185, 129, 0.34); --d-solid: #10b981; --d-glow: rgba(16, 185, 129, 0.32); } /* 翡翠绿 */
+
+/* 暗色模式：霓虹高对比多巴胺色板 */
+[data-theme="dark"] .dopamine-tag-0 { --d-bg: rgba(255, 77, 141, 0.18); --d-fg: #ff85b3; --d-border: rgba(255, 77, 141, 0.38); }
+[data-theme="dark"] .dopamine-tag-1 { --d-bg: rgba(255, 138, 36, 0.18); --d-fg: #ffaa5c; --d-border: rgba(255, 138, 36, 0.38); }
+[data-theme="dark"] .dopamine-tag-2 { --d-bg: rgba(250, 204, 21, 0.18); --d-fg: #fde047; --d-border: rgba(250, 204, 21, 0.38); }
+[data-theme="dark"] .dopamine-tag-3 { --d-bg: rgba(74, 222, 128, 0.18); --d-fg: #86efac; --d-border: rgba(74, 222, 128, 0.38); }
+[data-theme="dark"] .dopamine-tag-4 { --d-bg: rgba(34, 211, 238, 0.18); --d-fg: #67e8f9; --d-border: rgba(34, 211, 238, 0.38); }
+[data-theme="dark"] .dopamine-tag-5 { --d-bg: rgba(56, 189, 248, 0.18); --d-fg: #7dd3fc; --d-border: rgba(56, 189, 248, 0.38); }
+[data-theme="dark"] .dopamine-tag-6 { --d-bg: rgba(167, 139, 250, 0.18); --d-fg: #c4b5fd; --d-border: rgba(167, 139, 250, 0.38); }
+[data-theme="dark"] .dopamine-tag-7 { --d-bg: rgba(232, 121, 249, 0.18); --d-fg: #f0abfc; --d-border: rgba(232, 121, 249, 0.38); }
+[data-theme="dark"] .dopamine-tag-8 { --d-bg: rgba(251, 113, 133, 0.18); --d-fg: #fda4af; --d-border: rgba(251, 113, 133, 0.38); }
+[data-theme="dark"] .dopamine-tag-9 { --d-bg: rgba(52, 211, 153, 0.18); --d-fg: #6ee7b7; --d-border: rgba(52, 211, 153, 0.38); }
