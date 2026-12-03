@@ -6,6 +6,32 @@
   const LS_TODO_CACHE = 'omnidesk_home_ai_todos_v1';
   const LS_COMMUTE_CACHE = 'omnidesk_home_ai_commute_v1';
   const LS_HOTNEWS_SOURCE = 'omnidesk_home_hotnews_source';
+  const LS_WIDGETS_CFG = 'omnidesk_home_widgets_v1';
+  const LS_SEARCH_ENG = 'omnidesk_home_search_eng';
+
+  const SEARCH_ENGINES = {
+    google:   { label: 'Google', url: q => `https://www.google.com/search?q=${encodeURIComponent(q)}` },
+    baidu:    { label: '百度',   url: q => `https://www.baidu.com/s?wd=${encodeURIComponent(q)}` },
+    github:   { label: 'GitHub', url: q => `https://github.com/search?q=${encodeURIComponent(q)}` },
+    bilibili: { label: 'B站',    url: q => `https://search.bilibili.com/all?keyword=${encodeURIComponent(q)}` },
+    zhihu:    { label: '知乎',   url: q => `https://www.zhihu.com/search?type=content&q=${encodeURIComponent(q)}` }
+  };
+
+  const DEFAULT_WIDGETS = {
+    commuteProgress: true,
+    searchBar: true,
+    pomodoro: true,
+    hotnews: true
+  };
+
+  function loadWidgetsCfg() {
+    try {
+      const raw = localStorage.getItem(LS_WIDGETS_CFG);
+      return raw ? { ...DEFAULT_WIDGETS, ...JSON.parse(raw) } : { ...DEFAULT_WIDGETS };
+    } catch (_) {
+      return { ...DEFAULT_WIDGETS };
+    }
+  }
 
   const hState = {
     cfg: {
@@ -15,6 +41,8 @@
       aiTodoEnabled: true,
       aiCommuteAdviceEnabled: true
     },
+    widgets: loadWidgetsCfg(),
+    searchEngine: localStorage.getItem(LS_SEARCH_ENG) || 'google',
     weather: null,
     bookmarks: [],
     summary: null,
@@ -22,7 +50,14 @@
     aiTodosCache: null,
     aiCommuteCache: null,
     hotNewsSource: localStorage.getItem(LS_HOTNEWS_SOURCE) || 'baidu',
-    hotNewsMap: {}
+    hotNewsMap: {},
+    pomo: {
+      totalSec: 25 * 60,
+      remainSec: 25 * 60,
+      running: false,
+      timer: null,
+      modeMins: 25
+    }
   };
 
   function pad2(n) {
@@ -76,6 +111,125 @@
     if ($('#home-clock-time')) $('#home-clock-time').textContent = timeStr;
     if ($('#home-solar-date')) $('#home-solar-date').textContent = `阳历 ${solarStr}`;
     if ($('#home-lunar-date')) $('#home-lunar-date').textContent = getChineseLunarText(now);
+    updateWorkProgress(now);
+  }
+
+  // ==================== 1.5 下班倒计时 + 今日工作进度条 ====================
+  function parseHHMMToMinutes(str, fallbackH) {
+    const m = String(str || '').match(/^(\d{1,2}):(\d{2})$/);
+    if (!m) return fallbackH * 60;
+    return Math.max(0, Math.min(23, Number(m[1]))) * 60 + Math.max(0, Math.min(59, Number(m[2])));
+  }
+
+  function updateWorkProgress(now = new Date()) {
+    const textEl = $('#home-work-countdown');
+    const pctEl = $('#home-work-pct');
+    const barEl = $('#home-work-bar');
+    if (!textEl || !pctEl || !barEl) return;
+
+    const startMin = parseHHMMToMinutes(hState.cfg.commuteStart, 9);
+    const endMin = Math.max(startMin + 30, parseHHMMToMinutes(hState.cfg.commuteEnd, 18));
+    const curMin = now.getHours() * 60 + now.getMinutes() + now.getSeconds() / 60;
+
+    if (curMin < startMin) {
+      const diff = Math.ceil(startMin - curMin);
+      const hh = Math.floor(diff / 60);
+      const mm = diff % 60;
+      textEl.textContent = `🌅 距上班 (${hState.cfg.commuteStart}) 还有 ${hh > 0 ? hh + ' 小时 ' : ''}${mm} 分`;
+      pctEl.textContent = '0%';
+      barEl.style.width = '0%';
+    } else if (curMin >= endMin) {
+      textEl.textContent = `🎉 已下班 (${hState.cfg.commuteEnd}) · 好好享受自由时光`;
+      pctEl.textContent = '100%';
+      barEl.style.width = '100%';
+    } else {
+      const left = Math.ceil(endMin - curMin);
+      const hh = Math.floor(left / 60);
+      const mm = left % 60;
+      const pct = Math.min(100, Math.max(0, Math.round(((curMin - startMin) / (endMin - startMin)) * 100)));
+      textEl.textContent = `🕒 距下班 (${hState.cfg.commuteEnd}) 还有 ${hh > 0 ? hh + ' 小时 ' : ''}${mm} 分`;
+      pctEl.textContent = `${pct}%`;
+      barEl.style.width = `${pct}%`;
+    }
+  }
+
+  // ==================== 1.6 自选组件显隐 ====================
+  function applyWidgetsVisibility() {
+    Object.entries(hState.widgets).forEach(([key, visible]) => {
+      const el = $(`#home-widget-${key}`);
+      if (el) el.classList.toggle('hidden', !visible);
+      const cb = document.querySelector(`input[data-home-widget="${key}"]`);
+      if (cb) cb.checked = Boolean(visible);
+    });
+    // 如果热点榜被隐藏，下方自动切换为 2 栏更协调
+    const grid = document.querySelector('.home-bento-3col');
+    if (grid) grid.classList.toggle('is-no-hotnews', !hState.widgets.hotnews);
+  }
+
+  // ==================== 1.7 轻量番茄钟专注计时 ====================
+  function renderPomodoro() {
+    const disp = $('#home-pomo-display');
+    const bar = $('#home-pomo-bar');
+    const btn = $('#btn-pomo-toggle');
+    if (!disp || !bar || !btn) return;
+    const m = Math.floor(hState.pomo.remainSec / 60);
+    const s = hState.pomo.remainSec % 60;
+    disp.textContent = `${pad2(m)}:${pad2(s)}`;
+    const pct = hState.pomo.totalSec > 0
+      ? Math.round(((hState.pomo.totalSec - hState.pomo.remainSec) / hState.pomo.totalSec) * 100)
+      : 0;
+    bar.style.width = `${Math.min(100, Math.max(0, pct))}%`;
+    btn.textContent = hState.pomo.running ? '暂停' : (hState.pomo.remainSec < hState.pomo.totalSec ? '继续' : '开始专注');
+  }
+
+  function stopPomodoroTimer() {
+    if (hState.pomo.timer) {
+      clearInterval(hState.pomo.timer);
+      hState.pomo.timer = null;
+    }
+    hState.pomo.running = false;
+  }
+
+  function setPomodoroMode(mins) {
+    stopPomodoroTimer();
+    hState.pomo.modeMins = mins;
+    hState.pomo.totalSec = mins * 60;
+    hState.pomo.remainSec = mins * 60;
+    $$('.pomo-mode-btn').forEach(b => {
+      b.className = `btn ${Number(b.dataset.pomoMins) === mins ? 'btn-secondary' : 'btn-outline'} btn-xs pomo-mode-btn`;
+    });
+    renderPomodoro();
+  }
+
+  function togglePomodoro() {
+    if (hState.pomo.running) {
+      stopPomodoroTimer();
+      renderPomodoro();
+      return;
+    }
+    if (hState.pomo.remainSec <= 0) {
+      hState.pomo.remainSec = hState.pomo.totalSec;
+    }
+    hState.pomo.running = true;
+    renderPomodoro();
+    hState.pomo.timer = setInterval(() => {
+      hState.pomo.remainSec--;
+      if (hState.pomo.remainSec <= 0) {
+        hState.pomo.remainSec = 0;
+        stopPomodoroTimer();
+        renderPomodoro();
+        const isBreak = hState.pomo.modeMins !== 25;
+        const msg = isBreak ? '休息结束，准备开始下一轮专注！' : '25 分钟专注完成！起来活动一下喝口水吧~';
+        toast(`🍅 ${msg}`, 'success');
+        if ('Notification' in window && Notification.permission === 'granted') {
+          try {
+            new Notification('🍅 OmniDesk 番茄钟提醒', { body: msg, requireInteraction: false });
+          } catch (_) {}
+        }
+        return;
+      }
+      renderPomodoro();
+    }, 1000);
   }
 
   // ==================== 2. 读取与保存主页配置 ====================
@@ -524,13 +678,7 @@
       `;
     };
 
-    const half = Math.ceil(items.length / 2);
-    const leftItems = items.slice(0, half);
-    const rightItems = items.slice(half);
-    listEl.innerHTML = `
-      <div class="hotnews-col">${leftItems.map((it, i) => renderItem(it, i)).join('')}</div>
-      <div class="hotnews-col">${rightItems.map((it, i) => renderItem(it, half + i)).join('')}</div>
-    `;
+    listEl.innerHTML = items.map((it, i) => renderItem(it, i)).join('');
   }
 
   async function fetchHotNews(source = hState.hotNewsSource, force = false) {
@@ -726,6 +874,56 @@
       }
     });
 
+    // 自选主页组件菜单
+    $('#btn-home-widgets-cfg')?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      $('#home-widgets-menu')?.classList.toggle('hidden');
+    });
+    $('#home-widgets-menu')?.addEventListener('change', (e) => {
+      const key = e.target?.dataset?.homeWidget;
+      if (!key) return;
+      hState.widgets[key] = Boolean(e.target.checked);
+      localStorage.setItem(LS_WIDGETS_CFG, JSON.stringify(hState.widgets));
+      applyWidgetsVisibility();
+    });
+    document.addEventListener('click', (e) => {
+      if (!e.target.closest('#btn-home-widgets-cfg') && !e.target.closest('#home-widgets-menu')) {
+        $('#home-widgets-menu')?.classList.add('hidden');
+      }
+    });
+
+    // 聚合搜索栏（切换引擎 + 回车直达）
+    const syncSearchEngines = () => {
+      $$('#home-search-engines .home-eng-btn').forEach(btn => {
+        btn.dataset.active = String(btn.dataset.eng === hState.searchEngine);
+      });
+      const eng = SEARCH_ENGINES[hState.searchEngine] || SEARCH_ENGINES.google;
+      if ($('#home-search-input')) $('#home-search-input').placeholder = `使用 ${eng.label} 搜索，回车直达...`;
+    };
+    syncSearchEngines();
+    $('#home-search-engines')?.addEventListener('click', (e) => {
+      const btn = e.target.closest('button[data-eng]');
+      if (!btn) return;
+      hState.searchEngine = btn.dataset.eng;
+      localStorage.setItem(LS_SEARCH_ENG, hState.searchEngine);
+      syncSearchEngines();
+      $('#home-search-input')?.focus();
+    });
+    $('#home-widget-searchBar')?.addEventListener('submit', (e) => {
+      e.preventDefault();
+      const q = ($('#home-search-input')?.value || '').trim();
+      if (!q) return;
+      const eng = SEARCH_ENGINES[hState.searchEngine] || SEARCH_ENGINES.google;
+      window.open(eng.url(q), '_blank', 'noopener,noreferrer');
+    });
+
+    // 番茄钟事件
+    $$('.pomo-mode-btn').forEach(btn => {
+      btn.addEventListener('click', () => setPomodoroMode(Number(btn.dataset.pomoMins || 25)));
+    });
+    $('#btn-pomo-toggle')?.addEventListener('click', togglePomodoro);
+    $('#btn-pomo-reset')?.addEventListener('click', () => setPomodoroMode(hState.pomo.modeMins));
+
     // 全网热点榜 Tab 切换与强制刷新
     $('#home-hotnews-tabs')?.addEventListener('click', (e) => {
       const btn = e.target.closest('button[data-hot-source]');
@@ -745,11 +943,14 @@
   }
 
   // ==================== 启动初始化 ====================
+  applyWidgetsVisibility();
+  renderPomodoro();
   updateClockAndDates();
   setInterval(updateClockAndDates, 1000);
   bindHomeEvents();
   renderAiTodos();
   loadHomeSettings().then(() => {
+    updateWorkProgress();
     fetchWeather(false);
   });
   fetchBookmarks();
