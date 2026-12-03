@@ -1920,6 +1920,261 @@ async function callAssistantMemoTodos(days = 7) {
   };
 }
 
+// ==================== 主页全网热点新闻抓取（GitHub / 百度 / 虎嗅 / 少数派 / 36氪 + 15 分钟缓存） ====================
+const hotNewsCacheMap = new Map();
+const HOT_NEWS_CACHE_TTL_MS = 15 * 60 * 1000;
+
+const HOT_NEWS_SOURCES = {
+  baidu: { key: 'baidu', label: '百度热搜', homeUrl: 'https://top.baidu.com/board?tab=realtime' },
+  github: { key: 'github', label: 'GitHub 热点', homeUrl: 'https://github.com/trending' },
+  '36kr': { key: '36kr', label: '36氪', homeUrl: 'https://36kr.com' },
+  sspai: { key: 'sspai', label: '少数派', homeUrl: 'https://sspai.com' },
+  huxiu: { key: 'huxiu', label: '虎嗅', homeUrl: 'https://www.huxiu.com' }
+};
+
+function decodeXmlEntities(str) {
+  return String(str || '')
+    .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, '$1')
+    .replace(/&amp;/g, '&')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;|&apos;/g, "'")
+    .replace(/&#(\d+);/g, (_, n) => String.fromCharCode(Number(n)))
+    .replace(/<[^>]+>/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function parseRssItems(xmlText, limit = 14) {
+  const items = [];
+  const itemRegex = /<item\b[^>]*>([\s\S]*?)<\/item>/gi;
+  let m;
+  while ((m = itemRegex.exec(xmlText)) !== null && items.length < limit) {
+    const block = m[1];
+    const titleM = block.match(/<title\b[^>]*>([\s\S]*?)<\/title>/i);
+    const linkM = block.match(/<link\b[^>]*>([\s\S]*?)<\/link>/i);
+    const pubM = block.match(/<pubDate\b[^>]*>([\s\S]*?)<\/pubDate>/i);
+    const title = decodeXmlEntities(titleM ? titleM[1] : '');
+    const url = decodeXmlEntities(linkM ? linkM[1] : '');
+    if (!title || !url) continue;
+    let timeText = '';
+    if (pubM && pubM[1]) {
+      const d = new Date(decodeXmlEntities(pubM[1]));
+      if (!Number.isNaN(d.getTime())) {
+        const pad2 = n => String(n).padStart(2, '0');
+        timeText = `${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+      }
+    }
+    items.push({ rank: items.length + 1, title, url, hot: timeText });
+  }
+  return items;
+}
+
+async function fetchTextWithProxyFallback(url, preferProxy = false, extraHeaders = {}) {
+  const tryOnce = async (useProxy) => {
+    const resp = await httpRequestBuffer(url, {
+      method: 'GET',
+      headers: {
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+        'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8',
+        ...extraHeaders
+      },
+      useProxy,
+      timeoutMs: 12000
+    });
+    if (resp.status < 200 || resp.status >= 300) {
+      throw new Error(`HTTP ${resp.status}`);
+    }
+    return resp.buffer.toString('utf8');
+  };
+  try {
+    return await tryOnce(preferProxy);
+  } catch (err) {
+    if (getSystemProxyUrl(true)) {
+      return await tryOnce(!preferProxy);
+    }
+    throw err;
+  }
+}
+
+async function fetchHotNews(sourceKey = 'baidu', force = false) {
+  const key = HOT_NEWS_SOURCES[sourceKey] ? sourceKey : 'baidu';
+  const meta = HOT_NEWS_SOURCES[key];
+  const cached = hotNewsCacheMap.get(key);
+  if (!force && cached && (Date.now() - cached.fetchedAt) < HOT_NEWS_CACHE_TTL_MS) {
+    return cached.data;
+  }
+
+  let items = [];
+  const hasProxy = Boolean(getSystemProxyUrl(true));
+
+  if (key === 'baidu') {
+    // 方式 1：百度官方热搜 API（兼容嵌套 content[0].content 结构）
+    try {
+      const raw = await fetchTextWithProxyFallback('https://top.baidu.com/api/board?platform=wise&tab=realtime', false, {
+        Accept: 'application/json',
+        Referer: 'https://top.baidu.com/board?tab=realtime'
+      });
+      const json = JSON.parse(raw);
+      const rawContent = json?.data?.cards?.[0]?.content || [];
+      const flatList = [];
+      for (const node of rawContent) {
+        if (Array.isArray(node?.content)) flatList.push(...node.content);
+        else if (node && (node.word || node.query)) flatList.push(node);
+      }
+      items = flatList.slice(0, 14).map((it, idx) => {
+        const score = Number(it.hotScore || 0);
+        const hotText = score >= 10000 ? `${(score / 10000).toFixed(1)}万` : (score ? String(score) : '');
+        const title = String(it.word || it.query || '').trim();
+        return {
+          rank: idx + 1,
+          title,
+          url: it.rawUrl || it.url || `https://www.baidu.com/s?wd=${encodeURIComponent(title)}`,
+          hot: hotText,
+          desc: String(it.desc || '').trim()
+        };
+      }).filter(it => it.title);
+    } catch (_) {}
+
+    // 方式 2 兜底：解析百度热搜官方 SSR 页面内嵌 s-data JSON
+    if (!items.length) {
+      const html = await fetchTextWithProxyFallback('https://top.baidu.com/board?tab=realtime', false);
+      const m = html.match(/<!--s-data:([\s\S]*?)-->/);
+      if (m && m[1]) {
+        const sdata = JSON.parse(m[1]);
+        const list = sdata?.data?.cards?.[0]?.content || [];
+        items = list.slice(0, 14).map((it, idx) => {
+          const score = Number(it.hotScore || 0);
+          const hotText = score >= 10000 ? `${(score / 10000).toFixed(1)}万` : (score ? String(score) : '');
+          const title = String(it.word || it.query || '').trim();
+          return {
+            rank: idx + 1,
+            title,
+            url: it.rawUrl || it.url || `https://www.baidu.com/s?wd=${encodeURIComponent(title)}`,
+            hot: hotText,
+            desc: String(it.desc || '').trim()
+          };
+        }).filter(it => it.title);
+      }
+    }
+  } else if (key === 'github') {
+    try {
+      const html = await fetchTextWithProxyFallback('https://github.com/trending?since=daily', hasProxy);
+      const artRe = /<article\b[^>]*class="[^"]*Box-row[^"]*"[^>]*>([\s\S]*?)<\/article>/gi;
+      let m;
+      while ((m = artRe.exec(html)) !== null && items.length < 14) {
+        const block = m[1];
+        const linkM = block.match(/<h2[^>]*>[\s\S]*?<a[^>]*href="\/([^"#?]+)"[^>]*>/i);
+        if (!linkM) continue;
+        const repoPath = linkM[1].trim();
+        const descM = block.match(/<p[^>]*class="[^"]*col-9[^"]*"[^>]*>([\s\S]*?)<\/p>/i);
+        const starsTodayM = block.match(/([\d,]+)\s+stars\s+today/i);
+        const langM = block.match(/itemprop="programmingLanguage"[^>]*>([\s\S]*?)<\/span>/i);
+        const desc = decodeXmlEntities(descM ? descM[1] : '');
+        const lang = decodeXmlEntities(langM ? langM[1] : '');
+        const starsToday = starsTodayM ? `+${starsTodayM[1]} ★` : '';
+        items.push({
+          rank: items.length + 1,
+          title: repoPath,
+          url: `https://github.com/${repoPath}`,
+          hot: [lang, starsToday].filter(Boolean).join(' · '),
+          desc
+        });
+      }
+    } catch (_) {}
+
+    // 兜底：若 Trending HTML 解析为空，回退到 GitHub 官方公开搜索 API（近 7 天最热仓库）
+    if (!items.length) {
+      const sinceDate = getLocalDateStr(new Date(Date.now() - 7 * 86400000));
+      const apiRaw = await fetchTextWithProxyFallback(
+        `https://api.github.com/search/repositories?q=created:>${sinceDate}&sort=stars&order=desc&per_page=14`,
+        hasProxy,
+        { Accept: 'application/vnd.github+json' }
+      );
+      const apiJson = JSON.parse(apiRaw);
+      items = (apiJson.items || []).slice(0, 14).map((r, idx) => ({
+        rank: idx + 1,
+        title: r.full_name,
+        url: r.html_url,
+        hot: [r.language, `${r.stargazers_count} ★`].filter(Boolean).join(' · '),
+        desc: String(r.description || '').trim()
+      }));
+    }
+  } else if (key === 'sspai') {
+    const raw = await fetchTextWithProxyFallback(
+      'https://sspai.com/api/v1/article/index/page/get?limit=14&offset=0&created_at=0',
+      false,
+      { Accept: 'application/json' }
+    );
+    const json = JSON.parse(raw);
+    const list = Array.isArray(json?.data) ? json.data : [];
+    items = list.slice(0, 14).map((it, idx) => ({
+      rank: idx + 1,
+      title: String(it.title || '').trim(),
+      url: `https://sspai.com/post/${it.id}`,
+      hot: it.like_count ? `👍 ${it.like_count}` : '',
+      desc: String(it.summary || '').trim()
+    })).filter(it => it.title);
+  } else if (key === '36kr') {
+    const xml = await fetchTextWithProxyFallback('https://36kr.com/feed', false);
+    items = parseRssItems(xml, 14);
+  } else if (key === 'huxiu') {
+    // 方式 1：虎嗅官方 24 小时快讯 JSON 接口（稳定快速、零 RSS 超时）
+    try {
+      const raw = await fetchTextWithProxyFallback('https://moment-api.huxiu.com/web-v3/moment/feed?platform=www', false, {
+        Accept: 'application/json',
+        Referer: 'https://www.huxiu.com/'
+      });
+      const json = JSON.parse(raw);
+      const groups = json?.data?.moment_list?.datalist || [];
+      const flat = [];
+      for (const g of groups) {
+        if (Array.isArray(g?.datalist)) flat.push(...g.datalist);
+        else if (g && g.content) flat.push(g);
+      }
+      items = flat.slice(0, 14).map((it, idx) => {
+        const cleanText = decodeXmlEntities(it.content || '');
+        const titleM = cleanText.match(/^【([^】]+)】(.*)$/);
+        const title = titleM ? titleM[1].trim() : cleanText.slice(0, 48);
+        const url = it.url || (it.object_id ? `https://www.huxiu.com/moment/${it.object_id}.html` : 'https://www.huxiu.com/moment/');
+        return {
+          rank: idx + 1,
+          title,
+          url,
+          hot: it.format_time || '',
+          desc: cleanText
+        };
+      }).filter(it => it.title);
+    } catch (_) {}
+
+    // 方式 2 兜底：抓取虎嗅文章页提取最新热文链接
+    if (!items.length) {
+      const html = await fetchTextWithProxyFallback('https://www.huxiu.com/article/', false);
+      const seen = new Set();
+      const linkRe = /<a[^>]+href="(https?:\/\/www\.huxiu\.com\/article\/\d+\.html|\/article\/\d+\.html)"[^>]*>([\s\S]*?)<\/a>/gi;
+      let m;
+      while ((m = linkRe.exec(html)) !== null && items.length < 14) {
+        const url = m[1].startsWith('http') ? m[1] : `https://www.huxiu.com${m[1]}`;
+        const title = decodeXmlEntities(m[2]);
+        if (!title || title.length < 6 || seen.has(url)) continue;
+        seen.add(url);
+        items.push({ rank: items.length + 1, title, url, hot: '' });
+      }
+    }
+  }
+
+  const data = {
+    source: key,
+    label: meta.label,
+    homeUrl: meta.homeUrl,
+    items,
+    updatedAt: Date.now()
+  };
+  hotNewsCacheMap.set(key, { fetchedAt: Date.now(), data });
+  return data;
+}
+
 // 聚合主页全局状态与 15 天内到期预警（仅返回非敏感展示字段，严防泄露 Key/密码）
 function buildHomeSummary() {
   const models = readModels();
@@ -3276,6 +3531,17 @@ const server = http.createServer(async (req, res) => {
     }
     if (req.method === 'GET' && pathname === '/api/home/summary') {
       return sendJson(res, 200, buildHomeSummary());
+    }
+    if (req.method === 'GET' && pathname === '/api/home/hotnews') {
+      const source = urlObj.searchParams.get('source') || 'baidu';
+      const force = urlObj.searchParams.get('force') === '1';
+      try {
+        const news = await fetchHotNews(source, force);
+        return sendJson(res, 200, news);
+      } catch (err) {
+        writeAppLog('ERROR', 'HOTNEWS', err.message, { source });
+        return sendJson(res, 502, { error: `获取热点失败: ${err.message}` });
+      }
     }
     if (req.method === 'POST' && pathname === '/api/ai/commute-advice') {
       const body = await readJsonBody(req);

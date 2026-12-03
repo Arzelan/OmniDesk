@@ -5,6 +5,7 @@
 (function initHomeModule() {
   const LS_TODO_CACHE = 'omnidesk_home_ai_todos_v1';
   const LS_COMMUTE_CACHE = 'omnidesk_home_ai_commute_v1';
+  const LS_HOTNEWS_SOURCE = 'omnidesk_home_hotnews_source';
 
   const hState = {
     cfg: {
@@ -19,7 +20,9 @@
     summary: null,
     reminders: [],
     aiTodosCache: null,
-    aiCommuteCache: null
+    aiCommuteCache: null,
+    hotNewsSource: localStorage.getItem(LS_HOTNEWS_SOURCE) || 'baidu',
+    hotNewsMap: {}
   };
 
   function pad2(n) {
@@ -480,8 +483,111 @@
     }).join('');
   }
 
+  // ==================== 7. 全网热点榜（百度 / GitHub / 36氪 / 少数派 / 虎嗅） ====================
+  function renderHotNewsTabs() {
+    $$('#home-hotnews-tabs .hotnews-tab').forEach(btn => {
+      btn.dataset.active = String(btn.dataset.hotSource === hState.hotNewsSource);
+    });
+  }
+
+  function renderHotNewsList(data) {
+    const listEl = $('#home-hotnews-list');
+    const timeEl = $('#home-hotnews-time');
+    const moreEl = $('#home-hotnews-more');
+    if (!listEl) return;
+
+    if (moreEl && data?.homeUrl) moreEl.href = data.homeUrl;
+    if (timeEl && data?.updatedAt) {
+      const d = new Date(data.updatedAt);
+      timeEl.textContent = `更新于 ${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+    }
+
+    const items = Array.isArray(data?.items) ? data.items : [];
+    if (!items.length) {
+      listEl.innerHTML = `<div class="text-xs text-muted">暂未抓取到该平台热点数据，可点击右上角「↻ 刷新」重试。</div>`;
+      return;
+    }
+
+    const renderItem = (it, idx) => {
+      const rank = it.rank || (idx + 1);
+      const rankCls = rank === 1 ? 'is-top1' : rank === 2 ? 'is-top2' : rank === 3 ? 'is-top3' : '';
+      const showDesc = data.source === 'github' && it.desc;
+      return `
+        <a class="hotnews-item" href="${escapeHtml(it.url)}" target="_blank" rel="noopener noreferrer" title="${escapeHtml(it.desc || it.title)}">
+          <span class="hotnews-rank mono ${rankCls}">${rank}</span>
+          <div class="hotnews-main">
+            <div class="hotnews-title truncate">${escapeHtml(it.title)}</div>
+            ${showDesc ? `<div class="hotnews-desc truncate">${escapeHtml(it.desc)}</div>` : ''}
+          </div>
+          ${it.hot ? `<span class="hotnews-hot mono">${escapeHtml(it.hot)}</span>` : ''}
+        </a>
+      `;
+    };
+
+    const half = Math.ceil(items.length / 2);
+    const leftItems = items.slice(0, half);
+    const rightItems = items.slice(half);
+    listEl.innerHTML = `
+      <div class="hotnews-col">${leftItems.map((it, i) => renderItem(it, i)).join('')}</div>
+      <div class="hotnews-col">${rightItems.map((it, i) => renderItem(it, half + i)).join('')}</div>
+    `;
+  }
+
+  async function fetchHotNews(source = hState.hotNewsSource, force = false) {
+    hState.hotNewsSource = source;
+    localStorage.setItem(LS_HOTNEWS_SOURCE, source);
+    renderHotNewsTabs();
+
+    const listEl = $('#home-hotnews-list');
+    if (!force && hState.hotNewsMap[source]) {
+      listEl?.classList.remove('is-loading');
+      renderHotNewsList(hState.hotNewsMap[source]);
+      return;
+    }
+    // 切换时保留固定高度并仅轻度淡化，避免清空列表导致页面高度跳动和滚动条回弹
+    if (listEl) {
+      if (!listEl.children.length || listEl.querySelector('.hotnews-placeholder')) {
+        listEl.innerHTML = `<div class="hotnews-placeholder text-xs text-muted">正在加载热点榜单...</div>`;
+      } else {
+        listEl.classList.add('is-loading');
+      }
+    }
+
+    try {
+      const qs = new URLSearchParams({ source, ...(force ? { force: '1' } : {}) });
+      const res = await fetch(`/api/home/hotnews?${qs.toString()}`);
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || '加载失败');
+      hState.hotNewsMap[source] = data;
+      if (hState.hotNewsSource === source) {
+        listEl?.classList.remove('is-loading');
+        renderHotNewsList(data);
+      }
+    } catch (err) {
+      if (hState.hotNewsSource === source && listEl) {
+        listEl.classList.remove('is-loading');
+        listEl.innerHTML = `<div class="hotnews-placeholder text-xs text-error">加载失败：${escapeHtml(err.message)}（可点击右上角刷新重试）</div>`;
+      }
+    }
+  }
+
   // ==================== 事件绑定 ====================
   function bindHomeEvents() {
+    // 左侧菜单栏收起 / 展开（自动记住状态，收起后给所有菜单项补齐悬停 title）
+    const appShell = document.querySelector('.app-shell');
+    const sidebarItems = $$('#sidebar-nav .sidebar-item');
+    sidebarItems.forEach(item => {
+      const txt = item.querySelector('.sidebar-item-text')?.textContent?.trim();
+      if (txt && !item.title) item.title = txt;
+    });
+    if (localStorage.getItem('omnidesk_sidebar_collapsed') === 'true') {
+      appShell?.classList.add('is-sidebar-collapsed');
+    }
+    $('#btn-sidebar-toggle')?.addEventListener('click', () => {
+      const collapsed = appShell?.classList.toggle('is-sidebar-collapsed');
+      localStorage.setItem('omnidesk_sidebar_collapsed', String(Boolean(collapsed)));
+    });
+
     // 点击左上角工作台图标和标题返回工作台主页
     $('#sidebar-brand-home')?.addEventListener('click', () => {
       jumpToModule('home');
@@ -620,6 +726,16 @@
       }
     });
 
+    // 全网热点榜 Tab 切换与强制刷新
+    $('#home-hotnews-tabs')?.addEventListener('click', (e) => {
+      const btn = e.target.closest('button[data-hot-source]');
+      if (!btn) return;
+      fetchHotNews(btn.dataset.hotSource, false);
+    });
+    $('#btn-home-hotnews-refresh')?.addEventListener('click', () => {
+      fetchHotNews(hState.hotNewsSource, true);
+    });
+
     window.addEventListener('omnidesk:module-change', (e) => {
       if (e.detail?.module === 'home') {
         fetchSummaryAndReminders();
@@ -638,6 +754,7 @@
   });
   fetchBookmarks();
   fetchSummaryAndReminders();
+  fetchHotNews(hState.hotNewsSource, false);
   setInterval(() => {
     if (!$('#view-home')?.classList.contains('hidden')) {
       renderHomeRemindersPreview();
