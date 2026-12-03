@@ -13,7 +13,7 @@ if errorlevel 1 (
   pause
   exit /b 1
 )
+node "%~dp0server.js" --autostart-prompt
 start "" "http://127.0.0.1:%PORT%"
-echo.
-pause
+timeout /t 2 >nul
 exit /b 0

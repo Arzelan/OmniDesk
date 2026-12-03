@@ -4449,7 +4449,128 @@ async function runDaemonLauncher() {
   process.exit(0);
 }
 
-if (process.argv.includes('--daemon')) {
+/**
+ * Windows 开机静默自启管理（写入当前用户 Startup 目录的 .vbs 脚本，无需管理员权限、无黑窗闪烁、不弹出浏览器）
+ */
+function getWindowsAutostartVbsPath() {
+  const appData = process.env.APPDATA || '';
+  if (!appData) return '';
+  return path.join(appData, 'Microsoft', 'Windows', 'Start Menu', 'Programs', 'Startup', 'OmniDesk-AutoStart.vbs');
+}
+
+function handleAutostartCli(action) {
+  if (process.platform !== 'win32') {
+    console.log('当前系统非 Windows，请使用 crontab/systemd/launchd 配置开机自启。');
+    process.exit(0);
+  }
+  const vbsPath = getWindowsAutostartVbsPath();
+  if (!vbsPath) {
+    console.error('[错误] 未检测到 APPDATA 环境变量，无法定位 Windows 启动目录');
+    process.exit(1);
+  }
+
+  if (action === 'status') {
+    process.exit(fs.existsSync(vbsPath) ? 0 : 1);
+  }
+
+  if (action === 'uninstall') {
+    if (fs.existsSync(vbsPath)) {
+      fs.unlinkSync(vbsPath);
+      console.log('[开机自启] 已成功取消 OmniDesk 开机自动启动。');
+    } else {
+      console.log('[开机自启] 当前未注册开机自动启动。');
+    }
+    process.exit(0);
+  }
+
+  if (action === 'install') {
+    const nodeExe = process.execPath.replace(/"/g, '""');
+    const serverJs = __filename.replace(/"/g, '""');
+    const workDir = ROOT_DIR.replace(/"/g, '""');
+    // 使用 WScript.Shell 以隐藏窗口方式 (0) 静默执行 --daemon，仅拉起后台服务，绝不弹出浏览器
+    const vbsContent = [
+      'Set WshShell = CreateObject("WScript.Shell")',
+      `WshShell.CurrentDirectory = "${workDir}"`,
+      `WshShell.Run """${nodeExe}"" ""${serverJs}"" --daemon", 0, False`,
+      'Set WshShell = Nothing'
+    ].join('\r\n') + '\r\n';
+    fs.mkdirSync(path.dirname(vbsPath), { recursive: true });
+    fs.writeFileSync(vbsPath, vbsContent, 'utf8');
+    console.log('[开机自启] 注册成功！下次开机将自动在后台静默启动服务（不弹出浏览器）。');
+    console.log(`[开机自启] 启动脚本位置: ${vbsPath}`);
+    if (process.argv.includes('--install-autostart')) process.exit(0);
+    return;
+  }
+
+  if (action === 'prompt') {
+    if (fs.existsSync(vbsPath)) {
+      console.log('[开机自启] 已注册（开机自动静默启动服务；如需管理或取消请双击 autostart.bat）');
+      process.exit(0);
+    }
+    const readline = require('readline');
+    const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
+    rl.question('\n是否将 OmniDesk 注册为开机自动启动（后台静默运行，不弹浏览器）？[Y/N，默认 N]: ', (ans) => {
+      rl.close();
+      if (/^y(es)?$/i.test(String(ans || '').trim())) {
+        handleAutostartCli('install');
+      }
+      process.exit(0);
+    });
+    return;
+  }
+
+  if (action === 'menu') {
+    const readline = require('readline');
+    const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
+    const showMenu = () => {
+      const installed = fs.existsSync(vbsPath);
+      console.log('\n==================================================');
+      console.log('        OmniDesk 开机自动启动管理工具');
+      console.log('==================================================');
+      console.log(`  当前状态: ${installed ? '[ 已注册开机自动启动（后台静默运行，不弹浏览器） ]' : '[ 未注册开机自动启动 ]'}`);
+      console.log('');
+      console.log('  [1] 注册开机自动启动');
+      console.log('  [2] 取消开机自动启动');
+      console.log('  [0] 退出');
+      console.log('');
+      rl.question('请输入数字并按回车 [1 / 2 / 0]: ', (ans) => {
+        const c = String(ans || '').trim();
+        if (c === '1') {
+          console.log('');
+          handleAutostartCli('install');
+          showMenu();
+        } else if (c === '2') {
+          console.log('');
+          if (fs.existsSync(vbsPath)) {
+            fs.unlinkSync(vbsPath);
+            console.log('[开机自启] 已成功取消 OmniDesk 开机自动启动。');
+          } else {
+            console.log('[开机自启] 当前未注册开机自动启动。');
+          }
+          showMenu();
+        } else if (c === '0') {
+          rl.close();
+          process.exit(0);
+        } else {
+          showMenu();
+        }
+      });
+    };
+    showMenu();
+  }
+}
+
+if (process.argv.includes('--autostart-status')) {
+  handleAutostartCli('status');
+} else if (process.argv.includes('--autostart-prompt')) {
+  handleAutostartCli('prompt');
+} else if (process.argv.includes('--autostart-menu')) {
+  handleAutostartCli('menu');
+} else if (process.argv.includes('--install-autostart')) {
+  handleAutostartCli('install');
+} else if (process.argv.includes('--uninstall-autostart')) {
+  handleAutostartCli('uninstall');
+} else if (process.argv.includes('--daemon')) {
   runDaemonLauncher().catch((err) => {
     console.error('[错误] 启动失败:', err && err.message ? err.message : err);
     process.exit(1);
