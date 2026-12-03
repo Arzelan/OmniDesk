@@ -36,11 +36,14 @@
   const hState = {
     cfg: {
       city: '北京',
+      cities: ['北京'],
       commuteStart: '09:00',
       commuteEnd: '18:00',
       aiTodoEnabled: true,
       aiCommuteAdviceEnabled: true
     },
+    activeCity: '北京',
+    weatherByCity: {},
     widgets: loadWidgetsCfg(),
     searchEngine: localStorage.getItem(LS_SEARCH_ENG) || 'google',
     weather: null,
@@ -233,6 +236,21 @@
   }
 
   // ==================== 2. 读取与保存主页配置 ====================
+  function normalizeHomeCities(cities, primaryCity) {
+    const main = String(primaryCity || '北京').trim() || '北京';
+    const raw = Array.isArray(cities) ? cities : [main];
+    const list = [];
+    const seen = new Set();
+    for (const c of [main, ...raw]) {
+      const s = String(c || '').trim();
+      if (s && !seen.has(s)) {
+        seen.add(s);
+        list.push(s);
+      }
+    }
+    return list.length ? list.slice(0, 8) : ['北京'];
+  }
+
   async function loadHomeSettings() {
     try {
       const res = await fetch('/api/settings');
@@ -242,9 +260,13 @@
         hState.cfg = { ...hState.cfg, ...data.settings.home };
       }
     } catch (_) {}
+    hState.cfg.city = String(hState.cfg.city || '北京').trim() || '北京';
+    hState.cfg.cities = normalizeHomeCities(hState.cfg.cities, hState.cfg.city);
+    hState.activeCity = hState.cfg.city;
     if ($('#home-ai-todo-toggle')) $('#home-ai-todo-toggle').checked = Boolean(hState.cfg.aiTodoEnabled);
     if ($('#home-ai-commute-toggle')) $('#home-ai-commute-toggle').checked = Boolean(hState.cfg.aiCommuteAdviceEnabled);
     syncAiSectionsVisibility();
+    renderWeatherCityChips();
   }
 
   async function saveHomeSettings(patch) {
@@ -310,22 +332,77 @@
     }
   }
 
-  async function fetchWeather(force = false) {
+  function renderWeatherCityChips() {
+    const wrap = $('#home-weather-cities');
+    if (!wrap) return;
+    const cities = normalizeHomeCities(hState.cfg.cities, hState.cfg.city);
+    if (cities.length <= 1) {
+      wrap.innerHTML = '';
+      wrap.classList.add('hidden');
+      return;
+    }
+    wrap.classList.remove('hidden');
+    wrap.innerHTML = cities.map(c => {
+      const active = c === hState.activeCity;
+      const isDefault = c === hState.cfg.city;
+      const w = hState.weatherByCity[c];
+      const icon = w?.current?.weatherIcon || '';
+      const temp = (w?.current?.temp !== null && w?.current?.temp !== undefined) ? `${w.current.temp}°C` : '';
+      return `
+        <button type="button" class="home-city-chip" data-weather-city="${escapeHtml(c)}" data-active="${active}" title="${isDefault ? '默认城市 · 点击切换预览' : '点击切换查看该城市天气'}">
+          ${isDefault ? '<span style="color:var(--warning);">★</span>' : ''}
+          <span>${escapeHtml(c)}</span>
+          ${icon ? `<span>${icon}</span>` : ''}
+          ${temp ? `<span class="city-temp mono">${escapeHtml(temp)}</span>` : ''}
+        </button>
+      `;
+    }).join('');
+  }
+
+  async function fetchCityWeatherOnce(cityName, force = false) {
+    const qs = new URLSearchParams({
+      city: cityName,
+      commuteStart: hState.cfg.commuteStart || '09:00',
+      commuteEnd: hState.cfg.commuteEnd || '18:00',
+      ...(force ? { force: '1' } : {})
+    });
+    const res = await fetch(`/api/home/weather?${qs.toString()}`);
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || '天气获取失败');
+    hState.weatherByCity[cityName] = data.weather;
+    return data.weather;
+  }
+
+  async function fetchWeather(force = false, targetCity = '') {
+    const city = targetCity || hState.activeCity || hState.cfg.city || '北京';
+    hState.activeCity = city;
+    renderWeatherCityChips();
+
+    if (!force && hState.weatherByCity[city]) {
+      hState.weather = hState.weatherByCity[city];
+      renderWeatherCard();
+      renderCommuteAdviceFromCache();
+      return;
+    }
+
     const descEl = $('#home-weather-desc');
     if (descEl) descEl.textContent = '获取天气中...';
     try {
-      const qs = new URLSearchParams({
-        city: hState.cfg.city || '北京',
-        commuteStart: hState.cfg.commuteStart || '09:00',
-        commuteEnd: hState.cfg.commuteEnd || '18:00',
-        ...(force ? { force: '1' } : {})
-      });
-      const res = await fetch(`/api/home/weather?${qs.toString()}`);
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || '天气获取失败');
-      hState.weather = data.weather;
-      renderWeatherCard();
-      renderCommuteAdviceFromCache();
+      const weather = await fetchCityWeatherOnce(city, force);
+      if (hState.activeCity === city) {
+        hState.weather = weather;
+        renderWeatherCard();
+        renderCommuteAdviceFromCache();
+      }
+      renderWeatherCityChips();
+
+      // 后台静默拉取其余关注城市的微缩温度预览
+      const others = normalizeHomeCities(hState.cfg.cities, hState.cfg.city).filter(c => c !== city && (force || !hState.weatherByCity[c]));
+      if (others.length) {
+        Promise.allSettled(others.map(c => fetchCityWeatherOnce(c, force))).then(() => {
+          renderWeatherCityChips();
+        });
+      }
     } catch (err) {
       if (descEl) descEl.textContent = `获取失败: ${err.message}`;
     }
@@ -810,26 +887,109 @@
       setTimeout(() => $('#btn-add-reminder')?.click(), 80);
     });
 
-    // 天气配置与刷新
-    $('#btn-home-weather-refresh')?.addEventListener('click', () => fetchWeather(true));
+    // 天气卡片：点击多城市胶囊秒切城市
+    $('#home-weather-cities')?.addEventListener('click', (e) => {
+      const btn = e.target.closest('button[data-weather-city]');
+      if (!btn) return;
+      const city = btn.dataset.weatherCity;
+      if (city) fetchWeather(false, city);
+    });
+
+    // 天气配置与多城市管理弹窗
+    let draftCities = [];
+    let draftDefaultCity = '北京';
+
+    const renderDraftCitiesList = () => {
+      const wrap = $('#hw-cities-list');
+      if (!wrap) return;
+      wrap.innerHTML = draftCities.map(c => {
+        const isDef = c === draftDefaultCity;
+        return `
+          <div class="hw-city-row">
+            <div class="row" style="gap:6px; align-items:center;">
+              <span class="fw-600">${escapeHtml(c)}</span>
+              ${isDef ? '<span class="tag" style="background:rgba(234,179,8,0.16); color:var(--warning); font-size:10.5px;">★ 默认展示</span>' : ''}
+            </div>
+            <div class="row" style="gap:5px;">
+              ${!isDef ? `<button type="button" data-hw-action="default" data-hw-city="${escapeHtml(c)}" class="btn btn-outline btn-xs">设为默认</button>` : ''}
+              <button type="button" data-hw-action="remove" data-hw-city="${escapeHtml(c)}" class="btn btn-ghost-danger btn-xs">删除</button>
+            </div>
+          </div>
+        `;
+      }).join('');
+    };
+
+    const addDraftCity = () => {
+      const input = $('#hw-add-city-input');
+      const val = (input?.value || '').trim();
+      if (!val) return;
+      if (!draftCities.includes(val)) {
+        if (draftCities.length >= 8) {
+          toast('最多支持添加 8 个关注城市', 'warning');
+          return;
+        }
+        draftCities.push(val);
+      }
+      if (input) input.value = '';
+      renderDraftCitiesList();
+    };
+
+    $('#btn-hw-add-city')?.addEventListener('click', addDraftCity);
+    $('#hw-add-city-input')?.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        addDraftCity();
+      }
+    });
+    $('#hw-cities-list')?.addEventListener('click', (e) => {
+      const btn = e.target.closest('button[data-hw-action]');
+      if (!btn) return;
+      const act = btn.dataset.hwAction;
+      const c = btn.dataset.hwCity;
+      if (act === 'default') {
+        draftDefaultCity = c;
+        renderDraftCitiesList();
+      } else if (act === 'remove') {
+        if (draftCities.length <= 1) {
+          toast('至少需要保留 1 个城市', 'warning');
+          return;
+        }
+        draftCities = draftCities.filter(x => x !== c);
+        if (draftDefaultCity === c) draftDefaultCity = draftCities[0];
+        renderDraftCitiesList();
+      }
+    });
+
+    $('#btn-home-weather-refresh')?.addEventListener('click', () => fetchWeather(true, hState.activeCity));
     $('#btn-home-weather-cfg')?.addEventListener('click', () => {
-      $('#hw-city').value = hState.cfg.city || '北京';
+      draftCities = [...normalizeHomeCities(hState.cfg.cities, hState.cfg.city)];
+      draftDefaultCity = hState.cfg.city || draftCities[0] || '北京';
+      if ($('#hw-add-city-input')) $('#hw-add-city-input').value = '';
+      renderDraftCitiesList();
       $('#hw-commute-start').value = hState.cfg.commuteStart || '09:00';
       $('#hw-commute-end').value = hState.cfg.commuteEnd || '18:00';
       $('#home-weather-modal').classList.remove('hidden');
-      setTimeout(() => $('#hw-city')?.focus(), 40);
+      setTimeout(() => $('#hw-add-city-input')?.focus(), 40);
     });
     $('#btn-close-hw-modal')?.addEventListener('click', () => $('#home-weather-modal')?.classList.add('hidden'));
     $('#btn-cancel-hw-modal')?.addEventListener('click', () => $('#home-weather-modal')?.classList.add('hidden'));
     $('#home-weather-form')?.addEventListener('submit', async (e) => {
       e.preventDefault();
-      const city = $('#hw-city').value.trim() || '北京';
+      // 如果输入框里还填了未点“+添加”的城市名，自动帮用户加上
+      const pendingCity = ($('#hw-add-city-input')?.value || '').trim();
+      if (pendingCity && !draftCities.includes(pendingCity) && draftCities.length < 8) {
+        draftCities.push(pendingCity);
+      }
+      const cities = normalizeHomeCities(draftCities, draftDefaultCity);
+      const city = cities.includes(draftDefaultCity) ? draftDefaultCity : cities[0];
       const commuteStart = $('#hw-commute-start').value || '09:00';
       const commuteEnd = $('#hw-commute-end').value || '18:00';
-      await saveHomeSettings({ city, commuteStart, commuteEnd });
+      await saveHomeSettings({ city, cities, commuteStart, commuteEnd });
+      hState.activeCity = city;
+      hState.weatherByCity = {};
       $('#home-weather-modal')?.classList.add('hidden');
-      toast('地点与上下班时间已保存，正在更新天气...', 'success');
-      await fetchWeather(true);
+      toast('关注城市与上下班时间已保存，正在更新天气...', 'success');
+      await fetchWeather(true, city);
     });
 
     // AI 开关与手动分析按钮

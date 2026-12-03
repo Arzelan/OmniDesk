@@ -2715,6 +2715,56 @@ body.privacy-masked .sensitive-field {
   min-width: 180px;
 }
 
+/* 多城市天气预览与一键切换胶囊 */
+.home-weather-cities {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.home-city-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--muted);
+  font-size: 11.5px;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+.home-city-chip:hover {
+  border-color: var(--accent);
+  color: var(--text);
+}
+.home-city-chip[data-active="true"] {
+  border-color: var(--accent);
+  background: rgba(83, 155, 245, 0.16);
+  color: var(--text);
+  font-weight: 600;
+  box-shadow: 0 0 0 1px rgba(83, 155, 245, 0.2);
+}
+.home-city-chip .city-temp {
+  font-weight: 600;
+  color: var(--accent);
+}
+.hw-cities-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.hw-city-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+}
+
 /* 番茄钟 */
 .home-pomo-time {
   font-size: 28px;

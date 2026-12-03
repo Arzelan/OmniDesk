@@ -227,6 +227,7 @@ function readSettings() {
     imageSearchUseProxy: false,
     home: {
       city: '北京',
+      cities: ['北京'],
       commuteStart: '09:00',
       commuteEnd: '18:00',
       aiTodoEnabled: true,
@@ -4085,6 +4086,9 @@ const server = http.createServer(async (req, res) => {
           ...cur.home,
           ...(patch.home && typeof patch.home === 'object' ? {
             ...(patch.home.city !== undefined ? { city: String(patch.home.city || '北京').trim() || '北京' } : {}),
+            ...(Array.isArray(patch.home.cities) ? {
+              cities: Array.from(new Set(patch.home.cities.map(c => String(c || '').trim()).filter(Boolean))).slice(0, 8)
+            } : {}),
             ...(patch.home.commuteStart !== undefined ? { commuteStart: String(patch.home.commuteStart || '09:00').trim() } : {}),
             ...(patch.home.commuteEnd !== undefined ? { commuteEnd: String(patch.home.commuteEnd || '18:00').trim() } : {}),
             ...(patch.home.aiTodoEnabled !== undefined ? { aiTodoEnabled: Boolean(patch.home.aiTodoEnabled) } : {}),

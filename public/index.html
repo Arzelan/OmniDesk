@@ -252,6 +252,8 @@
             </div>
           </div>
 
+          <div id="home-weather-cities" class="home-weather-cities hidden"></div>
+
           <div id="home-commute-windows" class="home-commute-grid">
             <div class="home-commute-box">
               <div class="text-xs text-muted">今日下班时段</div>
@@ -2252,8 +2254,12 @@ Python 是一种广泛用于人工智能和后端开发的高级编程语言。
       </div>
       <form id="home-weather-form" class="col text-xs" style="gap:12px;">
         <div>
-          <div class="text-muted" style="margin-bottom:4px;">所在城市 *</div>
-          <input id="hw-city" type="text" required placeholder="例如：北京 / 上海 / 深圳 / 杭州" />
+          <div class="text-muted" style="margin-bottom:5px;">添加关注城市（可添加多个，在天气卡片中预览并一键切换）</div>
+          <div class="row" style="gap:6px;">
+            <input id="hw-add-city-input" type="text" placeholder="输入城市名，例如：上海 / 深圳 / 杭州" style="flex:1;" />
+            <button type="button" id="btn-hw-add-city" class="btn btn-secondary btn-xs" style="padding:7px 12px;">+ 添加</button>
+          </div>
+          <div id="hw-cities-list" class="hw-cities-list" style="margin-top:8px;"></div>
         </div>
         <div class="form-grid-2">
           <div>
