@@ -954,11 +954,163 @@
     }, 800);
   }
 
+  // ==================== 每日一次自动静默检查新版本 + 缓存 + 忽略此版本 ====================
+  const LS_AUTO_UPDATE_ENABLED = 'omnidesk_auto_update_enabled';
+  const LS_AUTO_UPDATE_CACHE = 'omnidesk_auto_update_cache_v1';
+  const LS_IGNORED_VERSION = 'omnidesk_ignored_update_key';
+  const AUTO_UPDATE_INTERVAL_MS = 24 * 60 * 60 * 1000;
+  let lastAutoUpdateData = null;
+
+  function getUpdateVersionKey(data) {
+    if (!data) return '';
+    return `${data.remoteVersion || ''}@${data.remoteCommit || data.behindCount || ''}`;
+  }
+
+  function showAutoUpdateFloatCard(data) {
+    const card = $('#update-float-card');
+    if (!card || !data || !data.hasUpdate) return;
+    const key = getUpdateVersionKey(data);
+    if (localStorage.getItem(LS_IGNORED_VERSION) === key) return;
+
+    lastAutoUpdateData = data;
+    const verEl = $('#ufc-ver-compare');
+    const cmEl = $('#ufc-commits');
+    const stEl = $('#ufc-status');
+    const acEl = $('#ufc-actions');
+    if (stEl) { stEl.textContent = ''; stEl.classList.add('hidden'); }
+    if (acEl) acEl.classList.remove('hidden');
+
+    const curText = `${data.currentVersion || 'v1.0.0'}${data.currentCommit ? ` (${data.currentCommit})` : ''}`;
+    const remText = `${data.remoteVersion || '最新版'}${data.remoteCommit ? ` (${data.remoteCommit})` : ''}`;
+    if (verEl) {
+      verEl.textContent = `${curText}  →  ${remText}（领先 ${data.behindCount || 1} 个更新）`;
+    }
+    if (cmEl) {
+      const list = Array.isArray(data.commits) ? data.commits : [];
+      cmEl.innerHTML = list.length
+        ? list.slice(0, 6).map(c => `<div class="truncate" title="${escapeHtml(c.message)}"><span style="color:var(--accent);">${escapeHtml(c.hash)}</span> ${escapeHtml(c.message)}</div>`).join('')
+        : '<div class="text-muted">检测到远端有新代码提交，建议更新。</div>';
+    }
+    card.classList.remove('hidden');
+  }
+
+  async function runDailySilentAutoCheck() {
+    if (localStorage.getItem(LS_AUTO_UPDATE_ENABLED) === 'false') return;
+    // 读取 24 小时缓存：一天内不再重复请求 GitHub
+    try {
+      const raw = localStorage.getItem(LS_AUTO_UPDATE_CACHE);
+      if (raw) {
+        const cached = JSON.parse(raw);
+        if (cached && cached.checkedAt && (Date.now() - cached.checkedAt) < AUTO_UPDATE_INTERVAL_MS) {
+          if (cached.data?.hasUpdate) showAutoUpdateFloatCard(cached.data);
+          return;
+        }
+      }
+    } catch (_) {}
+
+    const tryCheck = async (useProxy) => {
+      const res = await fetch('/api/system/check-update', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ useProxy })
+      });
+      const data = await res.json().catch(() => ({}));
+      return { ok: res.ok, data };
+    };
+
+    try {
+      let r = await tryCheck(false);
+      // 直连失败且检测到本机开启了系统代理时，静默尝试走一次代理
+      if (!r.ok && r.data?.systemProxy) {
+        r = await tryCheck(true);
+      }
+      if (!r.ok) return;
+      localStorage.setItem(LS_AUTO_UPDATE_CACHE, JSON.stringify({
+        checkedAt: Date.now(),
+        data: r.data
+      }));
+      if (r.data.hasUpdate) {
+        showAutoUpdateFloatCard(r.data);
+      }
+    } catch (_) {}
+  }
+
   function bindUpdateEvents() {
     $('#btn-check-update')?.addEventListener('click', () => runCheckUpdate(false));
+
+    // 自动检查开关
+    const autoToggle = $('#auto-check-update-toggle');
+    if (autoToggle) {
+      autoToggle.checked = localStorage.getItem(LS_AUTO_UPDATE_ENABLED) !== 'false';
+      autoToggle.addEventListener('change', (e) => {
+        localStorage.setItem(LS_AUTO_UPDATE_ENABLED, String(Boolean(e.target.checked)));
+        toast(e.target.checked ? '已开启每天自动检查新版本' : '已关闭自动检查新版本');
+      });
+    }
+
+    // 右下角新版本卡片交互
+    const hideFloatCard = () => $('#update-float-card')?.classList.add('hidden');
+    $('#btn-ufc-close')?.addEventListener('click', hideFloatCard);
+    $('#btn-ufc-later')?.addEventListener('click', hideFloatCard);
+    $('#btn-ufc-ignore')?.addEventListener('click', () => {
+      const key = getUpdateVersionKey(lastAutoUpdateData);
+      if (key) localStorage.setItem(LS_IGNORED_VERSION, key);
+      hideFloatCard();
+      toast('已忽略此版本，下次有更新版本时再提醒');
+    });
+    $('#btn-ufc-update')?.addEventListener('click', async () => {
+      if (!confirm('确认立即拉取 GitHub 最新代码更新本地项目吗？（你的 data/ 个人数据不会被覆盖）')) return;
+      const useProxy = Boolean(lastAutoUpdateData?.proxyUsed && lastAutoUpdateData.proxyUsed !== 'direct');
+      const stEl = $('#ufc-status');
+      const btn = $('#btn-ufc-update');
+      if (btn) { btn.disabled = true; btn.textContent = '更新中...'; }
+      if (stEl) { stEl.textContent = '正在拉取最新代码，请稍候...'; stEl.classList.remove('hidden'); }
+      try {
+        let res = await fetch('/api/system/apply-update', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ useProxy })
+        });
+        let data = await res.json().catch(() => ({}));
+        if (!res.ok && !useProxy && data.systemProxy) {
+          res = await fetch('/api/system/apply-update', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ useProxy: true })
+          });
+          data = await res.json().catch(() => ({}));
+        }
+        if (!res.ok) throw new Error(data.error || '更新失败');
+
+        localStorage.removeItem(LS_AUTO_UPDATE_CACHE);
+        apiFetchAppVersion();
+        if (stEl) {
+          stEl.innerHTML = `<span class="text-success fw-600">✓ 已更新至 ${escapeHtml(data.version)} (${escapeHtml(data.commit)})！</span>是否立即重启服务使新代码生效？`;
+        }
+        const acEl = $('#ufc-actions');
+        if (acEl) {
+          acEl.innerHTML = `
+            <button type="button" id="btn-ufc-close2" class="btn btn-outline btn-xs">稍后手动重启</button>
+            <button type="button" id="btn-ufc-restart-now" class="btn btn-primary btn-xs">🔄 立即重启服务</button>
+          `;
+          $('#btn-ufc-close2')?.addEventListener('click', hideFloatCard);
+          $('#btn-ufc-restart-now')?.addEventListener('click', () => {
+            hideFloatCard();
+            runServerRestart();
+          });
+        }
+      } catch (err) {
+        if (stEl) stEl.innerHTML = `<span class="text-error">更新失败：${escapeHtml(err.message)}</span>`;
+        if (btn) { btn.disabled = false; btn.textContent = '⬇ 立即更新'; }
+      }
+    });
+
     window.addEventListener('omnidesk:module-change', (e) => {
       if (e.detail?.module === 'settings') apiFetchAppVersion();
     });
+
+    // 页面加载后延迟 2.5 秒再静默检查，不抢占首屏渲染
+    setTimeout(runDailySilentAutoCheck, 2500);
   }
 
   bindEvents();

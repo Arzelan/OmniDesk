@@ -1501,8 +1501,14 @@ Python 是一种广泛用于人工智能和后端开发的高级编程语言。
         <div class="text-xs text-muted" style="line-height:1.6;">
           OmniDesk 是一个零外部依赖的本地个人全能工作台，集成了 AI 模型与服务商管理、多协议测试工坊、加密金库、WebDAV 同步与个人效率工具。
         </div>
-        <div class="text-xs mono">
-          仓库地址：<a href="https://github.com/Arzelan/OmniDesk" target="_blank" rel="noopener noreferrer" style="color:var(--accent); text-decoration:none;">https://github.com/Arzelan/OmniDesk</a>
+        <div class="row-between" style="flex-wrap:wrap; gap:8px;">
+          <div class="text-xs mono">
+            仓库地址：<a href="https://github.com/Arzelan/OmniDesk" target="_blank" rel="noopener noreferrer" style="color:var(--accent); text-decoration:none;">https://github.com/Arzelan/OmniDesk</a>
+          </div>
+          <label class="row text-xs text-muted" style="cursor:pointer; gap:5px;" title="每天最多自动静默检查一次 GitHub 新版本并缓存结果">
+            <input id="auto-check-update-toggle" type="checkbox" checked />
+            <span>每天自动检查新版本</span>
+          </label>
         </div>
 
         <!-- 版本检查与更新结果展示区 -->
@@ -2369,6 +2375,27 @@ Python 是一种广泛用于人工智能和后端开发的高级编程语言。
   <!-- 全屏高清图片灯箱 -->
   <div id="memo-lightbox" class="modal-backdrop hidden" style="z-index:80; cursor:zoom-out;">
     <img id="memo-lightbox-img" alt="高清大图" style="max-width:92vw; max-height:90vh; border-radius:10px; box-shadow:0 20px 60px rgba(0,0,0,0.65);" />
+  </div>
+
+  <!-- 自动检测新版本右下角悬浮提醒卡片 -->
+  <div id="update-float-card" class="update-float-card hidden">
+    <div class="row-between" style="align-items:center; gap:8px;">
+      <div class="row" style="gap:6px; align-items:center;">
+        <span style="font-size:15px;">🎉</span>
+        <strong style="font-size:13.5px;">发现 OmniDesk 新版本</strong>
+      </div>
+      <button type="button" id="btn-ufc-close" class="btn btn-outline btn-xs" title="稍后再说">&times;</button>
+    </div>
+    <div id="ufc-ver-compare" class="text-xs mono" style="color:var(--accent); font-weight:600;"></div>
+    <div id="ufc-commits" class="ufc-commits mono text-xs"></div>
+    <div id="ufc-status" class="text-xs text-muted hidden"></div>
+    <div id="ufc-actions" class="row-between" style="gap:6px; padding-top:4px;">
+      <button type="button" id="btn-ufc-ignore" class="btn btn-outline btn-xs">忽略此版本</button>
+      <div class="row" style="gap:6px;">
+        <button type="button" id="btn-ufc-later" class="btn btn-outline btn-xs">稍后</button>
+        <button type="button" id="btn-ufc-update" class="btn btn-primary btn-xs">⬇ 立即更新</button>
+      </div>
+    </div>
   </div>
 
   <div id="toast-container" class="toast-wrap"></div>

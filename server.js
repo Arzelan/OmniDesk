@@ -3930,6 +3930,12 @@ const server = http.createServer(async (req, res) => {
           if (parsedVer?.version) remoteVersion = parsedVer.version;
         } catch (_) {}
 
+        let remoteCommit = '';
+        try {
+          const rcRes = await runGitAsync(['rev-parse', '--short', `origin/${local.branch}`]);
+          remoteCommit = rcRes.stdout.trim();
+        } catch (_) {}
+
         writeAppLog('INFO', 'UPDATE', '检查 GitHub 更新完成', { behindCount, latestTag, route: fetchRes.proxyUsed });
         return sendJson(res, 200, {
           ok: true,
@@ -3937,6 +3943,7 @@ const server = http.createServer(async (req, res) => {
           currentCommit: local.commit,
           branch: local.branch,
           remoteVersion,
+          remoteCommit,
           latestTag,
           behindCount,
           hasUpdate: behindCount > 0,
