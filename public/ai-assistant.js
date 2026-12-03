@@ -649,8 +649,168 @@
     });
   }
 
+  // ==================== WebDAV 云端同步配置与操作 ====================
+  function applyWebdavUi(cfg) {
+    if (!cfg) return;
+    if ($('#wd-url')) $('#wd-url').value = cfg.url || 'https://dav.jianguoyun.com/dav/';
+    if ($('#wd-remoteDir')) $('#wd-remoteDir').value = cfg.remoteDir || 'OmniDesk';
+    if ($('#wd-username')) $('#wd-username').value = cfg.username || '';
+    if ($('#wd-password')) {
+      $('#wd-password').value = '';
+      $('#wd-password').placeholder = cfg.hasPassword ? '已保存密码（留空则保持不变）' : '请输入应用专用密码';
+    }
+    if ($('#wd-enabled')) $('#wd-enabled').checked = Boolean(cfg.enabled);
+    if ($('#wd-autoSync')) $('#wd-autoSync').checked = Boolean(cfg.autoSync);
+    if ($('#wd-syncAttachments')) $('#wd-syncAttachments').checked = Boolean(cfg.syncAttachments);
+    if ($('#wd-useProxy')) $('#wd-useProxy').checked = Boolean(cfg.useProxy);
+
+    const badge = $('#webdav-status-badge');
+    if (badge) {
+      if (cfg.enabled) {
+        badge.textContent = cfg.autoSync ? '已开启 · 自动同步' : '已开启 · 手动同步';
+        badge.style.color = 'var(--success)';
+      } else {
+        badge.textContent = '未启用';
+        badge.style.color = '';
+      }
+    }
+    const meta = $('#webdav-sync-meta');
+    if (meta && cfg.lastSyncAt) {
+      const d = new Date(cfg.lastSyncAt);
+      const pad2 = n => String(n).padStart(2, '0');
+      const ts = `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}`;
+      meta.textContent = `上次同步 (${ts})：${cfg.lastSyncSummary || (cfg.lastSyncStatus === 'success' ? '同步成功' : '同步异常')}`;
+      meta.style.color = cfg.lastSyncStatus === 'error' ? 'var(--error)' : 'var(--muted)';
+    }
+  }
+
+  async function apiFetchWebdavConfig() {
+    try {
+      const res = await fetch('/api/webdav/config');
+      if (!res.ok) return;
+      const data = await res.json();
+      applyWebdavUi(data.config);
+    } catch (_) {}
+  }
+
+  function getWebdavFormPayload() {
+    return {
+      url: ($('#wd-url')?.value || '').trim(),
+      remoteDir: ($('#wd-remoteDir')?.value || '').trim() || 'OmniDesk',
+      username: ($('#wd-username')?.value || '').trim(),
+      password: ($('#wd-password')?.value || '').trim(),
+      enabled: Boolean($('#wd-enabled')?.checked),
+      autoSync: Boolean($('#wd-autoSync')?.checked),
+      syncAttachments: Boolean($('#wd-syncAttachments')?.checked),
+      useProxy: Boolean($('#wd-useProxy')?.checked)
+    };
+  }
+
+  function bindWebdavEvents() {
+    $('#btn-webdav-fill-jgy')?.addEventListener('click', () => {
+      if ($('#wd-url')) $('#wd-url').value = 'https://dav.jianguoyun.com/dav/';
+      if ($('#wd-remoteDir') && !$('#wd-remoteDir').value.trim()) $('#wd-remoteDir').value = 'OmniDesk';
+      toast('已填入坚果云 WebDAV 地址，请填写注册邮箱与应用专用密码');
+    });
+
+    $('#webdav-form')?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      try {
+        const res = await fetch('/api/webdav/config', {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(getWebdavFormPayload())
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || '保存失败');
+        applyWebdavUi(data.config);
+        toast('WebDAV 同步配置已保存到本机', 'success');
+      } catch (err) {
+        toast(err.message, 'error');
+      }
+    });
+
+    $('#btn-webdav-test')?.addEventListener('click', async () => {
+      const btn = $('#btn-webdav-test');
+      btn.disabled = true;
+      btn.textContent = '测试中...';
+      try {
+        const res = await fetch('/api/webdav/test', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(getWebdavFormPayload())
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || '连接失败');
+        toast(`WebDAV 连接成功！远端目录当前有 ${data.remoteFileCount} 个文件`, 'success');
+      } catch (err) {
+        toast(`连接失败: ${err.message}`, 'error');
+      } finally {
+        btn.disabled = false;
+        btn.textContent = '测试连接';
+      }
+    });
+
+    $('#btn-webdav-push')?.addEventListener('click', async () => {
+      const btn = $('#btn-webdav-push');
+      btn.disabled = true;
+      btn.textContent = '上传中...';
+      try {
+        // 先保存最新表单项再上传
+        await fetch('/api/webdav/config', {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(getWebdavFormPayload())
+        });
+        const res = await fetch('/api/webdav/push', { method: 'POST' });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || '上传失败');
+        if (data.config) applyWebdavUi(data.config);
+        toast(`上传成功：${data.summary}`, 'success');
+      } catch (err) {
+        toast(err.message, 'error');
+      } finally {
+        btn.disabled = false;
+        btn.textContent = '⬆ 立即上传到云端';
+      }
+    });
+
+    $('#btn-webdav-pull')?.addEventListener('click', async () => {
+      if (!confirm('确定从 WebDAV 云端拉取数据并恢复到本机吗？\n拉取前会自动备份当前本机 JSON 数据到 data/.pre-restore-backup/，恢复完成后页面将自动刷新。')) {
+        return;
+      }
+      const btn = $('#btn-webdav-pull');
+      btn.disabled = true;
+      btn.textContent = '拉取中...';
+      try {
+        await fetch('/api/webdav/config', {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(getWebdavFormPayload())
+        });
+        const res = await fetch('/api/webdav/pull', { method: 'POST' });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || '拉取失败');
+        if (data.config) applyWebdavUi(data.config);
+        toast(`恢复成功：${data.summary}，即将刷新页面...`, 'success');
+        setTimeout(() => window.location.reload(), 1200);
+      } catch (err) {
+        toast(err.message, 'error');
+      } finally {
+        btn.disabled = false;
+        btn.textContent = '⬇ 从云端拉取恢复';
+      }
+    });
+
+    window.addEventListener('omnidesk:module-change', (e) => {
+      if (e.detail?.module === 'settings') apiFetchWebdavConfig();
+    });
+  }
+
   bindEvents();
   bindVaultEvents();
+  bindWebdavEvents();
   apiFetchSettings();
+  apiFetchWebdavConfig();
   refreshVaultStatus(false);
 })();

@@ -29,6 +29,7 @@ const SETTINGS_FILE = path.join(DATA_DIR, 'settings.json');
 const MEMOS_FILE = path.join(DATA_DIR, 'memos.json');
 const REMINDERS_FILE = path.join(DATA_DIR, 'reminders.json');
 const BOOKMARKS_FILE = path.join(DATA_DIR, 'bookmarks.json');
+const WEBDAV_CONFIG_FILE = path.join(DATA_DIR, 'webdav.local.json');
 
 const DEFAULT_BOOKMARKS = [
   { id: 'bm_github', name: 'GitHub', url: 'https://github.com', desc: '代码托管与开源社区' },
@@ -157,6 +158,7 @@ function writeModels(models) {
     } catch (_) {}
   }
   fs.renameSync(tmpFile, DATA_FILE);
+  if (typeof scheduleWebdavAutoSync === 'function') scheduleWebdavAutoSync();
 }
 
 function readExamples() {
@@ -176,6 +178,7 @@ function writeExamples(examples) {
   const tmpFile = `${EXAMPLES_FILE}.tmp.${process.pid}.${Date.now()}`;
   fs.writeFileSync(tmpFile, JSON.stringify(examples, null, 2), 'utf8');
   fs.renameSync(tmpFile, EXAMPLES_FILE);
+  if (typeof scheduleWebdavAutoSync === 'function') scheduleWebdavAutoSync();
 }
 
 function readVpnSubs() {
@@ -195,6 +198,7 @@ function writeVpnSubs(subs) {
   const tmpFile = `${VPN_SUBS_FILE}.tmp.${process.pid}.${Date.now()}`;
   fs.writeFileSync(tmpFile, JSON.stringify(subs, null, 2), 'utf8');
   fs.renameSync(tmpFile, VPN_SUBS_FILE);
+  if (typeof scheduleWebdavAutoSync === 'function') scheduleWebdavAutoSync();
 }
 
 function readJsonArrayFile(filePath) {
@@ -214,6 +218,7 @@ function writeJsonArrayFile(filePath, arr) {
   const tmpFile = `${filePath}.tmp.${process.pid}.${Date.now()}`;
   fs.writeFileSync(tmpFile, JSON.stringify(arr, null, 2), 'utf8');
   fs.renameSync(tmpFile, filePath);
+  if (typeof scheduleWebdavAutoSync === 'function') scheduleWebdavAutoSync();
 }
 
 function readSettings() {
@@ -264,6 +269,7 @@ function writeSettings(settings) {
   const tmpFile = `${SETTINGS_FILE}.tmp.${process.pid}.${Date.now()}`;
   fs.writeFileSync(tmpFile, JSON.stringify(settings, null, 2), 'utf8');
   fs.renameSync(tmpFile, SETTINGS_FILE);
+  if (typeof scheduleWebdavAutoSync === 'function') scheduleWebdavAutoSync();
 }
 
 // =========================================================================
@@ -1519,6 +1525,353 @@ async function downloadImageToUploads(imageUrl, useProxy = false) {
   fs.writeFileSync(path.join(UPLOADS_DIR, fileName), resp.buffer);
   writeAppLog('INFO', 'ASSET_IMG', '自动下载高清图片到本地', { fileName, sizeKB: Math.round(resp.buffer.length / 1024), useProxy });
   return { url: `/api/uploads/${fileName}`, fileName, sizeKB: Math.round(resp.buffer.length / 1024) };
+}
+
+// ==================== WebDAV 云端同步引擎（兼容坚果云 / Nextcloud / Alist / 群晖） ====================
+const WEBDAV_JSON_FILES = [
+  'models.json',
+  'providers.json',
+  'vpn-subs.json',
+  'software-subs.json',
+  'assets.json',
+  'memos.json',
+  'reminders.json',
+  'bookmarks.json',
+  'examples.json',
+  'settings.json'
+];
+const WEBDAV_ATTACHMENT_DIRS = ['uploads', 'memo-files'];
+
+let webdavAutoSyncTimer = null;
+let webdavSyncRunning = false;
+
+function readWebdavConfig() {
+  const defaults = {
+    enabled: false,
+    url: 'https://dav.jianguoyun.com/dav/',
+    remoteDir: 'OmniDesk',
+    username: '',
+    password: '',
+    autoSync: true,
+    syncAttachments: true,
+    useProxy: false,
+    lastSyncAt: 0,
+    lastSyncStatus: '',
+    lastSyncSummary: ''
+  };
+  if (!fs.existsSync(WEBDAV_CONFIG_FILE)) return defaults;
+  try {
+    const parsed = JSON.parse(fs.readFileSync(WEBDAV_CONFIG_FILE, 'utf8'));
+    return { ...defaults, ...(parsed && typeof parsed === 'object' ? parsed : {}) };
+  } catch (_) {
+    return defaults;
+  }
+}
+
+function writeWebdavConfig(cfg) {
+  if (!fs.existsSync(DATA_DIR)) fs.mkdirSync(DATA_DIR, { recursive: true });
+  const tmpFile = `${WEBDAV_CONFIG_FILE}.tmp.${process.pid}.${Date.now()}`;
+  fs.writeFileSync(tmpFile, JSON.stringify(cfg, null, 2), 'utf8');
+  fs.renameSync(tmpFile, WEBDAV_CONFIG_FILE);
+}
+
+function prepareWebdavConfigForClient(cfg = readWebdavConfig()) {
+  const { password, ...safe } = cfg;
+  return {
+    ...safe,
+    hasPassword: Boolean(password),
+    password: '',
+    syncing: webdavSyncRunning
+  };
+}
+
+function buildWebdavUrl(baseUrl, remoteDir, relPath = '', isDir = false) {
+  let root = String(baseUrl || '').trim().replace(/\/+$/, '');
+  if (root && !/^https?:\/\//i.test(root)) root = 'https://' + root;
+  const segments = [];
+  const dirParts = String(remoteDir || '').split('/').map(s => s.trim()).filter(Boolean);
+  const relParts = String(relPath || '').split('/').map(s => s.trim()).filter(Boolean);
+  for (const p of [...dirParts, ...relParts]) {
+    segments.push(encodeURIComponent(p));
+  }
+  const joined = segments.length ? `${root}/${segments.join('/')}` : root;
+  return isDir ? `${joined}/` : joined;
+}
+
+async function webdavRequest(cfg, method, relPath = '', opts = {}) {
+  const url = buildWebdavUrl(cfg.url, opts.skipRemoteDir ? '' : cfg.remoteDir, relPath, Boolean(opts.isDir));
+  const auth = Buffer.from(`${cfg.username || ''}:${cfg.password || ''}`).toString('base64');
+  const headers = {
+    Authorization: `Basic ${auth}`,
+    'User-Agent': 'OmniDesk-WebDAV/1.0',
+    ...(opts.headers || {})
+  };
+  return httpRequestBuffer(url, {
+    method,
+    headers,
+    body: opts.body,
+    useProxy: Boolean(cfg.useProxy),
+    timeoutMs: opts.timeoutMs || 25000
+  });
+}
+
+// 逐级确保 WebDAV 远端目录存在（兼容坚果云 201 / 405 / 301）
+async function webdavEnsureDir(cfg, subDir = '') {
+  const dirParts = String(cfg.remoteDir || '').split('/').map(s => s.trim()).filter(Boolean);
+  const subParts = String(subDir || '').split('/').map(s => s.trim()).filter(Boolean);
+  const allParts = [...dirParts, ...subParts];
+  let acc = '';
+  for (const part of allParts) {
+    acc = acc ? `${acc}/${part}` : part;
+    const resp = await webdavRequest(cfg, 'MKCOL', acc, { skipRemoteDir: true, isDir: true });
+    if (resp.status === 401 || resp.status === 403) {
+      throw new Error(`WebDAV 认证失败 (HTTP ${resp.status})，请检查账号和应用密码`);
+    }
+    if (resp.status >= 500) {
+      throw new Error(`WebDAV 创建目录失败 (HTTP ${resp.status})`);
+    }
+  }
+}
+
+// 通过 PROPFIND (Depth: 1) 获取远端某目录下的文件名集合，用于附件增量比对
+async function webdavListDirNames(cfg, subDir = '') {
+  const resp = await webdavRequest(cfg, 'PROPFIND', subDir, {
+    isDir: true,
+    headers: { Depth: '1', 'Content-Type': 'application/xml; charset=utf-8' },
+    body: '<?xml version="1.0" encoding="utf-8"?><propfind xmlns="DAV:"><prop><resourcetype/></prop></propfind>'
+  });
+  if (resp.status === 404) return new Set();
+  if (resp.status === 401 || resp.status === 403) {
+    throw new Error(`WebDAV 认证失败 (HTTP ${resp.status})，请检查账号和应用密码`);
+  }
+  if (resp.status < 200 || resp.status >= 300) {
+    throw new Error(`WebDAV 列举目录失败 (HTTP ${resp.status})`);
+  }
+  const xml = resp.buffer.toString('utf8');
+  const names = new Set();
+  const hrefRe = /<(?:[a-zA-Z0-9_-]+:)?href[^>]*>([\s\S]*?)<\/(?:[a-zA-Z0-9_-]+:)?href>/gi;
+  let m;
+  while ((m = hrefRe.exec(xml)) !== null) {
+    let rawHref = m[1].trim();
+    if (!rawHref || rawHref.endsWith('/')) continue;
+    const lastSeg = rawHref.split('/').filter(Boolean).pop();
+    if (!lastSeg) continue;
+    try {
+      names.add(decodeURIComponent(lastSeg));
+    } catch (_) {
+      names.add(lastSeg);
+    }
+  }
+  return names;
+}
+
+async function testWebdavConnection(overrideCfg = null) {
+  const saved = readWebdavConfig();
+  const cfg = {
+    ...saved,
+    ...(overrideCfg || {}),
+    password: (overrideCfg && overrideCfg.password) ? overrideCfg.password : saved.password
+  };
+  if (!cfg.url || !cfg.username || !cfg.password) {
+    throw new Error('请先填写完整的 WebDAV 地址、账号和应用密码');
+  }
+  await webdavEnsureDir(cfg, '');
+  const names = await webdavListDirNames(cfg, '');
+  return { ok: true, remoteFileCount: names.size };
+}
+
+// 上传本地 data/ 到 WebDAV（JSON 全量上传 + settings 自动剥离明文快照 + 附件增量上传）
+async function pushDataToWebdav(reason = 'manual') {
+  const cfg = readWebdavConfig();
+  if (!cfg.url || !cfg.username || !cfg.password) {
+    throw new Error('请先完善 WebDAV 配置（地址、账号、应用密码）');
+  }
+  if (webdavSyncRunning) {
+    throw new Error('当前已有同步任务正在进行，请稍候');
+  }
+  webdavSyncRunning = true;
+  let jsonCount = 0;
+  let attUploaded = 0;
+  let attSkipped = 0;
+  try {
+    await webdavEnsureDir(cfg, '');
+    for (const filename of WEBDAV_JSON_FILES) {
+      const localPath = path.join(DATA_DIR, filename);
+      if (!fs.existsSync(localPath)) continue;
+      let buf = fs.readFileSync(localPath);
+      // 安全保护：settings.json 上传云端前严格剥离 assistantRuntime 明文快照
+      if (filename === 'settings.json') {
+        try {
+          const parsed = JSON.parse(buf.toString('utf8'));
+          delete parsed.assistantRuntime;
+          buf = Buffer.from(JSON.stringify(parsed, null, 2), 'utf8');
+        } catch (_) {}
+      }
+      const resp = await webdavRequest(cfg, 'PUT', filename, {
+        body: buf,
+        headers: { 'Content-Type': 'application/json; charset=utf-8' }
+      });
+      if (resp.status < 200 || resp.status >= 300) {
+        throw new Error(`上传 ${filename} 失败 (HTTP ${resp.status})`);
+      }
+      jsonCount++;
+    }
+
+    if (cfg.syncAttachments) {
+      for (const dirName of WEBDAV_ATTACHMENT_DIRS) {
+        const localDir = path.join(DATA_DIR, dirName);
+        if (!fs.existsSync(localDir)) continue;
+        const files = fs.readdirSync(localDir).filter(f => !f.startsWith('.'));
+        if (!files.length) continue;
+        await webdavEnsureDir(cfg, dirName);
+        const remoteNames = await webdavListDirNames(cfg, dirName);
+        for (const f of files) {
+          if (remoteNames.has(f)) {
+            attSkipped++;
+            continue;
+          }
+          const full = path.join(localDir, f);
+          if (!fs.statSync(full).isFile()) continue;
+          const resp = await webdavRequest(cfg, 'PUT', `${dirName}/${f}`, {
+            body: fs.readFileSync(full),
+            headers: { 'Content-Type': 'application/octet-stream' },
+            timeoutMs: 45000
+          });
+          if (resp.status >= 200 && resp.status < 300) attUploaded++;
+        }
+      }
+    }
+
+    const summary = `已上传 ${jsonCount} 个数据文件${cfg.syncAttachments ? `，增量上传 ${attUploaded} 个附件（跳过已存在 ${attSkipped} 个）` : ''}`;
+    const updatedCfg = {
+      ...readWebdavConfig(),
+      lastSyncAt: Date.now(),
+      lastSyncStatus: 'success',
+      lastSyncSummary: `${reason === 'auto' ? '[自动] ' : '[手动上传] '}${summary}`
+    };
+    writeWebdavConfig(updatedCfg);
+    writeAppLog('INFO', 'WEBDAV', `WebDAV 上传同步完成 (${reason})`, { jsonCount, attUploaded, attSkipped });
+    return { ok: true, jsonCount, attUploaded, attSkipped, summary, config: prepareWebdavConfigForClient(updatedCfg) };
+  } catch (err) {
+    const updatedCfg = {
+      ...readWebdavConfig(),
+      lastSyncAt: Date.now(),
+      lastSyncStatus: 'error',
+      lastSyncSummary: `同步失败: ${err.message}`
+    };
+    writeWebdavConfig(updatedCfg);
+    writeAppLog('ERROR', 'WEBDAV', `WebDAV 上传失败: ${err.message}`, { reason });
+    throw err;
+  } finally {
+    webdavSyncRunning = false;
+  }
+}
+
+// 从 WebDAV 拉取数据恢复到本地（拉取前自动备份当前本地 JSON 防误覆盖）
+async function pullDataFromWebdav() {
+  const cfg = readWebdavConfig();
+  if (!cfg.url || !cfg.username || !cfg.password) {
+    throw new Error('请先完善 WebDAV 配置（地址、账号、应用密码）');
+  }
+  if (webdavSyncRunning) {
+    throw new Error('当前已有同步任务正在进行，请稍候');
+  }
+  webdavSyncRunning = true;
+  let jsonCount = 0;
+  let attDownloaded = 0;
+  let attSkipped = 0;
+  try {
+    const remoteRootFiles = await webdavListDirNames(cfg, '');
+    // 拉取前自动备份本机现有 JSON 到 data/.pre-restore-backup/
+    const backupDir = path.join(DATA_DIR, '.pre-restore-backup');
+    if (!fs.existsSync(backupDir)) fs.mkdirSync(backupDir, { recursive: true });
+    for (const filename of WEBDAV_JSON_FILES) {
+      const localPath = path.join(DATA_DIR, filename);
+      if (fs.existsSync(localPath)) {
+        try { fs.copyFileSync(localPath, path.join(backupDir, filename)); } catch (_) {}
+      }
+    }
+
+    const oldSettings = readSettings();
+    for (const filename of WEBDAV_JSON_FILES) {
+      if (!remoteRootFiles.has(filename)) continue;
+      const resp = await webdavRequest(cfg, 'GET', filename);
+      if (resp.status < 200 || resp.status >= 300) continue;
+      let buf = resp.buffer;
+      if (filename === 'settings.json') {
+        try {
+          const remoteSettings = JSON.parse(buf.toString('utf8'));
+          // 若本机已有同模型的 assistantRuntime，则保留
+          if (oldSettings.assistantRuntime && oldSettings.assistantRuntime.modelId === remoteSettings.assistantModelId) {
+            remoteSettings.assistantRuntime = oldSettings.assistantRuntime;
+          }
+          buf = Buffer.from(JSON.stringify(remoteSettings, null, 2), 'utf8');
+        } catch (_) {}
+      }
+      const localPath = path.join(DATA_DIR, filename);
+      const tmp = `${localPath}.tmp.${process.pid}.${Date.now()}`;
+      fs.writeFileSync(tmp, buf);
+      fs.renameSync(tmp, localPath);
+      jsonCount++;
+    }
+
+    if (cfg.syncAttachments) {
+      for (const dirName of WEBDAV_ATTACHMENT_DIRS) {
+        const remoteFiles = await webdavListDirNames(cfg, dirName);
+        if (!remoteFiles.size) continue;
+        const localDir = path.join(DATA_DIR, dirName);
+        if (!fs.existsSync(localDir)) fs.mkdirSync(localDir, { recursive: true });
+        for (const f of remoteFiles) {
+          const target = path.join(localDir, f);
+          if (fs.existsSync(target)) {
+            attSkipped++;
+            continue;
+          }
+          const resp = await webdavRequest(cfg, 'GET', `${dirName}/${f}`, { timeoutMs: 45000 });
+          if (resp.status >= 200 && resp.status < 300) {
+            fs.writeFileSync(target, resp.buffer);
+            attDownloaded++;
+          }
+        }
+      }
+    }
+
+    // 拉取完成后若云端开启了加密金库，需重新锁定内存态让用户按云端主密码解锁
+    const newSettings = readSettings();
+    if (newSettings.vault?.enabled && newSettings.vault.salt !== oldSettings.vault?.salt) {
+      vaultRuntime.key = null;
+      vaultRuntime.lastActiveAt = 0;
+    }
+
+    const summary = `已恢复 ${jsonCount} 个数据文件${cfg.syncAttachments ? `，增量下载 ${attDownloaded} 个附件（本地已有跳过 ${attSkipped} 个）` : ''}`;
+    const updatedCfg = {
+      ...readWebdavConfig(),
+      lastSyncAt: Date.now(),
+      lastSyncStatus: 'success',
+      lastSyncSummary: `[云端拉取] ${summary}`
+    };
+    writeWebdavConfig(updatedCfg);
+    writeAppLog('INFO', 'WEBDAV', '从 WebDAV 拉取恢复完成', { jsonCount, attDownloaded, attSkipped });
+    return { ok: true, jsonCount, attDownloaded, attSkipped, summary, config: prepareWebdavConfigForClient(updatedCfg) };
+  } catch (err) {
+    writeAppLog('ERROR', 'WEBDAV', `从 WebDAV 拉取失败: ${err.message}`);
+    throw err;
+  } finally {
+    webdavSyncRunning = false;
+  }
+}
+
+// 本地数据变更后的防抖自动上传（合并 10 秒内多次写操作，杜绝坚果云限流）
+function scheduleWebdavAutoSync() {
+  const cfg = readWebdavConfig();
+  if (!cfg.enabled || !cfg.autoSync || !cfg.url || !cfg.username || !cfg.password) return;
+  if (webdavAutoSyncTimer) clearTimeout(webdavAutoSyncTimer);
+  webdavAutoSyncTimer = setTimeout(() => {
+    webdavAutoSyncTimer = null;
+    if (!webdavSyncRunning) {
+      pushDataToWebdav('auto').catch(() => {});
+    }
+  }, 10000);
 }
 
 // ==================== 主页天气（Open-Meteo 免 Key + 通勤时段 + 30 分钟缓存） ====================
@@ -3414,6 +3767,54 @@ const server = http.createServer(async (req, res) => {
         writeJsonArrayFile(MEMOS_FILE, list);
         writeAppLog('INFO', 'MEMO', '删除随手记', { id });
         return sendJson(res, 200, { ok: true, id, items: list });
+      }
+    }
+
+    // ==================== WebDAV 云端同步接口 ====================
+    if (req.method === 'GET' && pathname === '/api/webdav/config') {
+      return sendJson(res, 200, { config: prepareWebdavConfigForClient() });
+    }
+    if ((req.method === 'PUT' || req.method === 'POST') && pathname === '/api/webdav/config') {
+      const patch = await readJsonBody(req);
+      const cur = readWebdavConfig();
+      const next = {
+        ...cur,
+        ...(patch.enabled !== undefined ? { enabled: Boolean(patch.enabled) } : {}),
+        ...(patch.url !== undefined ? { url: String(patch.url || '').trim() } : {}),
+        ...(patch.remoteDir !== undefined ? { remoteDir: String(patch.remoteDir || 'OmniDesk').trim() || 'OmniDesk' } : {}),
+        ...(patch.username !== undefined ? { username: String(patch.username || '').trim() } : {}),
+        ...(patch.password !== undefined && String(patch.password).trim() !== '' ? { password: String(patch.password).trim() } : {}),
+        ...(patch.autoSync !== undefined ? { autoSync: Boolean(patch.autoSync) } : {}),
+        ...(patch.syncAttachments !== undefined ? { syncAttachments: Boolean(patch.syncAttachments) } : {}),
+        ...(patch.useProxy !== undefined ? { useProxy: Boolean(patch.useProxy) } : {})
+      };
+      writeWebdavConfig(next);
+      writeAppLog('INFO', 'WEBDAV', '更新 WebDAV 同步配置', { enabled: next.enabled, url: next.url, remoteDir: next.remoteDir, autoSync: next.autoSync });
+      return sendJson(res, 200, { config: prepareWebdavConfigForClient(next) });
+    }
+    if (req.method === 'POST' && pathname === '/api/webdav/test') {
+      const body = await readJsonBody(req).catch(() => ({}));
+      try {
+        const result = await testWebdavConnection(body);
+        return sendJson(res, 200, result);
+      } catch (err) {
+        return sendJson(res, 502, { error: err.message });
+      }
+    }
+    if (req.method === 'POST' && pathname === '/api/webdav/push') {
+      try {
+        const result = await pushDataToWebdav('manual');
+        return sendJson(res, 200, result);
+      } catch (err) {
+        return sendJson(res, 502, { error: err.message });
+      }
+    }
+    if (req.method === 'POST' && pathname === '/api/webdav/pull') {
+      try {
+        const result = await pullDataFromWebdav();
+        return sendJson(res, 200, result);
+      } catch (err) {
+        return sendJson(res, 502, { error: err.message });
       }
     }
 
