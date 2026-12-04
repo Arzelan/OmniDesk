@@ -82,7 +82,152 @@ export function createChatModule({ getModels, getPrompts, getAgents, onSwitchToC
     $('#chat-session-title').textContent = detail.meta?.title || '新对话';
     syncChatAgentSelect();
     syncChatModelSelect();
+    syncWorkspaceUi();
     renderMessages();
+    refreshWorkspaceInspector();
+  }
+
+  function syncWorkspaceUi() {
+    const btn = $('#btn-chat-workspace');
+    const wsDir = state.currentDetail?.meta?.workspaceDir || '';
+    const trust = Boolean(state.currentDetail?.meta?.trustWriteInSession);
+    if (!btn) return;
+    if (wsDir) {
+      const parts = wsDir.replace(/[\\/]+$/, '').split(/[\\/]/);
+      const shortName = parts[parts.length - 1] || wsDir;
+      btn.textContent = `📁 ${shortName}${trust ? ' ⚡' : ''}`;
+      btn.title = `当前授权工作区：${wsDir}${trust ? '（已信任写入）' : '（写入需 Diff 审批）'}，点击修改或解绑`;
+      btn.classList.add('btn-secondary');
+      btn.classList.remove('btn-outline');
+    } else {
+      btn.textContent = '📁 绑定目录';
+      btn.title = '为当前会话绑定本地目录，让小助手像 Claude Code 一样读写代码和执行命令';
+      btn.classList.remove('btn-secondary');
+      btn.classList.add('btn-outline');
+    }
+  }
+
+  async function refreshWorkspaceInspector() {
+    const pathEl = $('#inspector-ws-path');
+    const treeEl = $('#inspector-ws-tree');
+    const snapEl = $('#inspector-snapshots-list');
+    const wsDir = state.currentDetail?.meta?.workspaceDir || '';
+
+    if (pathEl) pathEl.textContent = wsDir || '未绑定本地目录';
+    if (treeEl) {
+      if (!wsDir) {
+        treeEl.innerHTML = '';
+      } else {
+        try {
+          const data = await fetchJson(`/api/ai/workspace/tree?dir=${encodeURIComponent(wsDir)}&depth=2`);
+          treeEl.innerHTML = (data.items || [])
+            .slice(0, 60)
+            .map((it) => `<div class="truncate">${it.type === 'dir' ? '📂' : '📄'} ${escapeHtml(it.path)}</div>`)
+            .join('') || '<div class="text-muted">目录为空</div>';
+        } catch (err) {
+          treeEl.innerHTML = `<div style="color:var(--error);">${escapeHtml(err.message)}</div>`;
+        }
+      }
+    }
+
+    if (snapEl && state.currentSessionId) {
+      try {
+        const data = await fetchJson(`/api/ai/snapshots?sessionId=${encodeURIComponent(state.currentSessionId)}`);
+        const snaps = data.snapshots || [];
+        snapEl.innerHTML = snaps.length
+          ? snaps
+              .slice(0, 12)
+              .map(
+                (s) => `
+                <div class="snap-row">
+                  <span class="truncate mono" title="${escapeHtml(s.filePath)}">${escapeHtml(s.relPath)}</span>
+                  <button type="button" class="btn btn-outline btn-xs" data-restore-snap="${escapeHtml(s.snapshotId)}" style="padding:1px 6px; font-size:11px; flex-shrink:0;">${s.restoredAt ? '已回滚' : '↩ 回滚'}</button>
+                </div>`
+              )
+              .join('')
+          : '<div class="text-xs text-muted">暂无修改快照</div>';
+      } catch (_) {}
+    }
+  }
+
+  /* ==================== 本地工作区目录选择弹窗 ==================== */
+  let wsBrowseCurrent = '';
+  let wsBrowseParent = '';
+
+  async function loadWsBrowseDir(dir = '') {
+    const listEl = $('#ws-browse-list');
+    if (!listEl) return;
+    listEl.innerHTML = '<div class="text-xs text-muted" style="padding:8px;">加载目录中...</div>';
+    try {
+      const qs = dir ? `?dir=${encodeURIComponent(dir)}` : '';
+      const data = await fetchJson(`/api/ai/workspace/browse${qs}`);
+      wsBrowseCurrent = data.current || '';
+      wsBrowseParent = data.parent || '';
+      if (wsBrowseCurrent) {
+        $('#ws-selected-input').value = wsBrowseCurrent;
+      }
+      const dirs = data.dirs || [];
+      if (!dirs.length) {
+        listEl.innerHTML = '<div class="text-xs text-muted" style="padding:8px;">该目录下无子文件夹（可直接点击下方「确认绑定此目录」）</div>';
+        return;
+      }
+      const isDriveLevel = !wsBrowseCurrent;
+      listEl.innerHTML = dirs
+        .map(
+          (d) => `
+          <div class="slash-item row-between" data-ws-open-dir="${escapeHtml(d.path)}" style="padding:6px 8px; gap:8px;">
+            <span class="truncate" style="flex:1;">📂 ${escapeHtml(d.name)}</span>
+            <div class="row" style="gap:6px; flex-shrink:0;">
+              ${!isDriveLevel ? `<button type="button" class="btn btn-outline btn-xs" data-ws-rename-dir="${escapeHtml(d.path)}" data-ws-rename-old="${escapeHtml(d.name)}" style="padding:1px 6px; font-size:11px;">✏ 重命名</button>` : ''}
+              <span class="text-xs text-muted">进入 ›</span>
+            </div>
+          </div>`
+        )
+        .join('');
+    } catch (err) {
+      listEl.innerHTML = `<div class="text-xs" style="color:var(--error); padding:8px;">${escapeHtml(err.message)}</div>`;
+    }
+  }
+
+  function openWorkspacePickerModal() {
+    if (!state.currentSessionId) return;
+    const cur = state.currentDetail?.meta?.workspaceDir || '';
+    $('#ws-selected-input').value = cur;
+    $('#ai-ws-modal')?.classList.remove('hidden');
+    loadWsBrowseDir(cur);
+  }
+
+  function closeWorkspacePickerModal() {
+    $('#ai-ws-modal')?.classList.add('hidden');
+  }
+
+  async function applyWorkspaceBinding(nextDir) {
+    try {
+      if (nextDir) {
+        await fetchJson(`/api/ai/workspace/tree?dir=${encodeURIComponent(nextDir)}&depth=1`);
+      }
+      await fetchJson(`/api/ai/sessions/${encodeURIComponent(state.currentSessionId)}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ workspaceDir: nextDir, trustWriteInSession: false })
+      });
+      closeWorkspacePickerModal();
+      await selectSession(state.currentSessionId);
+      showToast(nextDir ? `已绑定本地工作区：${nextDir}` : '已解绑工作区目录');
+    } catch (err) {
+      showToast(`绑定失败: ${err.message}`);
+    }
+  }
+
+  function renderColoredDiffHtml(diffText) {
+    return String(diffText || '')
+      .split(/\r?\n/)
+      .map((line) => {
+        const safe = escapeHtml(line);
+        if (line.startsWith('+')) return `<span class="diff-line-add">${safe}</span>`;
+        if (line.startsWith('-')) return `<span class="diff-line-del">${safe}</span>`;
+        return `<span class="diff-line-ctx">${safe}</span>`;
+      })
+      .join('');
   }
 
   function syncChatAgentSelect() {
@@ -339,7 +484,41 @@ export function createChatModule({ getModels, getPrompts, getAgents, onSwitchToC
                 el.innerHTML = `<summary>🔧 工具调用：<code>${escapeHtml(parsed.toolName)}</code> · ${stText}</summary>
                   <pre class="msg-tool-pre mono">${escapeHtml(parsed.error || parsed.resultPreview || JSON.stringify(parsed.arguments || {}, null, 2))}</pre>`;
               }
+              if (currentEvent === 'tool.end' && String(parsed.toolName || '').startsWith('ws_')) {
+                refreshWorkspaceInspector();
+              }
               box.scrollTop = box.scrollHeight;
+            } else if (currentEvent === 'approval.required') {
+              const tw = streamBubble.querySelector('#stream-tools-wrap');
+              tw?.classList.remove('hidden');
+              if (tw) {
+                const card = document.createElement('div');
+                card.className = `approval-card ${parsed.highRisk ? 'is-high-risk' : ''}`;
+                card.dataset.approvalId = parsed.approvalId;
+                const bodyHtml = parsed.diff
+                  ? `<div class="diff-pre mono">${renderColoredDiffHtml(parsed.diff)}</div>`
+                  : parsed.command
+                    ? `<pre class="msg-tool-pre mono">$ ${escapeHtml(parsed.command)}</pre>`
+                    : '';
+                const trustBtn = parsed.level === 'L1'
+                  ? `<button type="button" class="btn btn-secondary btn-xs" data-apr-dec="trust_session" data-apr-id="${escapeHtml(parsed.approvalId)}">⚡ 本会话信任写入</button>`
+                  : '';
+                card.innerHTML = `
+                  <div class="row-between" style="margin-bottom:4px;">
+                    <strong>🔐 ${escapeHtml(parsed.title || '操作审批')}</strong>
+                    <span class="slot-key mono">${escapeHtml(parsed.level || 'L1')}</span>
+                  </div>
+                  <div class="text-xs text-muted">${escapeHtml(parsed.summary || '')}</div>
+                  ${bodyHtml}
+                  <div class="row" style="gap:6px; margin-top:8px;" data-apr-actions>
+                    <button type="button" class="btn btn-primary btn-xs" data-apr-dec="approve" data-apr-id="${escapeHtml(parsed.approvalId)}">✅ 允许本次</button>
+                    ${trustBtn}
+                    <button type="button" class="btn btn-outline btn-xs" data-apr-dec="reject" data-apr-id="${escapeHtml(parsed.approvalId)}" style="color:var(--error);">❌ 拒绝</button>
+                  </div>
+                `;
+                tw.appendChild(card);
+                box.scrollTop = box.scrollHeight;
+              }
             } else if (currentEvent === 'delta') {
               if (parsed.type === 'reasoning') {
                 accReasoning += parsed.text || '';
@@ -706,6 +885,92 @@ export function createChatModule({ getModels, getPrompts, getAgents, onSwitchToC
       showToast('已更新当前会话对话模型');
     });
 
+    $('#btn-chat-workspace')?.addEventListener('click', openWorkspacePickerModal);
+    $('#btn-ws-cancel')?.addEventListener('click', closeWorkspacePickerModal);
+    $('#btn-ws-unbind')?.addEventListener('click', () => applyWorkspaceBinding(''));
+    $('#btn-ws-confirm')?.addEventListener('click', () => {
+      const val = $('#ws-selected-input')?.value?.trim() || '';
+      applyWorkspaceBinding(val);
+    });
+    $('#btn-ws-browse-root')?.addEventListener('click', () => loadWsBrowseDir(''));
+    $('#btn-ws-browse-up')?.addEventListener('click', () => loadWsBrowseDir(wsBrowseParent));
+    $('#btn-ws-mkdir')?.addEventListener('click', async () => {
+      if (!wsBrowseCurrent) {
+        return showToast('请先双击进入某个盘符或目录，再新建文件夹');
+      }
+      const name = window.prompt(`在 ${wsBrowseCurrent} 下新建文件夹，请输入名称：`, '');
+      if (!name || !name.trim()) return;
+      try {
+        const res = await fetchJson('/api/ai/workspace/mkdir', {
+          method: 'POST',
+          body: JSON.stringify({ parentDir: wsBrowseCurrent, name: name.trim() })
+        });
+        showToast(`已新建文件夹：${res.name}`);
+        await loadWsBrowseDir(wsBrowseCurrent);
+      } catch (err) {
+        showToast(`新建失败: ${err.message}`);
+      }
+    });
+    $('#ws-browse-list')?.addEventListener('click', async (e) => {
+      const renBtn = e.target.closest('button[data-ws-rename-dir]');
+      if (renBtn) {
+        e.stopPropagation();
+        const targetDir = renBtn.dataset.wsRenameDir;
+        const oldName = renBtn.dataset.wsRenameOld || '';
+        const newName = window.prompt(`重命名文件夹「${oldName}」为：`, oldName);
+        if (!newName || !newName.trim() || newName.trim() === oldName) return;
+        try {
+          await fetchJson('/api/ai/workspace/rename', {
+            method: 'POST',
+            body: JSON.stringify({ targetDir, newName: newName.trim() })
+          });
+          showToast(`已重命名为：${newName.trim()}`);
+          await loadWsBrowseDir(wsBrowseCurrent);
+        } catch (err) {
+          showToast(`重命名失败: ${err.message}`);
+        }
+        return;
+      }
+      const row = e.target.closest('[data-ws-open-dir]');
+      if (row) loadWsBrowseDir(row.dataset.wsOpenDir);
+    });
+    $('#btn-ws-native-pick')?.addEventListener('click', async () => {
+      const btn = $('#btn-ws-native-pick');
+      if (btn) { btn.disabled = true; btn.textContent = '等待选择中...'; }
+      try {
+        const res = await fetchJson('/api/ai/workspace/pick', { method: 'POST' });
+        if (!res.cancelled && res.path) {
+          $('#ws-selected-input').value = res.path;
+          await loadWsBrowseDir(res.path);
+          showToast('已选中目录，点击「确认绑定此目录」生效');
+        }
+      } catch (err) {
+        showToast(err.message);
+      } finally {
+        if (btn) { btn.disabled = false; btn.textContent = '🖥 系统选择框'; }
+      }
+    });
+
+    $('#btn-refresh-ws')?.addEventListener('click', () => {
+      refreshWorkspaceInspector();
+      showToast('工作区与快照已刷新');
+    });
+
+    $('#inspector-snapshots-list')?.addEventListener('click', async (e) => {
+      const btn = e.target.closest('button[data-restore-snap]');
+      if (!btn) return;
+      if (!confirm('确定将此文件回滚到修改前的快照状态吗？')) return;
+      try {
+        const res = await fetchJson(`/api/ai/snapshots/${encodeURIComponent(btn.dataset.restoreSnap)}/restore`, {
+          method: 'POST'
+        });
+        showToast(`↩ 已回滚：${res.relPath}`);
+        await refreshWorkspaceInspector();
+      } catch (err) {
+        showToast(`回滚失败: ${err.message}`);
+      }
+    });
+
     $('#btn-chat-export')?.addEventListener('click', () => {
       if (!state.currentSessionId) return;
       window.open(`/api/ai/sessions/${encodeURIComponent(state.currentSessionId)}/export`, '_blank');
@@ -782,8 +1047,35 @@ export function createChatModule({ getModels, getPrompts, getAgents, onSwitchToC
       }
     });
 
-    // 消息区事件代理（复制代码、复制消息、朗读、分支切换、重新生成）
+    // 消息区事件代理（人工审批决策、复制代码、复制消息、朗读、分支切换、重新生成）
     $('#chat-messages')?.addEventListener('click', async (e) => {
+      const aprBtn = e.target.closest('button[data-apr-dec]');
+      if (aprBtn) {
+        const aprId = aprBtn.dataset.aprId;
+        const dec = aprBtn.dataset.aprDec;
+        const card = aprBtn.closest('.approval-card');
+        try {
+          await fetchJson(`/api/ai/approvals/${encodeURIComponent(aprId)}/decision`, {
+            method: 'POST',
+            body: JSON.stringify({ decision: dec })
+          });
+          if (card) {
+            card.classList.add('is-decided');
+            const actWrap = card.querySelector('[data-apr-actions]');
+            if (actWrap) {
+              const label = dec === 'approve' ? '✅ 已允许执行' : dec === 'trust_session' ? '⚡ 已批准并信任本会话写入' : '❌ 已拒绝执行';
+              actWrap.innerHTML = `<span class="text-xs fw-600">${label}</span>`;
+            }
+          }
+          if (dec === 'trust_session' && state.currentDetail?.meta) {
+            state.currentDetail.meta.trustWriteInSession = true;
+            syncWorkspaceUi();
+          }
+        } catch (err) {
+          showToast(err.message);
+        }
+        return;
+      }
       const copyCodeBtn = e.target.closest('.btn-copy-code');
       if (copyCodeBtn) {
         await navigator.clipboard.writeText(decodeURIComponent(copyCodeBtn.dataset.code || ''));

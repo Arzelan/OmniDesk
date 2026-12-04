@@ -16,7 +16,7 @@
       <a href="/" class="btn btn-outline btn-xs" title="返回 OmniDesk 1.0 资产工作台" style="text-decoration:none;">← 1.0 工作台</a>
       <img src="/favicon.svg" alt="OmniDesk" width="26" height="26" style="border-radius:7px;" />
       <span class="ai-brand-title">OmniDesk AI 工作台</span>
-      <span class="ai-version-pill">v2.0 · Phase 2</span>
+      <span class="ai-version-pill">v2.0 · Phase 3</span>
     </div>
 
     <nav class="ai-nav-tabs" id="ai-nav-tabs" aria-label="AI 工作台视图切换">
@@ -74,6 +74,7 @@
             </label>
           </div>
           <div class="row" style="gap:6px; flex-shrink:0;">
+            <button type="button" class="btn btn-outline btn-xs" id="btn-chat-workspace" title="为当前会话绑定本地目录，让小助手像 Claude Code 一样读写代码和执行命令">📁 绑定目录</button>
             <button type="button" class="btn btn-outline btn-xs" id="btn-toggle-img-drawer">🎨 生图</button>
             <button type="button" class="btn btn-outline btn-xs" id="btn-toggle-vid-drawer">🎬 生视频</button>
             <button type="button" class="btn btn-outline btn-xs" id="btn-chat-export">⬇ 导出 MD</button>
@@ -213,8 +214,8 @@
             <div class="ai-roadmap-item"><span><strong>Phase 0</strong> · 工程底座（SSE 总线 / Node 22 SQLite FTS5 / 模型槽位 / 三栏骨架）</span><span class="badge-count" style="background:var(--success); color:#fff;">已完成</span></div>
             <div class="ai-roadmap-item"><span><strong>Phase 1</strong> · 统一多模态 LLM 对话（流式/图/视频/TTS/STT）+ 分支会话 + 提示词库</span><span class="badge-count" style="background:var(--success); color:#fff;">已完成</span></div>
             <div class="ai-roadmap-item"><span><strong>Phase 2</strong> · 小助手配置 &amp; SOUL.md + MCP Host + 统一工具总线 + 1.0 数据联动</span><span class="badge-count" style="background:var(--success); color:#fff;">已完成</span></div>
-            <div class="ai-roadmap-item"><span><strong>Phase 3</strong> · 本地目录工作区引擎（类 Claude Code / Codex + Diff 审批与快照回滚）</span><span class="badge-count">下一阶段</span></div>
-            <div class="ai-roadmap-item"><span><strong>Phase 4</strong> · File-First 双轨记忆（MEMORY.md + FTS5/向量）+ Skill 渐进加载</span><span class="badge-count">待开发</span></div>
+            <div class="ai-roadmap-item"><span><strong>Phase 3</strong> · 本地目录工作区引擎（类 Claude Code / Codex + Diff 审批与快照回滚）</span><span class="badge-count" style="background:var(--success); color:#fff;">已完成</span></div>
+            <div class="ai-roadmap-item"><span><strong>Phase 4</strong> · File-First 双轨记忆（MEMORY.md + FTS5/向量）+ Skill 渐进加载</span><span class="badge-count">下一阶段</span></div>
             <div class="ai-roadmap-item"><span><strong>Phase 5</strong> · 后台反思 Curator + 自主 Skill 沉淀 + Heartbeat 主动沟通通知</span><span class="badge-count">待开发</span></div>
           </div>
         </div>
@@ -350,6 +351,22 @@
         </div>
 
         <div class="ai-stat-box">
+          <div class="row-between" style="margin-bottom:6px;">
+            <span style="font-weight:600; font-size:12px;">📁 绑定工作区与文件树</span>
+            <button type="button" class="btn btn-outline btn-xs" id="btn-refresh-ws" style="padding:1px 6px; font-size:11px;">刷新</button>
+          </div>
+          <div class="text-xs text-muted mono truncate" id="inspector-ws-path">未绑定本地目录</div>
+          <div class="ws-tree-list mono" id="inspector-ws-tree" style="margin-top:6px;"></div>
+        </div>
+
+        <div class="ai-stat-box">
+          <div style="font-weight:600; font-size:12px; margin-bottom:6px;">↩ 文件修改快照（一键回滚）</div>
+          <div id="inspector-snapshots-list" class="col" style="gap:6px;">
+            <div class="text-xs text-muted">暂无修改快照</div>
+          </div>
+        </div>
+
+        <div class="ai-stat-box">
           <div style="font-weight:600; font-size:12px; margin-bottom:6px;">加密金库与代理</div>
           <div class="text-xs text-muted" id="inspector-vault-proxy">加载中...</div>
         </div>
@@ -362,6 +379,40 @@
         </div>
       </div>
     </aside>
+  </div>
+
+  <!-- ==================== 本地工作区目录选择弹窗 ==================== -->
+  <div id="ai-ws-modal" class="ai-modal-backdrop hidden">
+    <div class="ai-modal-card" style="max-width:520px;">
+      <div class="ai-card-header" style="margin-bottom:10px;">
+        <div>
+          <h3 class="ai-card-title">📁 选择本地工作区目录</h3>
+          <div class="ai-card-sub">授权后，当前小助手可在此目录内读代码、搜文件、改文件（带 Diff 审批与快照回滚）与执行命令。</div>
+        </div>
+      </div>
+
+      <div class="row" style="gap:6px; margin-bottom:10px; flex-wrap:wrap;">
+        <button type="button" class="btn btn-primary btn-xs" id="btn-ws-native-pick">🖥 系统选择框</button>
+        <button type="button" class="btn btn-outline btn-xs" id="btn-ws-browse-up">⬆ 上一级</button>
+        <button type="button" class="btn btn-outline btn-xs" id="btn-ws-browse-root">💽 盘符</button>
+        <button type="button" class="btn btn-secondary btn-xs" id="btn-ws-mkdir">📁+ 新建文件夹</button>
+      </div>
+
+      <div id="ws-browse-list" class="ai-event-log" style="max-height:220px; margin-bottom:10px;"></div>
+
+      <div style="margin-bottom:10px;">
+        <div class="text-xs text-muted" style="margin-bottom:4px;">当前选中的目录路径</div>
+        <input id="ws-selected-input" type="text" class="mono" placeholder="点击上方文件夹选择，或直接粘贴目录路径..." style="width:100%;" />
+      </div>
+
+      <div class="row-between">
+        <button type="button" class="btn btn-outline btn-xs" id="btn-ws-unbind" style="color:var(--error);">解绑工作区</button>
+        <div class="row" style="gap:8px;">
+          <button type="button" class="btn btn-outline btn-xs" id="btn-ws-cancel">取消</button>
+          <button type="button" class="btn btn-primary btn-xs" id="btn-ws-confirm">确认绑定此目录</button>
+        </div>
+      </div>
+    </div>
   </div>
 
   <!-- ==================== 内置 1.0 加密金库解锁弹窗 ==================== -->

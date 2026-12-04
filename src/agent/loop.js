@@ -14,7 +14,7 @@ const { resolveModelSlot } = require('../core/ai-settings');
 /**
  * 按确定性层次拼装小助手的 System Prompt（静态层在前利于 Prompt Caching，动态层在后）
  */
-function buildAgentSystemPrompt(agent, sessionSystemPrompt = '') {
+function buildAgentSystemPrompt(agent, sessionSystemPrompt = '', workspaceDir = '') {
   const sections = [];
 
   if (agent?.soulMd && agent.soulMd.trim()) {
@@ -35,7 +35,10 @@ function buildAgentSystemPrompt(agent, sessionSystemPrompt = '') {
   }
 
   const now = new Date();
-  sections.push(`=== 运行环境上下文 ===\n当前本地时间：${now.toLocaleString('zh-CN')}；操作系统：Windows；你可以按需调用已授权工具来查询真实信息。`);
+  const wsHint = workspaceDir
+    ? `\n当前已授权本地工作区目录：${workspaceDir}。你可以使用 ws_list / ws_read / ws_grep / ws_write / ws_edit / ws_exec 工具在该目录内开展文件分析、代码修改与命令执行工作（修改文件前请先用 ws_read 查看上下文，保持改动精准可控）。`
+    : '';
+  sections.push(`=== 运行环境上下文 ===\n当前本地时间：${now.toLocaleString('zh-CN')}；操作系统：Windows；你可以按需调用已授权工具来查询真实信息。${wsHint}`);
   return sections.join('\n\n');
 }
 
@@ -47,12 +50,17 @@ async function runAgentLoop(options, ctx) {
     agent,
     historyMessages = [],
     sessionSystemPrompt = '',
+    workspaceDir = '',
+    trustWriteInSession = false,
+    onEnableTrustWrite = () => {},
     modelIdOverride = '',
     enableThinking = true,
     temperature = undefined,
     onDelta = () => {},
     onToolEvent = () => {}
   } = options || {};
+
+  let currentTrustWrite = Boolean(trustWriteInSession);
 
   // 1. 解析生效模型：单次覆盖 > 小助手专属 chat 槽位 > 全局默认 chat 槽位 > 首个可用模型
   const agentSlots = agent?.modelSlots || {};
@@ -74,15 +82,16 @@ async function runAgentLoop(options, ctx) {
     if (visionResolved) targetModel = visionResolved;
   }
 
-  // 2. 收集该小助手被授权使用的全部工具（内置 1.0 联动 + 自定义 + 已连接 MCP）
+  // 2. 收集该小助手被授权使用的全部工具（内置 1.0 联动 + 绑定工作区原语 + 自定义 + 已连接 MCP）
   const allowedTools = listAllTools(ctx.bridge, {
     onlyEnabled: true,
+    workspaceDir,
     enabledTools: agent?.enabledTools || ['*'],
     enabledMcpServers: agent?.enabledMcpServers || ['*']
   });
   const openAiTools = targetModel?.isDemo ? [] : toOpenAiTools(allowedTools);
 
-  const systemPrompt = buildAgentSystemPrompt(agent, sessionSystemPrompt);
+  const systemPrompt = buildAgentSystemPrompt(agent, sessionSystemPrompt, workspaceDir);
   const maxSteps = Math.max(1, Math.min(20, Number(agent?.maxToolSteps) || 8));
   const effTemp = temperature !== undefined ? temperature : (agent?.temperature ?? 0.7);
 
@@ -161,7 +170,17 @@ async function runAgentLoop(options, ctx) {
       try {
         const execRes = await ctx.executeNode(
           toolNode,
-          { toolName: fnName, arguments: parsedArgs },
+          {
+            toolName: fnName,
+            arguments: parsedArgs,
+            workspaceDir,
+            trustWriteInSession: currentTrustWrite,
+            onApprovalEmit: (evType, payload) => onToolEvent(evType, payload),
+            onEnableTrustWrite: () => {
+              currentTrustWrite = true;
+              onEnableTrustWrite();
+            }
+          },
           `tool_${fnName}_${step}`
         );
         const rawOut = execRes.output;

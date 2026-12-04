@@ -11,6 +11,8 @@
  */
 
 const fs = require('fs');
+const path = require('path');
+const { execFile } = require('child_process');
 const { AI_PATHS, ensureAiDirs } = require('../core/paths');
 const { aiEventBus } = require('../core/event-bus');
 const { getDbStatus, listRecentRuns } = require('../core/db');
@@ -24,6 +26,8 @@ const agentStore = require('../agent/store');
 const { runAgentLoop } = require('../agent/loop');
 const { mcpManager } = require('../mcp/manager');
 const toolRegistry = require('../tools/registry');
+const { approvalGateway } = require('../core/approval');
+const workspace = require('../tools/workspace');
 
 const activeRunControllers = new Map();
 
@@ -48,8 +52,8 @@ function createAiRouter(bridge) {
       const mcpServers = mcpManager.listServersWithStatus();
       return sendJson(res, 200, {
         ok: true,
-        version: '2.0.0-alpha.2',
-        phase: 'Phase 2 · 小助手 / MCP / 工具总线与 Agent 循环就绪',
+        version: '2.0.0-alpha.3',
+        phase: 'Phase 3 · 本地目录工作区沙箱、Diff 审批与快照回滚就绪',
         nodeVersion: process.version,
         vault: bridge.getVaultStatus(),
         runtimeCache: bridge.getRuntimeCacheStatus ? bridge.getRuntimeCacheStatus() : { cachedCount: 0, ready: true },
@@ -287,6 +291,180 @@ function createAiRouter(bridge) {
       }
     }
 
+    /* ==================== 4.5 人工审批网关 & 本地工作区浏览/快照回滚 ==================== */
+    if (req.method === 'GET' && pathname === '/api/ai/approvals') {
+      return sendJson(res, 200, { pending: approvalGateway.listPending() }), true;
+    }
+
+    const aprDecisionMatch = pathname.match(/^\/api\/ai\/approvals\/([^/]+)\/decision$/);
+    if (req.method === 'POST' && aprDecisionMatch) {
+      const approvalId = decodeURIComponent(aprDecisionMatch[1]);
+      const body = await readJsonBody(req);
+      const resDec = approvalGateway.decide(approvalId, String(body?.decision || 'reject'), String(body?.note || ''));
+      if (!resDec) return sendJson(res, 404, { error: '该审批请求已过期或不存在' }), true;
+      return sendJson(res, 200, { ok: true, ...resDec }), true;
+    }
+
+    // 唤起 Windows 原生文件夹选择对话框（系统级选目录）
+    if (req.method === 'POST' && pathname === '/api/ai/workspace/pick') {
+      if (process.platform !== 'win32') {
+        return sendJson(res, 400, { error: '系统原生选择框目前仅支持 Windows，请使用下方可视化目录浏览器选择' }), true;
+      }
+      try {
+        const psScript = [
+          'Add-Type -AssemblyName System.Windows.Forms',
+          '[System.Windows.Forms.Application]::EnableVisualStyles()',
+          '$f = New-Object System.Windows.Forms.Form',
+          '$f.TopMost = $true',
+          '$f.StartPosition = [System.Windows.Forms.FormStartPosition]::CenterScreen',
+          '$f.WindowState = [System.Windows.Forms.FormWindowState]::Minimized',
+          '$f.ShowInTaskbar = $false',
+          '$f.Show()',
+          '$f.WindowState = [System.Windows.Forms.FormWindowState]::Normal',
+          '$f.Opacity = 0',
+          '$f.Activate()',
+          '$d = New-Object System.Windows.Forms.FolderBrowserDialog',
+          '$d.Description = "选择要授权给 OmniDesk AI 小助手操作的本地工作区目录"',
+          '$d.ShowNewFolderButton = $true',
+          '$r = $d.ShowDialog($f)',
+          '$f.Dispose()',
+          'if ($r -eq [System.Windows.Forms.DialogResult]::OK) { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8; Write-Output $d.SelectedPath }'
+        ].join('; ');
+        const selected = await new Promise((resolve, reject) => {
+          execFile(
+            'powershell.exe',
+            ['-NoProfile', '-WindowStyle', 'Hidden', '-STA', '-Command', psScript],
+            { timeout: 120000, windowsHide: false },
+            (err, stdout) => {
+              if (err) return reject(new Error('无法打开系统文件夹选择框'));
+              resolve(String(stdout || '').trim());
+            }
+          );
+        });
+        if (!selected) {
+          return sendJson(res, 200, { ok: true, cancelled: true, path: '' }), true;
+        }
+        const safeRoot = workspace.validateWorkspaceRoot(selected);
+        return sendJson(res, 200, { ok: true, cancelled: false, path: safeRoot }), true;
+      } catch (err) {
+        return sendJson(res, 400, { error: err.message }), true;
+      }
+    }
+
+    // 网页内可视化目录浏览器（列出本机盘符或指定目录下的子文件夹）
+    if (req.method === 'GET' && pathname === '/api/ai/workspace/browse') {
+      const dir = String(urlObj.searchParams.get('dir') || '').trim();
+      try {
+        if (!dir) {
+          // 列出 Windows 可用盘符或 Unix 根目录
+          const drives = [];
+          if (process.platform === 'win32') {
+            for (const ch of 'CDEFGHIJKLMNOPQRSTUVWXYZ') {
+              const root = `${ch}:\\`;
+              try {
+                if (fs.existsSync(root)) drives.push({ name: `${ch}: 盘`, path: root });
+              } catch (_) {}
+            }
+          } else {
+            drives.push({ name: '/', path: '/' });
+          }
+          return sendJson(res, 200, { ok: true, current: '', parent: '', dirs: drives }), true;
+        }
+        const resolved = path.resolve(dir);
+        if (!fs.existsSync(resolved) || !fs.statSync(resolved).isDirectory()) {
+          return sendJson(res, 400, { error: `目录不存在: ${resolved}` }), true;
+        }
+        const parent = path.dirname(resolved) === resolved ? '' : path.dirname(resolved);
+        const entries = fs.readdirSync(resolved, { withFileTypes: true });
+        const dirs = [];
+        for (const ent of entries) {
+          if (!ent.isDirectory()) continue;
+          if (ent.name.startsWith('$') || ent.name === 'System Volume Information') continue;
+          dirs.push({ name: ent.name, path: path.join(resolved, ent.name) });
+        }
+        dirs.sort((a, b) => a.name.localeCompare(b.name));
+        return sendJson(res, 200, { ok: true, current: resolved, parent, dirs: dirs.slice(0, 200) }), true;
+      } catch (err) {
+        return sendJson(res, 400, { error: err.message }), true;
+      }
+    }
+
+    // 网页目录浏览器：新建文件夹
+    if (req.method === 'POST' && pathname === '/api/ai/workspace/mkdir') {
+      try {
+        const body = await readJsonBody(req);
+        const parentDir = String(body?.parentDir || '').trim();
+        const name = String(body?.name || '').trim();
+        if (!parentDir) return sendJson(res, 400, { error: '请先进入某个磁盘或目录后再新建文件夹' }), true;
+        if (!name || /[\\/:*?"<>|]/.test(name) || name === '.' || name === '..') {
+          return sendJson(res, 400, { error: '文件夹名称不合法（不能包含 \\ / : * ? " < > |）' }), true;
+        }
+        const safeParent = workspace.validateWorkspaceRoot(parentDir);
+        const newPath = path.join(safeParent, name);
+        if (fs.existsSync(newPath)) {
+          return sendJson(res, 400, { error: `文件夹「${name}」已存在` }), true;
+        }
+        fs.mkdirSync(newPath, { recursive: false });
+        return sendJson(res, 201, { ok: true, path: newPath, name }), true;
+      } catch (err) {
+        return sendJson(res, 400, { error: err.message }), true;
+      }
+    }
+
+    // 网页目录浏览器：重命名文件夹
+    if (req.method === 'POST' && pathname === '/api/ai/workspace/rename') {
+      try {
+        const body = await readJsonBody(req);
+        const targetDir = String(body?.targetDir || '').trim();
+        const newName = String(body?.newName || '').trim();
+        if (!targetDir) return sendJson(res, 400, { error: '缺少目标文件夹路径' }), true;
+        if (!newName || /[\\/:*?"<>|]/.test(newName) || newName === '.' || newName === '..') {
+          return sendJson(res, 400, { error: '新名称不合法（不能包含 \\ / : * ? " < > |）' }), true;
+        }
+        const safeTarget = workspace.validateWorkspaceRoot(targetDir);
+        const parent = path.dirname(safeTarget);
+        if (parent === safeTarget) {
+          return sendJson(res, 400, { error: '不能重命名磁盘根目录' }), true;
+        }
+        const nextPath = path.join(parent, newName);
+        if (fs.existsSync(nextPath)) {
+          return sendJson(res, 400, { error: `目标名称「${newName}」已存在` }), true;
+        }
+        fs.renameSync(safeTarget, nextPath);
+        return sendJson(res, 200, { ok: true, oldPath: safeTarget, newPath: nextPath, name: newName }), true;
+      } catch (err) {
+        return sendJson(res, 400, { error: err.message }), true;
+      }
+    }
+
+    if (req.method === 'GET' && pathname === '/api/ai/workspace/tree') {
+      const dir = String(urlObj.searchParams.get('dir') || '').trim();
+      const depth = Number(urlObj.searchParams.get('depth') || 3);
+      try {
+        const tree = workspace.listDirectoryTree(dir, '.', depth);
+        return sendJson(res, 200, { ok: true, ...tree }), true;
+      } catch (err) {
+        return sendJson(res, 400, { error: err.message }), true;
+      }
+    }
+
+    if (req.method === 'GET' && pathname === '/api/ai/snapshots') {
+      const sessionId = String(urlObj.searchParams.get('sessionId') || '').trim();
+      return sendJson(res, 200, { snapshots: workspace.listSnapshots(sessionId, 30) }), true;
+    }
+
+    const snapRestoreMatch = pathname.match(/^\/api\/ai\/snapshots\/([^/]+)\/restore$/);
+    if (req.method === 'POST' && snapRestoreMatch) {
+      const snapId = decodeURIComponent(snapRestoreMatch[1]);
+      try {
+        const out = workspace.restoreSnapshot(snapId);
+        bridge.writeAppLog('INFO', 'AI_WORKSPACE', `已回滚文件快照: ${out.relPath}`, { snapshotId: snapId, action: out.action });
+        return sendJson(res, 200, out), true;
+      } catch (err) {
+        return sendJson(res, 400, { error: err.message }), true;
+      }
+    }
+
     /* ==================== 5. 提示词管理 CRUD ==================== */
     if (req.method === 'GET' && pathname === '/api/ai/prompts') {
       const category = urlObj.searchParams.get('category') || '';
@@ -488,11 +666,13 @@ function createAiRouter(bridge) {
 
       const effAgentId = String(body?.agentId || meta.agentId || 'default').trim();
       const agent = agentStore.getAgentById(effAgentId);
+      const effWorkspaceDir = String(body?.workspaceDir !== undefined ? body.workspaceDir : (meta.workspaceDir || '')).trim();
 
       const ctx = new RunContext({
         triggerType: 'chat',
         agentId: agent?.id || 'default',
         sessionId,
+        workspaceDir: effWorkspaceDir,
         agentModelSlots: agent?.modelSlots || {},
         bridge,
         abortController
@@ -535,6 +715,9 @@ function createAiRouter(bridge) {
             agent,
             historyMessages,
             sessionSystemPrompt: meta.systemPrompt || '',
+            workspaceDir: effWorkspaceDir,
+            trustWriteInSession: Boolean(meta.trustWriteInSession),
+            onEnableTrustWrite: () => sessionStore.updateSessionMeta(sessionId, { trustWriteInSession: true }),
             modelIdOverride: String(body?.modelId || meta.modelId || '').trim(),
             enableThinking: body?.enableThinking !== undefined ? !!body.enableThinking : !!agent?.enableThinking,
             temperature: body?.temperature,

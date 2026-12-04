@@ -11,6 +11,8 @@ const { exec } = require('child_process');
 const { AI_PATHS, ensureAiDirs, readJsonSafe, writeJsonAtomic } = require('../core/paths');
 const { renderTemplate, nodeTypeRegistry } = require('../core/runnable');
 const { mcpManager } = require('../mcp/manager');
+const { approvalGateway } = require('../core/approval');
+const workspace = require('./workspace');
 
 /* ==================== 1. 内置工具定义（含 1.0 个人数据只读联动） ==================== */
 function createBuiltinTools(bridge) {
@@ -367,14 +369,18 @@ function listAllTools(bridge, filter = {}) {
     enabled: true
   }));
 
-  let all = [...builtins, ...customs, ...mcpTools];
+  const wsTools = filter.workspaceDir
+    ? workspace.WORKSPACE_TOOL_SPECS.map((t) => ({ ...t, displayName: t.name, enabled: true }))
+    : [];
+
+  let all = [...builtins, ...wsTools, ...customs, ...mcpTools];
 
   if (filter.onlyEnabled) {
     all = all.filter((t) => t.enabled);
   }
   if (Array.isArray(filter.enabledTools) && !filter.enabledTools.includes('*')) {
     const allowSet = new Set(filter.enabledTools);
-    all = all.filter((t) => t.source === 'mcp' || allowSet.has(t.name));
+    all = all.filter((t) => t.source === 'mcp' || t.source === 'workspace' || allowSet.has(t.name));
   }
   return all;
 }
@@ -396,9 +402,108 @@ function toOpenAiTools(toolList) {
 }
 
 /**
- * 执行任意已注册工具（内置 / 自定义 / MCP）
+ * 执行任意已注册工具（内置 / 本地工作区 + 三级审批 / 自定义 / MCP）
  */
-async function executeToolByName(toolName, args, bridge) {
+async function executeToolByName(toolName, args, bridge, execCtx = {}) {
+  // 1. 本地工作区 6 大原语（带严格沙箱边界与 Human-in-the-Loop 审批）
+  if (toolName.startsWith('ws_')) {
+    const wsDir = execCtx.workspaceDir || '';
+    if (!wsDir) throw new Error('当前会话尚未绑定本地工作区目录，请先在对话顶部绑定工作区');
+
+    if (toolName === 'ws_list') {
+      return workspace.listDirectoryTree(wsDir, args?.path || '.', args?.depth || 3);
+    }
+    if (toolName === 'ws_read') {
+      return workspace.readWorkspaceFile(wsDir, args?.path, args?.startLine, args?.endLine);
+    }
+    if (toolName === 'ws_grep') {
+      return workspace.grepWorkspace(wsDir, args?.query, args?.path || '.');
+    }
+
+    if (toolName === 'ws_write') {
+      const preview = workspace.prepareWritePreview(wsDir, args?.path, args?.content);
+      if (!execCtx.trustWriteInSession) {
+        const decision = await approvalGateway.requestApproval(
+          {
+            toolName,
+            level: 'L1',
+            title: `${preview.existed ? '覆写' : '新建'}文件：${preview.relPath}`,
+            summary: preview.existed ? '将修改已有文件内容（写入前自动创建快照可一键回滚）' : '将在工作区内新建文件',
+            filePath: preview.relPath,
+            diff: preview.diff,
+            sessionId: execCtx.sessionId || '',
+            runId: execCtx.runId || ''
+          },
+          { signal: execCtx.abortSignal, onEmit: execCtx.onApprovalEmit }
+        );
+        if (!decision.approved) {
+          return { rejected: true, message: decision.reason || '用户拒绝写入文件' };
+        }
+        if (decision.trustSession && typeof execCtx.onEnableTrustWrite === 'function') {
+          execCtx.onEnableTrustWrite();
+        }
+      }
+      return workspace.writeWorkspaceFile(wsDir, args?.path, args?.content, {
+        sessionId: execCtx.sessionId || '',
+        runId: execCtx.runId || ''
+      });
+    }
+
+    if (toolName === 'ws_edit') {
+      const preview = workspace.prepareEditPreview(wsDir, args?.path, args?.target, args?.replacement);
+      if (!execCtx.trustWriteInSession) {
+        const decision = await approvalGateway.requestApproval(
+          {
+            toolName,
+            level: 'L1',
+            title: `编辑文件：${preview.relPath}`,
+            summary: '精准替换文件片段（写入前自动创建快照可一键回滚）',
+            filePath: preview.relPath,
+            diff: preview.diff,
+            sessionId: execCtx.sessionId || '',
+            runId: execCtx.runId || ''
+          },
+          { signal: execCtx.abortSignal, onEmit: execCtx.onApprovalEmit }
+        );
+        if (!decision.approved) {
+          return { rejected: true, message: decision.reason || '用户拒绝编辑文件' };
+        }
+        if (decision.trustSession && typeof execCtx.onEnableTrustWrite === 'function') {
+          execCtx.onEnableTrustWrite();
+        }
+      }
+      return workspace.editWorkspaceFile(wsDir, args?.path, args?.target, args?.replacement, {
+        sessionId: execCtx.sessionId || '',
+        runId: execCtx.runId || ''
+      });
+    }
+
+    if (toolName === 'ws_exec') {
+      const cmd = String(args?.command || '').trim();
+      const safeReadonly = approvalGateway.isSafeReadonlyCommand(cmd);
+      const highRisk = approvalGateway.isHighRiskCommand(cmd);
+      if (!safeReadonly) {
+        const decision = await approvalGateway.requestApproval(
+          {
+            toolName,
+            level: 'L2',
+            highRisk,
+            title: highRisk ? `⚠ 高危命令执行审批` : `执行本地命令`,
+            summary: highRisk ? '检测到删除/系统级/管道执行等高危特征，请仔细核对后再决定！' : `将在工作区目录 ${wsDir} 下执行命令`,
+            command: cmd,
+            sessionId: execCtx.sessionId || '',
+            runId: execCtx.runId || ''
+          },
+          { signal: execCtx.abortSignal, onEmit: execCtx.onApprovalEmit }
+        );
+        if (!decision.approved) {
+          return { rejected: true, message: decision.reason || '用户拒绝执行命令' };
+        }
+      }
+      return workspace.execWorkspaceCommand(wsDir, cmd, args?.timeoutMs || 30000);
+    }
+  }
+
   const builtins = createBuiltinTools(bridge);
   const builtin = builtins.find((b) => b.name === toolName);
   if (builtin) {
@@ -424,8 +529,8 @@ async function executeToolByName(toolName, args, bridge) {
 nodeTypeRegistry.register({
   type: 'tool.call',
   category: 'tools',
-  name: '工具 / MCP 调用',
-  description: '调用统一工具总线中的任意内置工具、自定义工具或 MCP 工具',
+  name: '工具 / MCP / 工作区调用',
+  description: '调用统一工具总线中的任意内置工具、工作区原语、自定义工具或 MCP 工具',
   inputSchema: {
     type: 'object',
     properties: {
@@ -439,7 +544,15 @@ nodeTypeRegistry.register({
     properties: { result: {} }
   },
   async execute(input, ctx) {
-    const result = await executeToolByName(input.toolName, input.arguments || {}, ctx.bridge);
+    const result = await executeToolByName(input.toolName, input.arguments || {}, ctx.bridge, {
+      workspaceDir: input.workspaceDir || ctx.workspaceDir || '',
+      trustWriteInSession: Boolean(input.trustWriteInSession),
+      sessionId: ctx.sessionId || '',
+      runId: ctx.runId || '',
+      abortSignal: ctx.abortSignal,
+      onApprovalEmit: input.onApprovalEmit,
+      onEnableTrustWrite: input.onEnableTrustWrite
+    });
     return { output: result };
   }
 });
