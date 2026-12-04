@@ -81,12 +81,22 @@ function connectSse() {
     try { pushEventLog('system.connected', JSON.parse(e.data)); } catch (_) {}
   });
 
-  ['system.settings_updated', 'run.start', 'run.end', 'run.error', 'media.job_updated'].forEach((evName) => {
+  ['system.settings_updated', 'run.start', 'run.end', 'run.error', 'media.job_updated', 'inbox.new'].forEach((evName) => {
     es.addEventListener(evName, (e) => {
       try {
         const parsed = JSON.parse(e.data);
         pushEventLog(evName, parsed.payload || parsed);
         if (evName === 'media.job_updated') chatMod.loadMediaJobs();
+        if (evName === 'inbox.new') {
+          loadInbox();
+          const it = parsed.payload?.item;
+          if (it) {
+            showToast(`📬 ${it.agentAvatar || '✨'} ${it.agentName}：${it.title}`, 4000);
+            if ('Notification' in window && Notification.permission === 'granted') {
+              new Notification(`${it.agentAvatar || '✨'} ${it.agentName} · ${it.title}`, { body: it.content });
+            }
+          }
+        }
       } catch (_) {}
     });
   });
@@ -297,11 +307,111 @@ async function loadStatusAndModels() {
     state.settings = statusData.settings || {};
 
     renderModelSlots();
+    renderHeartbeatSettings();
     renderInspector();
     chatMod.syncChatModelSelect();
   } catch (err) {
     showToast(`加载底座状态失败: ${err.message}`);
   }
+}
+
+function renderHeartbeatSettings() {
+  const hb = state.settings?.heartbeat || {};
+  if ($('#hb-enabled')) $('#hb-enabled').checked = Boolean(hb.enabled);
+  if ($('#hb-wintoast')) $('#hb-wintoast').checked = hb.windowsToastEnabled !== false;
+  if ($('#hb-interval')) $('#hb-interval').value = String(hb.intervalMinutes || 30);
+  if ($('#hb-max-day')) $('#hb-max-day').value = String(hb.maxProactivePerDay || 5);
+  if ($('#hb-quiet-start')) $('#hb-quiet-start').value = hb.quietHoursStart || '23:00';
+  if ($('#hb-quiet-end')) $('#hb-quiet-end').value = hb.quietHoursEnd || '08:30';
+}
+
+async function saveHeartbeatSettings() {
+  const heartbeat = {
+    enabled: Boolean($('#hb-enabled')?.checked),
+    windowsToastEnabled: Boolean($('#hb-wintoast')?.checked),
+    intervalMinutes: Math.max(5, Number($('#hb-interval')?.value || 30)),
+    maxProactivePerDay: Math.max(1, Number($('#hb-max-day')?.value || 5)),
+    quietHoursStart: $('#hb-quiet-start')?.value || '23:00',
+    quietHoursEnd: $('#hb-quiet-end')?.value || '08:30'
+  };
+  try {
+    const res = await fetchJson('/api/ai/settings', {
+      method: 'PUT',
+      body: JSON.stringify({ heartbeat })
+    });
+    state.settings = res.settings;
+    showToast(heartbeat.enabled ? '💓 后台定时反思与主动沟通已开启' : '心跳配置已保存');
+  } catch (err) {
+    showToast(`保存失败: ${err.message}`);
+  }
+}
+
+async function triggerManualReflect() {
+  const btn = $('#btn-trigger-reflect');
+  const box = $('#hb-reflect-result');
+  if (btn) { btn.disabled = true; btn.textContent = '反思中...'; }
+  if (box) { box.classList.remove('hidden'); box.textContent = '⏳ 正在唤醒默认全能助手执行后台反思与经验复盘...'; }
+  try {
+    const res = await fetchJson('/api/ai/curator/reflect', {
+      method: 'POST',
+      body: JSON.stringify({ agentId: 'default' })
+    });
+    if (res.skipped) {
+      if (box) box.textContent = `⚠ 已跳过：${res.reason}`;
+      showToast(res.reason);
+    } else {
+      const a = res.actionsTaken || {};
+      const summary = [
+        a.dailyLogged ? '✅ 写入今日反思日志' : '',
+        a.memoryDraftCreated ? '✨ 生成长期记忆草案' : '',
+        a.skillDraftCreated ? '✨ 沉淀新 Skill 草案' : '',
+        a.proactiveSent ? '📬 已推送主动消息至收件箱' : '（本次无需打扰用户）'
+      ].filter(Boolean).join(' · ');
+      if (box) box.textContent = `✅ 反思完成：${summary}`;
+      showToast('后台反思已完成');
+      await loadInbox();
+      await loadStatusAndModels();
+    }
+  } catch (err) {
+    if (box) box.textContent = `❌ 反思失败：${err.message}`;
+    showToast(err.message);
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = '🧠 立即反思一次'; }
+  }
+}
+
+async function loadInbox() {
+  try {
+    const data = await fetchJson('/api/ai/inbox');
+    const items = data.items || [];
+    const unread = Number(data.unreadCount) || 0;
+    const badge = $('#ai-inbox-badge');
+    if (badge) {
+      badge.textContent = unread > 99 ? '99+' : String(unread);
+      badge.classList.toggle('hidden', unread === 0);
+    }
+    const listEl = $('#ai-inbox-list');
+    if (!listEl) return;
+    if (!items.length) {
+      listEl.innerHTML = '<div class="text-xs text-muted" style="padding:16px; text-align:center;">暂无小助手主动发来的消息。可在「模型槽位与底座」中点击「🧠 立即反思一次」体验！</div>';
+      return;
+    }
+    listEl.innerHTML = items
+      .map(
+        (it) => `
+        <div class="slot-item" style="gap:6px; ${it.read ? 'opacity:0.78;' : 'border-color:var(--border-glow);'}">
+          <div class="slot-item-head">
+            <strong>${escapeHtml(it.agentAvatar || '✨')} ${escapeHtml(it.agentName)} · ${escapeHtml(it.title)}</strong>
+            <div class="row" style="gap:4px;">
+              <button type="button" class="btn btn-primary btn-xs" data-inbox-chat="${escapeHtml(it.id)}">💬 接着聊</button>
+              <button type="button" class="btn btn-outline btn-xs" data-inbox-del="${escapeHtml(it.id)}" style="color:var(--error);">删</button>
+            </div>
+          </div>
+          <div style="font-size:13px; line-height:1.55; white-space:pre-wrap;">${escapeHtml(it.content)}</div>
+        </div>`
+      )
+      .join('');
+  } catch (_) {}
 }
 
 async function saveModelSlots() {
@@ -376,6 +486,39 @@ const chatMod = createChatModule({
 });
 
 $('#btn-save-slots')?.addEventListener('click', saveModelSlots);
+$('#btn-save-heartbeat')?.addEventListener('click', saveHeartbeatSettings);
+$('#btn-trigger-reflect')?.addEventListener('click', triggerManualReflect);
+$('#btn-ai-inbox')?.addEventListener('click', () => {
+  loadInbox();
+  $('#ai-inbox-modal')?.classList.remove('hidden');
+});
+$('#btn-inbox-close')?.addEventListener('click', () => $('#ai-inbox-modal')?.classList.add('hidden'));
+$('#btn-inbox-read-all')?.addEventListener('click', async () => {
+  await fetchJson('/api/ai/inbox/read-all', { method: 'POST' });
+  await loadInbox();
+});
+$('#ai-inbox-list')?.addEventListener('click', async (e) => {
+  const chatBtn = e.target.closest('[data-inbox-chat]');
+  if (chatBtn) {
+    const res = await fetchJson(`/api/ai/inbox/${encodeURIComponent(chatBtn.dataset.inboxChat)}/open-chat`, { method: 'POST' });
+    $('#ai-inbox-modal')?.classList.add('hidden');
+    await loadInbox();
+    await chatMod.loadSessions(false);
+    if (res.session?.id) {
+      await fetchJson(`/api/ai/sessions/${encodeURIComponent(res.session.id)}`);
+      // 切换到该新会话继续聊
+      switchView('chat');
+      const item = document.querySelector(`.session-item[data-id="${res.session.id}"]`);
+      if (item) item.click();
+    }
+    return;
+  }
+  const delBtn = e.target.closest('[data-inbox-del]');
+  if (delBtn) {
+    await fetchJson(`/api/ai/inbox/${encodeURIComponent(delBtn.dataset.inboxDel)}`, { method: 'DELETE' });
+    await loadInbox();
+  }
+});
 $('#btn-save-user-md')?.addEventListener('click', saveUserMd);
 $('#btn-ai-vault')?.addEventListener('click', handleVaultPillClick);
 $('#btn-banner-unlock-vault')?.addEventListener('click', () =>
@@ -400,6 +543,6 @@ initNavigation();
 connectSse();
 (async () => {
   await loadStatusAndModels();
-  await Promise.all([promptsMod.loadPrompts(), agentsMod.loadAgents()]);
+  await Promise.all([promptsMod.loadPrompts(), agentsMod.loadAgents(), loadInbox()]);
   await chatMod.loadSessions(true);
 })();

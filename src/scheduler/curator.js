@@ -1,0 +1,281 @@
+/**
+ * OmniDesk 2.0 后台反思 Curator & Heartbeat 主动沟通引擎
+ * 融合 OpenClaw Heartbeat 与 Hermes Agent Closed Learning Loop：
+ * - 定期或手动唤醒小助手，复盘近期对话与 1.0 个人动态；
+ * - 自动提炼长期记忆草案、沉淀可复用 Skill 草案、并在合适时机主动发起沟通（严守免打扰时段与每日上限）。
+ */
+
+const fs = require('fs');
+const path = require('path');
+const { AI_PATHS } = require('../core/paths');
+const { readAiSettings, resolveModelSlot } = require('../core/ai-settings');
+const { RunContext } = require('../core/runnable');
+const { laneQueue } = require('../core/lane-queue');
+const agentStore = require('../agent/store');
+const sessionStore = require('../sessions/store');
+const memoryManager = require('../memory/manager');
+const skillManager = require('../skills/manager');
+const llmClient = require('../llm/client');
+const notifier = require('./notifier');
+
+let schedulerTimer = null;
+let lastHeartbeatRunAt = 0;
+
+function parseHhmmToMinutes(str, fallbackMin) {
+  const m = String(str || '').match(/^(\d{1,2}):(\d{2})$/);
+  if (!m) return fallbackMin;
+  return Number(m[1]) * 60 + Number(m[2]);
+}
+
+/**
+ * 判断当前是否处于免打扰时段（支持跨午夜如 23:00 ~ 08:30）
+ */
+function isInQuietHours(startStr = '23:00', endStr = '08:30') {
+  const now = new Date();
+  const curMin = now.getHours() * 60 + now.getMinutes();
+  const s = parseHhmmToMinutes(startStr, 23 * 60);
+  const e = parseHhmmToMinutes(endStr, 8 * 60 + 30);
+  if (s === e) return false;
+  if (s < e) return curMin >= s && curMin < e;
+  return curMin >= s || curMin < e;
+}
+
+function readAgentHeartbeatMd(agentId) {
+  const safe = String(agentId || 'default').replace(/[^a-zA-Z0-9_-]/g, '') || 'default';
+  const file = path.join(AI_PATHS.agentsDir, safe, 'HEARTBEAT.md');
+  return fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '';
+}
+
+function writeAgentHeartbeatMd(agentId, content) {
+  const safe = String(agentId || 'default').replace(/[^a-zA-Z0-9_-]/g, '') || 'default';
+  const dir = path.join(AI_PATHS.agentsDir, safe);
+  if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, 'HEARTBEAT.md'), String(content || ''), 'utf8');
+  return { ok: true };
+}
+
+function extractJsonFromText(raw) {
+  const str = String(raw || '').trim();
+  const fenced = str.match(/```(?:json)?\s*([\s\S]*?)```/i);
+  const candidate = fenced ? fenced[1].trim() : str;
+  const start = candidate.indexOf('{');
+  const end = candidate.lastIndexOf('}');
+  if (start < 0 || end <= start) return null;
+  try {
+    return JSON.parse(candidate.slice(start, end + 1));
+  } catch (_) {
+    return null;
+  }
+}
+
+/**
+ * 执行单次小助手后台反思与主动沟通评估（经由 Lane Queue 串行防竞态）
+ */
+async function runReflectionForAgent(agentId, bridge, options = {}) {
+  const aid = String(agentId || 'default');
+  const manual = Boolean(options.manual);
+
+  return laneQueue.enqueue(`agent:${aid}`, async () => {
+    const agent = agentStore.getAgentById(aid);
+    if (!agent) throw new Error(`小助手不存在: ${aid}`);
+
+    const settings = readAiSettings();
+    const hb = settings.heartbeat || {};
+
+    // 非手动触发时检查免打扰时段与每日上限
+    const quietNow = !manual && isInQuietHours(hb.quietHoursStart, hb.quietHoursEnd);
+    const quotaReached = !manual && notifier.countTodayProactive() >= (Number(hb.maxProactivePerDay) || 5);
+
+    // 优先使用 utility 后台轻量模型槽位（未配置则自动回退到 chat 槽位）
+    const resolved = resolveModelSlot('utility', agent.modelSlots || {}, bridge, { includeSecrets: true });
+    let model = resolved.model;
+    if (!model) {
+      const all = bridge.getModels({ includeSecrets: true });
+      model = all.find((m) => (m.modelTypes || [m.modelType]).includes('chat')) || all[0] || null;
+    }
+
+    if (!model) {
+      return { skipped: true, reason: '未配置可用的对话或后台轻量模型' };
+    }
+    if (!model.isDemo && bridge.isVaultEnabled?.() && !bridge.isVaultUnlocked?.() && !(bridge.getRuntimeCacheStatus?.().ready)) {
+      return { skipped: true, reason: '加密金库未解锁且无内存托管凭证，后台反思已安全跳过' };
+    }
+
+    // 采集近期对话片段（最多最近 3 个会话的近 10 条消息）
+    const recentSessions = sessionStore.listSessions({ agentId: agent.id }).slice(0, 3);
+    const convSnippets = [];
+    for (const s of recentSessions) {
+      const detail = sessionStore.getSessionDetail(s.id);
+      if (!detail || !detail.activePath.length) continue;
+      const lines = detail.activePath.slice(-8).map((m) => `${m.role === 'user' ? '用户' : '助手'}: ${String(m.content || '').slice(0, 260)}`);
+      convSnippets.push(`【会话：${s.title}】\n${lines.join('\n')}`);
+    }
+
+    // 采集 1.0 个人数据摘要（近期随手记与待提醒）
+    const legacy = bridge.getLegacyDataSnapshot ? bridge.getLegacyDataSnapshot() : {};
+    const pendingRems = (legacy.reminders || [])
+      .filter((r) => r.status === 'pending')
+      .slice(0, 8)
+      .map((r) => `- ${r.remindAt} ${r.title}`);
+    const recentMemos = (legacy.memos || [])
+      .slice(0, 5)
+      .map((m) => `- [${m.date}] ${String(m.content || '').slice(0, 120)}`);
+
+    const heartbeatMd = readAgentHeartbeatMd(agent.id);
+    const longTermMd = memoryManager.readLongTermMemory(agent.id).slice(0, 1800);
+
+    const ctx = new RunContext({
+      triggerType: 'heartbeat',
+      agentId: agent.id,
+      agentModelSlots: agent.modelSlots || {},
+      bridge
+    });
+    ctx.start(`后台反思 (${agent.name})`, { manual, sessionsCount: recentSessions.length });
+
+    try {
+      let parsed = null;
+
+      if (model.isDemo) {
+        // 演示模型返回结构化示例反思，方便零 API 费用直接体验 Phase 5 完整闭环
+        parsed = {
+          dailyLogNote: `完成一次后台复盘，扫描了 ${recentSessions.length} 个近期会话与 ${pendingRems.length} 条待触发提醒。`,
+          memoryDraft: convSnippets.length ? '用户正在持续打磨 OmniDesk 2.0 个人 AI 工作站，注重工程落地与隐私安全。' : '',
+          skillDraft: null,
+          proactiveMessage: {
+            shouldNotify: manual || pendingRems.length > 0,
+            title: pendingRems.length > 0 ? `有 ${pendingRems.length} 条待触发日程提醒` : '定期复盘问候',
+            content: pendingRems.length > 0
+              ? `我刚复盘了你近期的记录，目前有 ${pendingRems.length} 条待触发提醒（最近一条：${pendingRems[0]}）。需要我帮你按优先级梳理一下本周安排吗？`
+              : '我刚回顾了你近期的对话记录，一切运转井然有序！如果接下来有新的项目计划或目标，随时告诉我。'
+          }
+        };
+      } else {
+        const sysPrompt = `你是小助手「${agent.name}」的后台反思与主动关怀引擎（Curator）。
+请基于以下上下文进行冷静、克制的反思，并**严格只输出一个 JSON 对象**（不要输出多余文字）：
+{
+  "dailyLogNote": "一句话总结本次复盘发现（无新发现则留空字符串）",
+  "memoryDraft": "从近期对话中提炼出的、值得长期记住的新事实或用户偏好（不要重复已有 MEMORY.md，无则留空字符串）",
+  "skillDraft": null 或 { "slug": "英文短横线标识", "name": "中文名称", "description": "一句话场景", "body": "Markdown SOP步骤" },
+  "proactiveMessage": {
+    "shouldNotify": true或false（只有在有明确价值、重要待跟进事项、临期提醒或值得主动提醒用户的关怀时才设为 true；否则必须设为 false 避免打扰）,
+    "title": "简短标题（不超过20字）",
+    "content": "自然真诚、简洁具体的主动开场白（不超过180字）"
+  }
+}`;
+
+        const userText = [
+          `当前时间：${new Date().toLocaleString('zh-CN')}`,
+          `=== HEARTBEAT.md 规则 ===\n${heartbeatMd.slice(0, 1000)}`,
+          `=== 已有 MEMORY.md ===\n${longTermMd}`,
+          `=== 近期对话 ===\n${convSnippets.join('\n\n') || '（暂无近期对话）'}`,
+          `=== 1.0 待触发提醒 ===\n${pendingRems.join('\n') || '（无）'}`,
+          `=== 1.0 近期随手记 ===\n${recentMemos.join('\n') || '（无）'}`
+        ].join('\n\n');
+
+        const res = await llmClient.chatStream(
+          model,
+          {
+            messages: [{ role: 'user', content: userText }],
+            systemPrompt: sysPrompt,
+            temperature: 0.3,
+            maxTokens: 1600,
+            enableThinking: false
+          },
+          bridge
+        );
+        parsed = extractJsonFromText(res.content);
+      }
+
+      const actionsTaken = {
+        dailyLogged: false,
+        memoryDraftCreated: false,
+        skillDraftCreated: false,
+        proactiveSent: false,
+        inboxItem: null
+      };
+
+      if (parsed && typeof parsed === 'object') {
+        if (parsed.dailyLogNote && String(parsed.dailyLogNote).trim()) {
+          memoryManager.appendDailyLog(agent.id, `[反思] ${String(parsed.dailyLogNote).trim()}`);
+          actionsTaken.dailyLogged = true;
+        }
+        if (parsed.memoryDraft && String(parsed.memoryDraft).trim()) {
+          memoryManager.proposeLongTermMemory(agent.id, String(parsed.memoryDraft).trim(), '后台 Curator 反思提炼', 'curator');
+          actionsTaken.memoryDraftCreated = true;
+        }
+        if (parsed.skillDraft && parsed.skillDraft.slug && parsed.skillDraft.body) {
+          skillManager.proposeSkill(parsed.skillDraft, '后台 Curator 经验自动沉淀', 'curator');
+          actionsTaken.skillDraftCreated = true;
+        }
+        if (parsed.proactiveMessage?.shouldNotify && parsed.proactiveMessage.content && !quietNow && !quotaReached) {
+          const item = notifier.pushInboxMessage({
+            agentId: agent.id,
+            agentName: agent.name,
+            agentAvatar: agent.avatar || '✨',
+            kind: 'proactive',
+            title: parsed.proactiveMessage.title || '小助手主动找你沟通',
+            content: parsed.proactiveMessage.content
+          });
+          actionsTaken.proactiveSent = true;
+          actionsTaken.inboxItem = item;
+        }
+      }
+
+      ctx.finish(actionsTaken);
+      bridge.writeAppLog?.('INFO', 'AI_CURATOR', `小助手后台反思完成: ${agent.name}`, actionsTaken);
+      return { ok: true, runId: ctx.runId, agentId: agent.id, actionsTaken };
+    } catch (err) {
+      ctx.fail(err);
+      bridge.writeAppLog?.('ERROR', 'AI_CURATOR', `后台反思失败 (${agent.name}): ${err.message}`);
+      throw err;
+    }
+  });
+}
+
+/**
+ * 启动后台心跳定时器（每 60 秒检查一次配置间隔，不阻塞进程退出）
+ */
+function startHeartbeatScheduler(bridge) {
+  if (schedulerTimer) return;
+  schedulerTimer = setInterval(async () => {
+    try {
+      const settings = readAiSettings();
+      const hb = settings.heartbeat || {};
+      if (!hb.enabled) return;
+      const intervalMs = Math.max(5, Number(hb.intervalMinutes) || 30) * 60 * 1000;
+      if (Date.now() - lastHeartbeatRunAt < intervalMs) return;
+      lastHeartbeatRunAt = Date.now();
+
+      const agents = agentStore.listAgents();
+      for (const ag of agents) {
+        await runReflectionForAgent(ag.id, bridge, { manual: false }).catch(() => {});
+      }
+    } catch (_) {}
+  }, 60 * 1000);
+  if (schedulerTimer.unref) schedulerTimer.unref();
+}
+
+function getSchedulerStatus() {
+  const settings = readAiSettings();
+  const hb = settings.heartbeat || {};
+  return {
+    enabled: Boolean(hb.enabled),
+    intervalMinutes: Number(hb.intervalMinutes) || 30,
+    quietHoursStart: hb.quietHoursStart || '23:00',
+    quietHoursEnd: hb.quietHoursEnd || '08:30',
+    inQuietHours: isInQuietHours(hb.quietHoursStart, hb.quietHoursEnd),
+    todayProactiveCount: notifier.countTodayProactive(),
+    maxProactivePerDay: Number(hb.maxProactivePerDay) || 5,
+    lastHeartbeatRunAt,
+    laneQueue: laneQueue.getStats()
+  };
+}
+
+module.exports = {
+  isInQuietHours,
+  readAgentHeartbeatMd,
+  writeAgentHeartbeatMd,
+  runReflectionForAgent,
+  startHeartbeatScheduler,
+  getSchedulerStatus
+};

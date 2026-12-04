@@ -16,7 +16,7 @@
       <a href="/" class="btn btn-outline btn-xs" title="返回 OmniDesk 1.0 资产工作台" style="text-decoration:none;">← 1.0 工作台</a>
       <img src="/favicon.svg" alt="OmniDesk" width="26" height="26" style="border-radius:7px;" />
       <span class="ai-brand-title">OmniDesk AI 工作台</span>
-      <span class="ai-version-pill">v2.0 · Phase 4</span>
+      <span class="ai-version-pill">v2.0</span>
     </div>
 
     <nav class="ai-nav-tabs" id="ai-nav-tabs" aria-label="AI 工作台视图切换">
@@ -29,6 +29,9 @@
     </nav>
 
     <div class="ai-topbar-right">
+      <button type="button" id="btn-ai-inbox" class="btn btn-outline btn-xs" title="查看小助手主动发起的消息收件箱" style="position:relative;">
+        📬 收件箱 <span id="ai-inbox-badge" class="badge-count hidden" style="background:var(--error); color:#fff; margin-left:3px;">0</span>
+      </button>
       <button type="button" id="btn-ai-vault" class="ai-vault-pill hidden" title="管理 1.0 加密金库锁定/解锁状态">
         <span id="ai-vault-text">🔒 金库已锁定</span>
       </button>
@@ -216,8 +219,46 @@
             <div class="ai-roadmap-item"><span><strong>Phase 2</strong> · 小助手配置 &amp; SOUL.md + MCP Host + 统一工具总线 + 1.0 数据联动</span><span class="badge-count" style="background:var(--success); color:#fff;">已完成</span></div>
             <div class="ai-roadmap-item"><span><strong>Phase 3</strong> · 本地目录工作区引擎（类 Claude Code / Codex + Diff 审批与快照回滚）</span><span class="badge-count" style="background:var(--success); color:#fff;">已完成</span></div>
             <div class="ai-roadmap-item"><span><strong>Phase 4</strong> · File-First 双轨记忆（MEMORY.md + FTS5）+ Skill 渐进加载 + 自动压缩</span><span class="badge-count" style="background:var(--success); color:#fff;">已完成</span></div>
-            <div class="ai-roadmap-item"><span><strong>Phase 5</strong> · 后台反思 Curator + 自主 Skill 沉淀 + Heartbeat 主动沟通通知</span><span class="badge-count">下一阶段</span></div>
+            <div class="ai-roadmap-item"><span><strong>Phase 5</strong> · 后台反思 Curator + 自主 Skill 沉淀 + Heartbeat 主动沟通通知</span><span class="badge-count" style="background:var(--success); color:#fff;">已完成</span></div>
           </div>
+        </div>
+
+        <!-- 后台反思与主动沟通（Heartbeat）控制台 -->
+        <div class="ai-card">
+          <div class="ai-card-header">
+            <div>
+              <h2 class="ai-card-title">💓 后台反思与主动沟通（Heartbeat &amp; Curator）</h2>
+              <div class="ai-card-sub">小助手在后台定期复盘近期对话与 1.0 动态，自动提炼记忆/Skill 草案，并在重要时机主动找你沟通（严守免打扰时段与每日上限）。</div>
+            </div>
+            <div class="row" style="gap:6px;">
+              <button type="button" class="btn btn-secondary btn-xs" id="btn-trigger-reflect">🧠 立即反思一次</button>
+              <button type="button" class="btn btn-primary btn-xs" id="btn-save-heartbeat">保存心跳配置</button>
+            </div>
+          </div>
+
+          <div class="form-grid-2" style="gap:10px;">
+            <label class="row text-xs" style="gap:8px; cursor:pointer;">
+              <input id="hb-enabled" type="checkbox" />
+              <strong>启用后台定时心跳反思（需至少解锁过一次金库激活托管）</strong>
+            </label>
+            <label class="row text-xs" style="gap:8px; cursor:pointer;">
+              <input id="hb-wintoast" type="checkbox" checked />
+              <span>关闭网页时发送 Windows 原生桌面通知气泡</span>
+            </label>
+            <div class="row text-xs" style="gap:8px;">
+              <span class="text-muted">心跳间隔（分钟）</span>
+              <input id="hb-interval" type="number" min="5" max="720" value="30" style="width:80px;" />
+              <span class="text-muted">每日主动上限</span>
+              <input id="hb-max-day" type="number" min="1" max="30" value="5" style="width:68px;" />
+            </div>
+            <div class="row text-xs" style="gap:8px;">
+              <span class="text-muted">免打扰时段</span>
+              <input id="hb-quiet-start" type="time" value="23:00" style="width:100px;" />
+              <span>~</span>
+              <input id="hb-quiet-end" type="time" value="08:30" style="width:100px;" />
+            </div>
+          </div>
+          <div id="hb-reflect-result" class="text-xs text-muted hidden" style="margin-top:10px; padding:8px 10px; border-radius:8px; background:var(--surface-2); border:1px solid var(--border);"></div>
         </div>
       </section>
 
@@ -453,6 +494,25 @@
         </div>
       </div>
     </aside>
+  </div>
+
+  <!-- ==================== 主动消息收件箱弹窗 ==================== -->
+  <div id="ai-inbox-modal" class="ai-modal-backdrop hidden">
+    <div class="ai-modal-card" style="max-width:540px;">
+      <div class="ai-card-header" style="margin-bottom:10px;">
+        <div>
+          <h3 class="ai-card-title">📬 小助手主动消息收件箱</h3>
+          <div class="ai-card-sub">后台反思发现重要待办、复盘洞察或需要主动关怀时，会推送到这里（点击「接着聊」直接进入会话）。</div>
+        </div>
+        <div class="row" style="gap:6px;">
+          <button type="button" class="btn btn-outline btn-xs" id="btn-inbox-read-all">全部已读</button>
+          <button type="button" class="btn btn-outline btn-xs" id="btn-inbox-close">关闭</button>
+        </div>
+      </div>
+      <div id="ai-inbox-list" class="col" style="gap:8px; max-height:360px; overflow-y:auto;">
+        <div class="text-xs text-muted" style="padding:16px; text-align:center;">暂无主动消息</div>
+      </div>
+    </div>
   </div>
 
   <!-- ==================== 本地工作区目录选择弹窗 ==================== -->

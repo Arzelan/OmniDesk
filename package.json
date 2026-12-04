@@ -1,6 +1,6 @@
 {
   "name": "omnidesk",
-  "version": "2.0.0-alpha.0",
+  "version": "2.0.0-preview.1",
   "description": "OmniDesk 个人全能工作台 2.0 —— 本地持久化 + 多模态 AI Agent 工作站",
   "main": "server.js",
   "private": true,

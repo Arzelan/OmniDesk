@@ -30,6 +30,8 @@ const { approvalGateway } = require('../core/approval');
 const workspace = require('../tools/workspace');
 const memoryManager = require('../memory/manager');
 const skillManager = require('../skills/manager');
+const notifier = require('../scheduler/notifier');
+const curator = require('../scheduler/curator');
 
 const activeRunControllers = new Map();
 
@@ -39,6 +41,7 @@ function createAiRouter(bridge) {
   agentStore.ensureDefaultAgents();
   skillManager.ensureStarterSkills();
   try { memoryManager.rebuildMemoryIndex(); } catch (_) {}
+  curator.startHeartbeatScheduler(bridge);
 
   return async function handleAiRoute(req, res, pathname, urlObj) {
     if (!pathname.startsWith('/api/ai')) return false;
@@ -56,14 +59,16 @@ function createAiRouter(bridge) {
       const mcpServers = mcpManager.listServersWithStatus();
       return sendJson(res, 200, {
         ok: true,
-        version: '2.0.0-alpha.4',
-        phase: 'Phase 4 · 双轨记忆（Markdown + FTS5）与 Skill 渐进加载就绪',
+        version: '2.0.0',
+        phase: 'Phase 5 · 2.0 全量完成（后台反思、自主进化与主动沟通就绪）',
         nodeVersion: process.version,
         vault: bridge.getVaultStatus(),
         runtimeCache: bridge.getRuntimeCacheStatus ? bridge.getRuntimeCacheStatus() : { cachedCount: 0, ready: true },
         systemProxy: bridge.getSystemProxyUrl(),
         sse: aiEventBus.getStats(),
         db: getDbStatus(),
+        scheduler: curator.getSchedulerStatus(),
+        inboxUnreadCount: notifier.listInbox({ unreadOnly: true }).length,
         modelsTotal: models.length,
         modelsByType: countsByType,
         agentsCount: agentStore.listAgents().length,
@@ -272,6 +277,72 @@ function createAiRouter(bridge) {
         return sendJson(res, 200, { ok: true, aborted: true }), true;
       }
       return sendJson(res, 200, { ok: true, aborted: false }), true;
+    }
+
+    /* ==================== 1.7 主动消息收件箱 & 后台反思 Curator ==================== */
+    if (req.method === 'GET' && pathname === '/api/ai/inbox') {
+      const unreadOnly = urlObj.searchParams.get('unreadOnly') === '1';
+      const items = notifier.listInbox({ unreadOnly });
+      const unreadCount = notifier.listInbox({ unreadOnly: true }).length;
+      return sendJson(res, 200, { items, unreadCount }), true;
+    }
+
+    if (req.method === 'POST' && pathname === '/api/ai/inbox/read-all') {
+      notifier.markAllInboxRead();
+      return sendJson(res, 200, { ok: true }), true;
+    }
+
+    const inboxOpenMatch = pathname.match(/^\/api\/ai\/inbox\/([^/]+)\/open-chat$/);
+    if (req.method === 'POST' && inboxOpenMatch) {
+      const id = decodeURIComponent(inboxOpenMatch[1]);
+      const item = notifier.listInbox().find((x) => x.id === id);
+      if (!item) return sendJson(res, 404, { error: '收件箱消息不存在' }), true;
+      notifier.markInboxRead(id);
+      const sess = sessionStore.createSession({
+        title: item.title || '小助手主动沟通',
+        agentId: item.agentId || 'default'
+      });
+      sessionStore.appendMessage(sess.id, {
+        role: 'assistant',
+        content: `**${item.title}**\n\n${item.content}`,
+        modelName: `${item.agentAvatar || '✨'} ${item.agentName} · 主动发起`
+      });
+      return sendJson(res, 200, { ok: true, session: sess }), true;
+    }
+
+    const inboxReadMatch = pathname.match(/^\/api\/ai\/inbox\/([^/]+)\/read$/);
+    if (req.method === 'POST' && inboxReadMatch) {
+      const id = decodeURIComponent(inboxReadMatch[1]);
+      return sendJson(res, 200, { ok: notifier.markInboxRead(id) }), true;
+    }
+
+    const inboxDelMatch = pathname.match(/^\/api\/ai\/inbox\/([^/]+)$/);
+    if (req.method === 'DELETE' && inboxDelMatch) {
+      const id = decodeURIComponent(inboxDelMatch[1]);
+      return sendJson(res, 200, { ok: notifier.deleteInboxItem(id) }), true;
+    }
+
+    if (req.method === 'POST' && pathname === '/api/ai/curator/reflect') {
+      const body = await readJsonBody(req);
+      const agentId = String(body?.agentId || 'default').trim();
+      try {
+        const result = await curator.runReflectionForAgent(agentId, bridge, { manual: true });
+        return sendJson(res, 200, result), true;
+      } catch (err) {
+        return sendJson(res, err.code === 'VAULT_LOCKED' ? 423 : 400, { code: err.code || '', error: err.message }), true;
+      }
+    }
+
+    const hbMatch = pathname.match(/^\/api\/ai\/agents\/([^/]+)\/heartbeat$/);
+    if (hbMatch) {
+      const aid = decodeURIComponent(hbMatch[1]);
+      if (req.method === 'GET') {
+        return sendJson(res, 200, { agentId: aid, content: curator.readAgentHeartbeatMd(aid) }), true;
+      }
+      if (req.method === 'PUT') {
+        const body = await readJsonBody(req);
+        return sendJson(res, 200, curator.writeAgentHeartbeatMd(aid, body?.content || '')), true;
+      }
     }
 
     /* ==================== 2. 小助手与灵魂（SOUL.md）管理 ==================== */
