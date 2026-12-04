@@ -21,6 +21,8 @@ const AI_PATHS = {
   promptsFile: path.join(AI_DATA_DIR, 'prompts.json'),
   mcpServersFile: path.join(AI_DATA_DIR, 'mcp-servers.json'),
   customToolsFile: path.join(AI_DATA_DIR, 'custom-tools.json'),
+  emailConfigFile: path.join(AI_DATA_DIR, 'email-config.json'),
+  emailStateFile: path.join(AI_DATA_DIR, 'email-state.json'),
   agentsDir: path.join(AI_DATA_DIR, 'agents'),
   skillsDir: path.join(AI_DATA_DIR, 'skills'),
   sessionsDir: path.join(AI_DATA_DIR, 'sessions'),

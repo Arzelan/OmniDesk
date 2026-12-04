@@ -9,6 +9,7 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const { AI_PATHS, ensureAiDirs, readJsonSafe, writeJsonAtomic } = require('../core/paths');
+const memoryManager = require('../memory/manager');
 
 const INDEX_FILE = path.join(AI_PATHS.sessionsDir, 'index.json');
 
@@ -36,13 +37,21 @@ function listSessions({ agentId = '', search = '' } = {}) {
   }
   if (search) {
     const q = search.toLowerCase();
-    list = list.filter((s) => String(s.title || '').toLowerCase().includes(q));
+    const contentHitIds = new Set(memoryManager.searchSessionIdsByContent(search, 80));
+    list = list.filter((s) => String(s.title || '').toLowerCase().includes(q) || contentHitIds.has(s.id));
   }
   return list.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
 }
 
 function getSessionMeta(sessionId) {
   return readIndex().find((s) => s.id === sessionId) || null;
+}
+
+function normalizeSessionAgentId(val) {
+  if (typeof val !== 'string') return 'default';
+  const s = val.trim();
+  if (!s || s === '[object Object]' || s === 'objectObject') return 'default';
+  return s;
 }
 
 function createSession(options = {}) {
@@ -52,7 +61,7 @@ function createSession(options = {}) {
   const meta = {
     id,
     title: String(options.title || '新对话').trim() || '新对话',
-    agentId: String(options.agentId || 'default').trim(),
+    agentId: normalizeSessionAgentId(options.agentId),
     modelId: String(options.modelId || '').trim(),
     workspaceDir: String(options.workspaceDir || '').trim(),
     trustWriteInSession: Boolean(options.trustWriteInSession),
@@ -78,7 +87,7 @@ function updateSessionMeta(sessionId, patch = {}) {
   const next = {
     ...cur,
     title: patch.title !== undefined ? (String(patch.title).trim() || cur.title) : cur.title,
-    agentId: patch.agentId !== undefined ? String(patch.agentId) : cur.agentId,
+    agentId: patch.agentId !== undefined ? normalizeSessionAgentId(patch.agentId) : normalizeSessionAgentId(cur.agentId),
     modelId: patch.modelId !== undefined ? String(patch.modelId) : cur.modelId,
     workspaceDir: patch.workspaceDir !== undefined ? String(patch.workspaceDir).trim() : (cur.workspaceDir || ''),
     trustWriteInSession: patch.trustWriteInSession !== undefined ? Boolean(patch.trustWriteInSession) : Boolean(cur.trustWriteInSession),
@@ -100,6 +109,9 @@ function deleteSession(sessionId) {
   try {
     const fp = sessionFilePath(sessionId);
     if (fs.existsSync(fp)) fs.unlinkSync(fp);
+  } catch (_) {}
+  try {
+    memoryManager.removeSessionMemoryDocs(sessionId);
   } catch (_) {}
   return true;
 }
@@ -125,7 +137,7 @@ function readAllNodes(sessionId) {
 /**
  * 追加一条消息节点至 JSONL 并推进当前活跃叶子节点
  */
-function appendMessage(sessionId, msg) {
+function appendMessage(sessionId, msg, bridge = null) {
   const meta = getSessionMeta(sessionId);
   if (!meta) throw new Error('会话不存在');
 
@@ -153,11 +165,29 @@ function appendMessage(sessionId, msg) {
     activeLeafId: nodeId,
     messageCount: (meta.messageCount || 0) + 1
   };
+  let nextTitle = meta.title || '新对话';
   if (node.role === 'user' && (meta.title === '新对话' || !meta.title) && node.content.trim()) {
     const cleanTitle = node.content.replace(/\s+/g, ' ').trim();
-    patch.title = cleanTitle.length > 24 ? cleanTitle.slice(0, 24) + '…' : cleanTitle;
+    nextTitle = cleanTitle.length > 24 ? cleanTitle.slice(0, 24) + '…' : cleanTitle;
+    patch.title = nextTitle;
   }
   updateSessionMeta(sessionId, patch);
+
+  // 实时同步历史对话消息至 SQLite FTS5（若启用了语义检索且已配 Embedding 则后台异步向量化）
+  try {
+    memoryManager.indexSessionMessage(
+      {
+        sessionId,
+        agentId: meta.agentId || 'default',
+        sessionTitle: nextTitle,
+        nodeId: node.id,
+        role: node.role,
+        content: node.content,
+        createdAt: node.createdAt
+      },
+      bridge
+    );
+  } catch (_) {}
   return node;
 }
 

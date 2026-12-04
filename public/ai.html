@@ -26,6 +26,7 @@
       <button type="button" class="ai-nav-btn" data-view="agents" data-active="false">小助手 & 灵魂</button>
       <button type="button" class="ai-nav-btn" data-view="mcp" data-active="false">MCP & 工具</button>
       <button type="button" class="ai-nav-btn" data-view="memory" data-active="false">记忆 & Skill</button>
+      <button type="button" class="ai-nav-btn" data-view="email" data-active="false">📧 邮箱管理</button>
     </nav>
 
     <div class="ai-topbar-right">
@@ -109,6 +110,18 @@
             <button type="button" class="btn btn-primary btn-xs" id="btn-run-vid-gen">提交任务</button>
           </div>
           <div id="video-jobs-list" class="col" style="gap:8px; max-height:240px; overflow-y:auto;"></div>
+        </div>
+
+        <!-- TTS 朗读播放控制条（朗读中自动浮现，支持暂停/继续/停止） -->
+        <div id="chat-tts-bar" class="chat-drawer hidden" style="padding:8px 14px; display:flex; align-items:center; justify-content:space-between; gap:10px;">
+          <div class="row" style="gap:8px; min-width:0;">
+            <span>🔊</span>
+            <span id="chat-tts-status" class="text-xs fw-600 truncate">正在朗读回复...</span>
+          </div>
+          <div class="row" style="gap:6px; flex-shrink:0;">
+            <button type="button" class="btn btn-outline btn-xs" id="btn-tts-pause">⏸ 暂停</button>
+            <button type="button" class="btn btn-outline btn-xs" id="btn-tts-stop" style="color:var(--error);">⏹ 停止</button>
+          </div>
         </div>
 
         <!-- 消息流区域 -->
@@ -377,11 +390,60 @@
             </div>
           </div>
 
-          <div class="row" style="gap:8px; margin-bottom:12px;">
-            <input id="mem-search-input" type="text" placeholder="全文检索跨会话记忆、长期事实或每日日志..." style="flex:1;" />
+          <div class="row" style="gap:8px; margin-bottom:10px;">
+            <input id="mem-search-input" type="text" placeholder="全文/语义检索跨会话历史对话、长期记忆、用户画像或每日日志..." style="flex:1;" />
             <button type="button" class="btn btn-secondary btn-xs" id="btn-mem-search">🔍 检索记忆</button>
           </div>
+          <div id="mem-search-meta" class="text-xs text-muted hidden" style="margin-bottom:8px;"></div>
           <div id="mem-search-results" class="col hidden" style="gap:6px; margin-bottom:12px;"></div>
+
+          <!-- 可选第三层：语义向量 (Embedding) 与 Rerank 精排策略配置 -->
+          <div class="slot-item" style="margin-bottom:12px; gap:10px;">
+            <div class="slot-item-head">
+              <div>
+                <strong style="font-size:13px;">🧠 混合检索增强（可选 Embedding 语义检索 + Rerank 精排打分）</strong>
+                <div class="text-xs text-muted">默认已开启「历史对话实时入库 FTS5 + 分层加权」；以下语义向量与重排为可选进阶能力，未配置模型时自动安全降级。</div>
+              </div>
+              <div class="row" style="gap:6px; flex-shrink:0; white-space:nowrap;">
+                <button type="button" class="btn btn-outline btn-xs" id="btn-mem-goto-slots">⚙️ 去配模型槽位</button>
+                <button type="button" class="btn btn-primary btn-xs" id="btn-mem-save-strategy">💾 保存检索策略</button>
+              </div>
+            </div>
+
+            <div class="form-grid-2" style="gap:10px;">
+              <div style="padding:8px 10px; border-radius:8px; background:var(--surface-2); border:1px solid var(--border);">
+                <label class="row text-xs fw-600" style="gap:6px; cursor:pointer; margin-bottom:4px;">
+                  <input id="mem-enable-vector" type="checkbox" /> 启用 Embedding 语义向量混合检索
+                </label>
+                <div id="mem-emb-model-hint" class="text-xs text-muted" style="margin-bottom:6px;">检测 Embedding 槽位状态中...</div>
+                <label class="row text-xs text-muted" style="gap:6px; cursor:pointer;">
+                  <input id="mem-auto-embed" type="checkbox" checked /> 配置 Embedding 后，新对话与新记忆自动异步向量化
+                </label>
+              </div>
+
+              <div style="padding:8px 10px; border-radius:8px; background:var(--surface-2); border:1px solid var(--border);">
+                <label class="row text-xs fw-600" style="gap:6px; cursor:pointer; margin-bottom:4px;">
+                  <input id="mem-enable-rerank" type="checkbox" /> 启用 Rerank 精排打分（择优排序）
+                </label>
+                <div id="mem-rerank-model-hint" class="text-xs text-muted" style="margin-bottom:6px;">检测 Rerank 槽位状态中...</div>
+                <div class="row text-xs text-muted" style="gap:6px;">
+                  <span>最低保留分阈值：</span>
+                  <input id="mem-rerank-min-score" type="number" step="0.05" min="0" max="1" value="0.15" style="width:74px; padding:3px 6px;" />
+                  <span>（低于此分的噪声优先过滤）</span>
+                </div>
+              </div>
+            </div>
+
+            <div class="row-between" style="gap:8px; flex-wrap:wrap; padding-top:6px; border-top:1px dashed var(--border);">
+              <div id="mem-vector-stats" class="text-xs text-muted">
+                加载索引与向量覆盖率...
+              </div>
+              <div class="row" style="gap:6px; flex-wrap:wrap;">
+                <button type="button" class="btn btn-secondary btn-xs" id="btn-mem-vec-incremental" title="只对未向量化或内容变更的历史对话与记忆生成向量（省 Token）">⚡ 向量化缺失历史内容</button>
+                <button type="button" class="btn btn-outline btn-xs" id="btn-mem-vec-full" title="对全部记忆与历史对话重新生成向量（更换 Embedding 模型后使用）">♻️ 全量重新向量化</button>
+              </div>
+            </div>
+          </div>
 
           <div id="mem-drafts-box" class="hidden" style="margin-bottom:12px; padding:12px; border-radius:10px; border:1px solid var(--warning); background:rgba(217,119,6,0.08);">
             <div class="text-xs fw-600" style="margin-bottom:8px; color:var(--warning);">✨ 待审核的长期记忆草案（由 AI 提炼，批准后合并入 MEMORY.md）</div>
@@ -447,6 +509,136 @@
             <summary class="text-xs fw-600 text-muted" style="cursor:pointer;">📜 Skill 变更审计账本（.curator_ledger.jsonl · 支持一键回滚）</summary>
             <div id="skills-ledger-list" class="col" style="gap:6px; margin-top:8px;"></div>
           </details>
+        </div>
+      </section>
+
+      <!-- ==================== 视图 7：邮箱管理与智能联动 ==================== -->
+      <section class="ai-view" data-view="email" data-active="false">
+        <div class="ai-card">
+          <div class="ai-card-header">
+            <div>
+              <h2 class="ai-card-title">📧 邮箱接入配置（IMAP / SMTP）</h2>
+              <div class="ai-card-sub">接入后，AI 小助手可直接帮你查收/分析/管理邮件（删邮件与发邮件强制弹出人工审批）；授权码通过 1.0 AES-256-GCM 加密金库安全存储。</div>
+            </div>
+            <div class="row" style="gap:8px; align-items:center; flex-shrink:0; white-space:nowrap;">
+              <span id="em-config-status" class="text-xs fw-600 text-muted">未配置</span>
+              <button type="button" class="btn btn-outline btn-xs" id="btn-em-test">🧪 测试连通性</button>
+              <button type="button" class="btn btn-primary btn-xs" id="btn-em-save">💾 保存邮箱配置</button>
+            </div>
+          </div>
+
+          <div id="em-test-result" class="text-xs mono hidden" style="padding:8px 10px; border-radius:8px; background:var(--surface-2); margin-bottom:10px;"></div>
+
+          <div class="row" style="gap:14px; flex-wrap:wrap; margin-bottom:12px;">
+            <label class="row text-xs fw-600" style="gap:6px; cursor:pointer;">
+              <input id="em-enabled" type="checkbox" /> 启用邮箱功能与后台自动任务
+            </label>
+            <label class="row text-xs" style="gap:6px;">
+              <span class="text-muted">快捷预设：</span>
+              <select id="em-provider" style="width:auto; padding:4px 8px; font-size:12px;">
+                <option value="qq">QQ 邮箱 (imap/smtp.qq.com)</option>
+                <option value="163">网易 163 邮箱 (imap/smtp.163.com)</option>
+                <option value="gmail">Gmail (imap/smtp.gmail.com)</option>
+                <option value="outlook">Outlook / Office365</option>
+                <option value="aliyun">阿里企业邮</option>
+                <option value="custom">自定义服务器</option>
+              </select>
+            </label>
+          </div>
+
+          <div class="form-grid-2" style="gap:10px; margin-bottom:12px;">
+            <div>
+              <div class="text-xs text-muted" style="margin-bottom:4px;">邮箱地址 *</div>
+              <input id="em-address" type="email" placeholder="例如：yourname@qq.com" style="width:100%;" />
+            </div>
+            <div>
+              <div class="text-xs text-muted" style="margin-bottom:4px;">邮箱授权码 / 应用专用密码 *（非登录密码）</div>
+              <input id="em-password" type="password" placeholder="请输入邮箱授权码（加密存储）" autocomplete="new-password" style="width:100%;" />
+            </div>
+            <div>
+              <div class="text-xs text-muted" style="margin-bottom:4px;">IMAP 服务器与端口（收信）</div>
+              <div class="row" style="gap:6px;">
+                <input id="em-imap-host" type="text" class="mono" placeholder="imap.qq.com" style="flex:1;" />
+                <input id="em-imap-port" type="number" class="mono" value="993" style="width:76px;" />
+                <label class="row text-xs" style="gap:4px;"><input id="em-imap-secure" type="checkbox" checked /> SSL</label>
+              </div>
+            </div>
+            <div>
+              <div class="text-xs text-muted" style="margin-bottom:4px;">SMTP 服务器与端口（发信）</div>
+              <div class="row" style="gap:6px;">
+                <input id="em-smtp-host" type="text" class="mono" placeholder="smtp.qq.com" style="flex:1;" />
+                <input id="em-smtp-port" type="number" class="mono" value="465" style="width:76px;" />
+                <label class="row text-xs" style="gap:4px;"><input id="em-smtp-secure" type="checkbox" checked /> SSL</label>
+              </div>
+            </div>
+          </div>
+
+          <!-- 两大智能联动策略 -->
+          <div class="form-grid-2" style="gap:12px; padding-top:12px; border-top:1px solid var(--border);">
+            <div class="slot-item" style="gap:8px;">
+              <div class="slot-item-head">
+                <strong>⏰ 重要提醒未确认 → 邮件兜底</strong>
+                <label class="row text-xs" style="gap:4px; cursor:pointer;"><input id="em-rem-enabled" type="checkbox" checked /> 开启</label>
+              </div>
+              <div class="text-xs text-muted">严格防打扰：仅对勾选了「重要提醒·邮件兜底」的任务生效，且只有到点后超过宽限时间仍未在网页点「我知道了」才会补发一封邮件。</div>
+              <div class="row" style="gap:8px;">
+                <div style="flex:1;">
+                  <div class="text-xs text-muted" style="margin-bottom:3px;">兜底收件邮箱（留空则发给自己）</div>
+                  <input id="em-rem-to" type="email" placeholder="默认发往上方已配置邮箱" style="width:100%;" />
+                </div>
+                <div style="width:108px;">
+                  <div class="text-xs text-muted" style="margin-bottom:3px;">宽限期（分钟）</div>
+                  <input id="em-rem-grace" type="number" min="1" max="120" value="5" style="width:100%;" />
+                </div>
+              </div>
+            </div>
+
+            <div class="slot-item" style="gap:8px;">
+              <div class="slot-item-head">
+                <strong>📥 指定邮箱来信 → 自动转随手记 + AI 提醒</strong>
+                <label class="row text-xs" style="gap:4px; cursor:pointer;"><input id="em-in-enabled" type="checkbox" /> 开启</label>
+              </div>
+              <div class="text-xs text-muted">每行填一个白名单发件人邮箱（留空不自动收录，防止垃圾邮件灌满随手记），自动保存附件并调用 AI 识别是否需要建提醒。</div>
+              <textarea id="em-in-senders" rows="2" class="mono" placeholder="例如：&#10;boss@company.com&#10;my-phone@qq.com" style="width:100%; font-size:12px;"></textarea>
+              <div class="row-between" style="gap:8px; flex-wrap:wrap;">
+                <div class="row" style="gap:8px;">
+                  <label class="row text-xs" style="gap:4px;">轮询(分) <input id="em-in-interval" type="number" min="1" max="120" value="5" style="width:56px;" /></label>
+                  <label class="row text-xs" style="gap:4px;">标签 <input id="em-in-tag" type="text" value="邮件随手记" style="width:92px;" /></label>
+                  <label class="row text-xs" style="gap:4px; cursor:pointer;"><input id="em-in-detect-rem" type="checkbox" checked /> AI 识别提醒</label>
+                </div>
+                <button type="button" class="btn btn-outline btn-xs" id="btn-em-sync-memos">📥 立即同步白名单邮件至随手记</button>
+              </div>
+            </div>
+          </div>
+          <input id="em-username" type="hidden" />
+        </div>
+
+        <!-- 最近邮件与阅读分析面板 -->
+        <div class="ai-card">
+          <div class="ai-card-header">
+            <div>
+              <h2 class="ai-card-title">📬 最近收件箱（支持 AI 一键分析与快捷管理）</h2>
+              <div class="ai-card-sub">你也可以直接在「多模态对话」中说“帮我看看最近 5 封未读邮件并总结重点”，小助手会自动调用邮件工具。</div>
+            </div>
+            <div class="row" style="gap:8px; flex-wrap:wrap;">
+              <label class="row text-xs" style="gap:4px; cursor:pointer;"><input id="em-fetch-unread" type="checkbox" /> 仅看未读</label>
+              <select id="em-fetch-limit" style="width:auto; font-size:12px; padding:4px 8px;">
+                <option value="10">最近 10 封</option>
+                <option value="15" selected>最近 15 封</option>
+                <option value="30">最近 30 封</option>
+              </select>
+              <button type="button" class="btn btn-primary btn-xs" id="btn-em-fetch">🔄 拉取最近邮件</button>
+            </div>
+          </div>
+
+          <div style="display:grid; grid-template-columns:minmax(240px, 320px) 1fr; gap:12px; min-height:360px;">
+            <div id="em-mail-list" class="col" style="gap:6px; max-height:480px; overflow-y:auto; padding-right:4px; border-right:1px solid var(--border);">
+              <div class="text-xs text-muted" style="padding:18px; text-align:center;">配置并启用邮箱后，点击「🔄 拉取最近邮件」。</div>
+            </div>
+            <div id="em-mail-reader" style="min-width:0; padding:4px 6px;">
+              <div class="text-xs text-muted" style="padding:28px; text-align:center;">点击左侧邮件查看正文，或让 AI 帮你总结分析、提取待办。</div>
+            </div>
+          </div>
         </div>
       </section>
     </main>

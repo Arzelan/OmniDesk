@@ -17,6 +17,8 @@ export function createChatModule({ getModels, getPrompts, getAgents, onSwitchToC
     pendingAssets: [], // 待随本轮消息发送的 AssetRef 列表
     /** @type {Map<string, { sessionId: string, runId: string, agentName: string, pendingUserContent: string, pendingUserAssets: any[], regenerateFromNodeId: string, reasoning: string, content: string, toolCalls: any[], approvals: any[], errorText: string, abortController: AbortController }>} */
     activeStreams: new Map(),
+    ttsAudio: null,
+    ttsMsgId: '',
     mediaRecorder: null,
     recordingChunks: [],
     mediaJobs: []
@@ -64,7 +66,8 @@ export function createChatModule({ getModels, getPrompts, getAgents, onSwitchToC
   }
 
   async function createNewSession(agentId = '') {
-    const chosenAgentId = agentId || $('#chat-agent-select')?.value || 'default';
+    const safeArg = typeof agentId === 'string' ? agentId.trim() : '';
+    const chosenAgentId = safeArg || $('#chat-agent-select')?.value || 'default';
     const res = await fetchJson('/api/ai/sessions', {
       method: 'POST',
       body: JSON.stringify({ title: '新对话', agentId: chosenAgentId })
@@ -725,8 +728,56 @@ export function createChatModule({ getModels, getPrompts, getAgents, onSwitchToC
     }
   }
 
-  async function speakMessage(text) {
+  function updateTtsBarUi() {
+    const bar = $('#chat-tts-bar');
+    const stEl = $('#chat-tts-status');
+    const pauseBtn = $('#btn-tts-pause');
+    if (!bar) return;
+    const audio = state.ttsAudio;
+    if (!audio) {
+      bar.classList.add('hidden');
+      return;
+    }
+    bar.classList.remove('hidden');
+    if (audio.paused) {
+      if (stEl) stEl.textContent = '朗读已暂停';
+      if (pauseBtn) pauseBtn.textContent = '▶ 继续';
+    } else {
+      if (stEl) stEl.textContent = '正在朗读回复...';
+      if (pauseBtn) pauseBtn.textContent = '⏸ 暂停';
+    }
+  }
+
+  function stopTtsPlayback() {
+    if (state.ttsAudio) {
+      try {
+        state.ttsAudio.pause();
+        state.ttsAudio.currentTime = 0;
+      } catch (_) {}
+      state.ttsAudio = null;
+      state.ttsMsgId = '';
+    }
+    updateTtsBarUi();
+  }
+
+  function toggleTtsPause() {
+    if (!state.ttsAudio) return;
+    if (state.ttsAudio.paused) {
+      state.ttsAudio.play().catch(() => {});
+    } else {
+      state.ttsAudio.pause();
+    }
+    updateTtsBarUi();
+  }
+
+  async function speakMessage(text, msgId = '') {
     if (!text) return;
+    // 若点击的是当前正在朗读的消息，直接切换暂停/继续
+    if (state.ttsAudio && msgId && state.ttsMsgId === msgId) {
+      toggleTtsPause();
+      return;
+    }
+    stopTtsPlayback();
     showToast('正在调用 TTS 槽位合成语音...');
     try {
       const res = await fetchJson('/api/ai/media/tts', {
@@ -735,11 +786,25 @@ export function createChatModule({ getModels, getPrompts, getAgents, onSwitchToC
       });
       if (res.asset?.url) {
         const audio = new Audio(res.asset.url);
-        audio.play();
-        showToast('开始播放合成语音');
+        state.ttsAudio = audio;
+        state.ttsMsgId = msgId;
+        audio.addEventListener('ended', () => stopTtsPlayback());
+        audio.addEventListener('pause', () => updateTtsBarUi());
+        audio.addEventListener('play', () => updateTtsBarUi());
+        audio.addEventListener('error', () => {
+          showToast('音频播放失败');
+          stopTtsPlayback();
+        });
+        await audio.play();
+        updateTtsBarUi();
+        showToast('开始播放合成语音（可在上方暂停或停止）');
       }
     } catch (err) {
-      showToast(`TTS 失败: ${err.message}`);
+      if (err.code === 'VAULT_LOCKED') {
+        onRequestVaultUnlock?.('TTS 语音合成模型受加密金库保护，请先解锁一次金库。');
+      } else {
+        showToast(`TTS 失败: ${err.message}`);
+      }
     }
   }
 
@@ -895,7 +960,7 @@ export function createChatModule({ getModels, getPrompts, getAgents, onSwitchToC
 
   /* ==================== 事件绑定 ==================== */
   function bindEvents() {
-    $('#btn-new-session')?.addEventListener('click', createNewSession);
+    $('#btn-new-session')?.addEventListener('click', () => createNewSession());
     $('#session-search')?.addEventListener('input', () => loadSessions(false));
 
     $('#session-list')?.addEventListener('click', async (e) => {
@@ -1074,6 +1139,11 @@ export function createChatModule({ getModels, getPrompts, getAgents, onSwitchToC
     });
 
     $('#btn-chat-stt')?.addEventListener('click', toggleVoiceRecord);
+    $('#btn-tts-pause')?.addEventListener('click', toggleTtsPause);
+    $('#btn-tts-stop')?.addEventListener('click', () => {
+      stopTtsPlayback();
+      showToast('已停止朗读');
+    });
 
     // 生图 / 生视频抽屉切换
     $('#btn-toggle-img-drawer')?.addEventListener('click', () => {
@@ -1147,7 +1217,7 @@ export function createChatModule({ getModels, getPrompts, getAgents, onSwitchToC
       const ttsBtn = e.target.closest('[data-tts-msg]');
       if (ttsBtn) {
         const msg = state.currentDetail?.activePath?.find((m) => m.id === ttsBtn.dataset.ttsMsg);
-        if (msg) speakMessage(msg.content);
+        if (msg) speakMessage(msg.content, msg.id);
         return;
       }
       const branchBtn = e.target.closest('[data-branch-node]');

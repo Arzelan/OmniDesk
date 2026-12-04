@@ -6,15 +6,145 @@
 
 import { $, escapeHtml, fetchJson, showToast, formatTime } from './api.js';
 
-export function createMemorySkillsModule({ getAgents }) {
+export function createMemorySkillsModule({ getAgents, onGotoSlots, onOpenSession, onRequestVaultUnlock }) {
   let currentAgentId = 'default';
   let skills = [];
   let ledger = [];
   let editingSkillSlug = '';
+  let lastVectorStatus = null;
+
+  const SOURCE_LABELS = {
+    user_profile: '👤 用户画像',
+    long_term: '📌 长期记忆',
+    daily_log: '📅 每日日志',
+    session_msg: '💬 历史对话'
+  };
+
+  async function callWithVaultRetry(fn, reason = '调用 Embedding / Rerank 模型需要先解锁 1.0 加密金库。') {
+    try {
+      return await fn();
+    } catch (err) {
+      if (err.code === 'VAULT_LOCKED' || err.status === 423) {
+        if (onRequestVaultUnlock) {
+          const unlocked = await onRequestVaultUnlock(err.message || reason);
+          if (unlocked) return await fn();
+        }
+      }
+      throw err;
+    }
+  }
 
   async function loadAll() {
     syncAgentSelect();
-    await Promise.all([loadAgentMemory(), loadUserMd(), loadSkills()]);
+    await Promise.all([loadAgentMemory(), loadUserMd(), loadSkills(), loadVectorStatus()]);
+  }
+
+  async function loadVectorStatus() {
+    try {
+      const data = await fetchJson('/api/ai/memory/vector-status');
+      const st = data.status || {};
+      lastVectorStatus = st;
+
+      const vecCb = $('#mem-enable-vector');
+      const autoCb = $('#mem-auto-embed');
+      const rrCb = $('#mem-enable-rerank');
+      const minScoreEl = $('#mem-rerank-min-score');
+      if (vecCb) vecCb.checked = Boolean(st.enableHybridVector);
+      if (autoCb) autoCb.checked = st.autoEmbedNewMessages !== false;
+      if (rrCb) rrCb.checked = Boolean(st.enableRerank);
+      if (minScoreEl) minScoreEl.value = String(st.rerankMinScore ?? 0.15);
+
+      const embHint = $('#mem-emb-model-hint');
+      if (embHint) {
+        if (st.embeddingConfigured) {
+          embHint.innerHTML = `<span style="color:var(--success, #22c55e);">✅ 当前 Embedding 槽位：${escapeHtml(st.embeddingModelName)}</span>`;
+        } else {
+          embHint.innerHTML = `<span style="color:var(--warning, #f59e0b);">⚠️ 未配置 Embedding 模型：开启语义检索必须先配置 Embedding 槽位才能生效</span>`;
+        }
+      }
+
+      const rrHint = $('#mem-rerank-model-hint');
+      if (rrHint) {
+        if (st.rerankConfigured) {
+          rrHint.innerHTML = `<span style="color:var(--success, #22c55e);">✅ 当前 Rerank 槽位：${escapeHtml(st.rerankModelName)}</span>`;
+        } else {
+          rrHint.innerHTML = `<span style="color:var(--warning, #f59e0b);">⚠️ 未配置 Rerank 模型（可选）：配置后将对候选片段打分并择优排序</span>`;
+        }
+      }
+
+      const statsEl = $('#mem-vector-stats');
+      if (statsEl) {
+        statsEl.innerHTML =
+          `索引总量 <strong>${st.totalDocs || 0}</strong>（记忆文件 ${st.memoryFileDocs || 0} + 历史对话 ${st.sessionMsgDocs || 0}） · ` +
+          `当前模型已向量化 <strong>${st.currentModelVectorized || 0}</strong> · ` +
+          `待向量化 <strong style="color:${st.pendingDocs > 0 ? 'var(--warning, #f59e0b)' : 'var(--success, #22c55e)'};">${st.pendingDocs || 0}</strong>`;
+      }
+
+      const btnInc = $('#btn-mem-vec-incremental');
+      const btnFull = $('#btn-mem-vec-full');
+      if (btnInc) btnInc.disabled = !st.embeddingConfigured || Boolean(st.job?.running);
+      if (btnFull) btnFull.disabled = !st.embeddingConfigured || Boolean(st.job?.running);
+    } catch (_) {}
+  }
+
+  async function saveSearchStrategy() {
+    const enableHybridVector = Boolean($('#mem-enable-vector')?.checked);
+    const autoEmbedNewMessages = Boolean($('#mem-auto-embed')?.checked);
+    const enableRerank = Boolean($('#mem-enable-rerank')?.checked);
+    const rerankMinScore = Math.max(0, Math.min(1, Number($('#mem-rerank-min-score')?.value ?? 0.15)));
+
+    if (enableHybridVector && !lastVectorStatus?.embeddingConfigured) {
+      showToast('⚠️ 提示：你开启了语义检索，但尚未配置 Embedding 模型，请先点击「去配模型槽位」绑定 Embedding 模型后才会生效！', 5000);
+    }
+    if (enableRerank && !lastVectorStatus?.rerankConfigured) {
+      showToast('⚠️ 提示：你开启了 Rerank 精排，但尚未配置 Rerank 模型，配置前将自动保留默认排序。', 4500);
+    }
+
+    try {
+      await fetchJson('/api/ai/settings', {
+        method: 'PUT',
+        body: JSON.stringify({
+          memory: { enableHybridVector, autoEmbedNewMessages, enableRerank, rerankMinScore }
+        })
+      });
+      showToast('混合检索策略已保存');
+      await loadVectorStatus();
+    } catch (err) {
+      showToast(`保存失败：${err.message}`, 3500);
+    }
+  }
+
+  async function runVectorize(mode = 'incremental') {
+    if (!lastVectorStatus?.embeddingConfigured) {
+      showToast('请先在「模型槽位与底座」配置 Embedding 模型后再向量化历史内容', 4000);
+      return;
+    }
+    if (mode === 'full' && !confirm('确定对全部记忆文件和历史对话重新生成向量吗？这将消耗对应的 Embedding Token。')) {
+      return;
+    }
+    const btnInc = $('#btn-mem-vec-incremental');
+    const btnFull = $('#btn-mem-vec-full');
+    const activeBtn = mode === 'full' ? btnFull : btnInc;
+    const oldText = activeBtn?.textContent || '';
+    if (btnInc) btnInc.disabled = true;
+    if (btnFull) btnFull.disabled = true;
+    if (activeBtn) activeBtn.textContent = '向量化中...';
+
+    try {
+      const out = await callWithVaultRetry(() =>
+        fetchJson('/api/ai/memory/vectorize', {
+          method: 'POST',
+          body: JSON.stringify({ mode })
+        })
+      );
+      showToast(`向量化完成：新增/更新 ${out.processed || 0} 条，跳过 ${out.skipped || 0} 条${out.failed ? `，失败 ${out.failed} 条` : ''}`, 5000);
+      await loadVectorStatus();
+    } catch (err) {
+      showToast(`向量化失败：${err.message}`, 4500);
+    } finally {
+      if (activeBtn) activeBtn.textContent = oldText;
+      await loadVectorStatus();
+    }
   }
 
   function syncAgentSelect() {
@@ -91,30 +221,62 @@ export function createMemorySkillsModule({ getAgents }) {
   async function runMemorySearch() {
     const q = $('#mem-search-input')?.value?.trim() || '';
     const resEl = $('#mem-search-results');
+    const metaEl = $('#mem-search-meta');
     if (!resEl) return;
     if (!q) {
       resEl.classList.add('hidden');
       resEl.innerHTML = '';
+      if (metaEl) metaEl.classList.add('hidden');
       return;
     }
     try {
-      const data = await fetchJson(`/api/ai/memory/search?q=${encodeURIComponent(q)}&agentId=${encodeURIComponent(currentAgentId)}`);
+      const data = await callWithVaultRetry(() =>
+        fetchJson(`/api/ai/memory/search?q=${encodeURIComponent(q)}&agentId=${encodeURIComponent(currentAgentId)}`)
+      );
       const items = data.items || [];
+      const meta = data.meta || {};
+      if (metaEl) {
+        const modeMap = {
+          fts5: 'FTS5 关键词 + 分层加权',
+          hybrid: 'FTS5 + Embedding 语义混合召回',
+          'fts+rerank': 'FTS5 + Rerank 精排',
+          'hybrid+rerank': 'FTS5 + Embedding 混合 + Rerank 精排'
+        };
+        const warnHtml = (meta.warnings || []).length
+          ? `<div style="color:var(--warning, #f59e0b); margin-top:4px;">${meta.warnings.map((w) => `⚠️ ${escapeHtml(w)}`).join('<br/>')}</div>`
+          : '';
+        metaEl.innerHTML = `检索模式：<strong>${escapeHtml(modeMap[meta.mode] || meta.mode || 'FTS5')}</strong> · 候选 ${meta.totalCandidates || items.length} 条，返回 ${items.length} 条${warnHtml}`;
+        metaEl.classList.remove('hidden');
+      }
+
       resEl.classList.remove('hidden');
       resEl.innerHTML = items.length
         ? items
-            .map(
-              (it) => `
+            .map((it) => {
+              const srcLabel = SOURCE_LABELS[it.sourceType] || it.sourceType;
+              const scoreParts = [];
+              if (it.score !== null && it.score !== undefined) scoreParts.push(`综合 ${it.score}`);
+              if (it.vecScore !== null && it.vecScore !== undefined) scoreParts.push(`语义 ${it.vecScore}`);
+              if (it.rerankScore !== null && it.rerankScore !== undefined) scoreParts.push(`Rerank ${it.rerankScore}`);
+              const jumpBtn =
+                it.sourceType === 'session_msg' && it.sourceRef
+                  ? `<button type="button" class="btn btn-outline btn-xs" data-mem-open-session="${escapeHtml(it.sourceRef)}">💬 跳转原会话</button>`
+                  : '';
+              return `
               <div class="slot-item" style="gap:4px;">
                 <div class="slot-item-head">
                   <strong style="font-size:12px;">${escapeHtml(it.title)}</strong>
-                  <span class="slot-key mono">${escapeHtml(it.sourceType)}</span>
+                  <div class="row" style="gap:6px; align-items:center;">
+                    ${scoreParts.length ? `<span class="text-xs mono text-muted">${escapeHtml(scoreParts.join(' · '))}</span>` : ''}
+                    <span class="slot-key">${escapeHtml(srcLabel)}</span>
+                    ${jumpBtn}
+                  </div>
                 </div>
                 <div class="text-xs text-muted" style="white-space:pre-wrap;">${escapeHtml(it.snippet)}</div>
-              </div>`
-            )
+              </div>`;
+            })
             .join('')
-        : '<div class="text-xs text-muted">未检索到匹配的记忆片段</div>';
+        : '<div class="text-xs text-muted">未检索到匹配的记忆或历史对话片段</div>';
     } catch (err) {
       showToast(err.message);
     }
@@ -262,6 +424,17 @@ export function createMemorySkillsModule({ getAgents }) {
         await fetchJson(`/api/ai/memory/${encodeURIComponent(currentAgentId)}/drafts/${encodeURIComponent(rj.dataset.memReject)}`, { method: 'DELETE' });
         showToast('已丢弃该记忆草案');
         await loadAgentMemory();
+      }
+    });
+
+    $('#btn-mem-goto-slots')?.addEventListener('click', () => onGotoSlots?.());
+    $('#btn-mem-save-strategy')?.addEventListener('click', saveSearchStrategy);
+    $('#btn-mem-vec-incremental')?.addEventListener('click', () => runVectorize('incremental'));
+    $('#btn-mem-vec-full')?.addEventListener('click', () => runVectorize('full'));
+    $('#mem-search-results')?.addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-mem-open-session]');
+      if (btn && btn.dataset.memOpenSession) {
+        onOpenSession?.(btn.dataset.memOpenSession);
       }
     });
 

@@ -2410,14 +2410,35 @@ Python 是一种广泛用于人工智能和后端开发的高级编程语言。
           <div class="text-muted" style="margin-bottom:5px;">详细备注（可选，会显示在系统通知正文中）</div>
           <textarea id="rf-content" rows="3" placeholder="补充提醒详情、会议链接或待办事项..."></textarea>
         </div>
+        <label class="row" style="gap:8px; cursor:pointer; padding:8px 10px; border-radius:8px; background:var(--surface-2); border:1px solid var(--border);">
+          <input id="rf-emailNotify" type="checkbox" />
+          <span class="text-xs"><strong>📧 重要提醒（邮件兜底）</strong>：到点后如果未在网页点击「我知道了」，超过宽限期将自动发邮件提醒（需在 2.0 邮箱管理中启用）</span>
+        </label>
         <div class="row-between divider-top">
-          <span class="text-xs text-muted">到点后自动弹出 Chrome 系统桌面通知</span>
+          <span class="text-xs text-muted">到点后自动弹出桌面通知与网页确认框</span>
           <div class="row">
             <button type="button" id="btn-cancel-reminder-modal" class="btn btn-outline">取消</button>
             <button type="submit" class="btn btn-primary">保存提醒</button>
           </div>
         </div>
       </form>
+    </div>
+  </div>
+
+  <!-- 定时提醒到点网页确认弹窗（点击「我知道了」可取消邮件兜底补发） -->
+  <div id="rem-ack-modal" class="modal-backdrop hidden" style="z-index:85;">
+    <div class="modal-card col" style="max-width:440px; gap:12px;">
+      <div class="row-between" style="padding-bottom:8px; border-bottom:1px solid var(--border);">
+        <h2 style="margin:0; font-size:16px;">⏰ 定时提醒到点了</h2>
+        <span id="rem-ack-email-tag" class="provider-protocol-badge hidden">📧 未确认将补发邮件</span>
+      </div>
+      <div id="rem-ack-title" style="font-size:15px; font-weight:700;"></div>
+      <div id="rem-ack-content" class="text-xs text-muted" style="line-height:1.6; white-space:pre-wrap;"></div>
+      <div id="rem-ack-time" class="text-xs text-muted mono"></div>
+      <div class="row" style="justify-content:flex-end; gap:8px; padding-top:8px; border-top:1px solid var(--border);">
+        <button type="button" id="btn-rem-ack-snooze" class="btn btn-outline btn-xs">⏰ 延后 10 分钟</button>
+        <button type="button" id="btn-rem-ack-ok" class="btn btn-primary btn-xs">✅ 我知道了</button>
+      </div>
     </div>
   </div>
 

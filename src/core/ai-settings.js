@@ -38,7 +38,10 @@ function createDefaultAiSettings() {
     },
     // 记忆与 Skill 策略
     memory: {
-      enableHybridVector: false,      // 是否叠加 Embedding 混合检索（一期默认仅 FTS5）
+      enableHybridVector: false,      // 是否开启语义向量混合检索（开启时需配置 embedding 模型槽位）
+      enableRerank: false,            // 是否开启 Rerank 精排打分（开启时需配置 rerank 模型槽位）
+      autoEmbedNewMessages: true,     // 开启语义检索后，新对话与新记忆自动异步向量化
+      rerankMinScore: 0.15,           // Rerank 最低保留分数（低于此值且已有高分结果时择优过滤）
       dailyLogAutoWrite: true,        // 自动记录每日工作日志
       longTermApprovalMode: 'draft'   // 'draft'（草案待审核）| 'auto'（自动生效+审计回滚）
     },

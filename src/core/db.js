@@ -109,6 +109,18 @@ function getAiDb() {
       updated_at INTEGER NOT NULL
     );
     CREATE INDEX IF NOT EXISTS idx_memory_docs_agent ON memory_docs(agent_id, updated_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_memory_docs_source ON memory_docs(source_type, source_ref);
+
+    CREATE TABLE IF NOT EXISTS memory_vectors (
+      doc_id TEXT PRIMARY KEY,
+      model_id TEXT NOT NULL,
+      dims INTEGER NOT NULL DEFAULT 0,
+      content_hash TEXT NOT NULL DEFAULT '',
+      vector_json TEXT NOT NULL,
+      updated_at INTEGER NOT NULL,
+      FOREIGN KEY (doc_id) REFERENCES memory_docs(doc_id) ON DELETE CASCADE
+    );
+    CREATE INDEX IF NOT EXISTS idx_memory_vectors_model ON memory_vectors(model_id);
   `);
 
   try {
@@ -237,6 +249,7 @@ function getDbStatus() {
   const db = getAiDb();
   const runCount = db.prepare('SELECT COUNT(*) AS c FROM runs').get().c;
   const memoryCount = db.prepare('SELECT COUNT(*) AS c FROM memory_docs').get().c;
+  const vectorCount = db.prepare('SELECT COUNT(*) AS c FROM memory_vectors').get().c;
   const assetCount = db.prepare('SELECT COUNT(*) AS c FROM media_assets').get().c;
   return {
     ready: true,
@@ -246,6 +259,7 @@ function getDbStatus() {
     counts: {
       runs: Number(runCount) || 0,
       memoryDocs: Number(memoryCount) || 0,
+      memoryVectors: Number(vectorCount) || 0,
       mediaAssets: Number(assetCount) || 0
     }
   };

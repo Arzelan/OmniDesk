@@ -15,6 +15,7 @@ const { approvalGateway } = require('../core/approval');
 const workspace = require('./workspace');
 const memoryManager = require('../memory/manager');
 const skillManager = require('../skills/manager');
+const emailManager = require('../email/manager');
 
 /* ==================== 1. 内置工具定义（含 1.0 个人数据只读联动） ==================== */
 function createBuiltinTools(bridge) {
@@ -181,22 +182,25 @@ function createBuiltinTools(bridge) {
       source: 'builtin',
       category: '记忆与技能',
       permissionLevel: 'L0',
-      description: '跨会话检索当前小助手的长期记忆、每日工作日志与全局用户画像（SQLite FTS5）',
+      description: '跨会话混合检索当前小助手的长期记忆、每日工作日志、全局用户画像以及所有历史对话内容（支持分层权重、可选 Embedding 语义检索与 Rerank 精排）',
       inputSchema: {
         type: 'object',
         properties: {
-          query: { type: 'string', description: '检索关键词或主题' },
+          query: { type: 'string', description: '检索关键词、问题或主题' },
           limit: { type: 'number', description: '返回条数，默认 6' }
         },
         required: ['query']
       },
       async execute(args = {}, execCtx = {}) {
-        const items = memoryManager.searchMemory({
-          query: args.query || '',
-          agentId: execCtx.agentId || 'default',
-          limit: args.limit || 6
-        });
-        return { count: items.length, items };
+        const res = await memoryManager.searchMemoryAsync(
+          {
+            query: args.query || '',
+            agentId: execCtx.agentId || 'default',
+            limit: args.limit || 6
+          },
+          bridge
+        );
+        return { count: res.items.length, items: res.items, meta: res.meta };
       }
     },
     {
@@ -217,9 +221,9 @@ function createBuiltinTools(bridge) {
       async execute(args = {}, execCtx = {}) {
         const agentId = execCtx.agentId || 'default';
         if (args.target === 'long_term') {
-          return memoryManager.proposeLongTermMemory(agentId, args.content, args.reason || '对话中提炼', 'agent');
+          return memoryManager.proposeLongTermMemory(agentId, args.content, args.reason || '对话中提炼', 'agent', bridge);
         }
-        return memoryManager.appendDailyLog(agentId, args.content);
+        return memoryManager.appendDailyLog(agentId, args.content, '', bridge);
       }
     },
     {
@@ -270,6 +274,110 @@ function createBuiltinTools(bridge) {
           args.reason || `由小助手 ${execCtx.agentId || 'default'} 在任务中总结提炼`,
           `agent:${execCtx.agentId || 'default'}`
         );
+      }
+    },
+    {
+      name: 'email_list_recent',
+      source: 'builtin',
+      category: '邮箱管理',
+      permissionLevel: 'L0',
+      description: '获取用户已配置邮箱的最近邮件列表（主题、发件人、日期、是否已读、UID），便于后续读取和分析',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          limit: { type: 'number', description: '返回数量 1~30，默认 10' },
+          unreadOnly: { type: 'boolean', description: '是否仅看未读邮件，默认 false' },
+          search: { type: 'string', description: '按主题或发件人关键词过滤（可选）' },
+          folder: { type: 'string', description: '邮箱文件夹，默认 INBOX' }
+        }
+      },
+      async execute(args = {}) {
+        return emailManager.listRecentEmails(args, bridge);
+      }
+    },
+    {
+      name: 'email_read',
+      source: 'builtin',
+      category: '邮箱管理',
+      permissionLevel: 'L0',
+      description: '按 UID 读取指定邮件的完整正文、发件人与附件清单，用于深入分析邮件内容',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          uid: { type: 'number', description: '邮件 UID（来自 email_list_recent）' },
+          folder: { type: 'string', description: '邮箱文件夹，默认 INBOX' }
+        },
+        required: ['uid']
+      },
+      async execute(args = {}) {
+        return emailManager.readEmailByUid(args.uid, { folder: args.folder || 'INBOX' }, bridge);
+      }
+    },
+    {
+      name: 'email_manage',
+      source: 'builtin',
+      category: '邮箱管理',
+      permissionLevel: 'L1',
+      description: '管理指定 UID 的邮件：标为已读(mark_read)、标为未读(mark_unread)、加星标(flag)、取消星标(unflag)或删除(delete，删除需人工审批)',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          uid: { type: 'number', description: '邮件 UID' },
+          action: { type: 'string', enum: ['mark_read', 'mark_unread', 'flag', 'unflag', 'delete'] },
+          folder: { type: 'string', description: '邮箱文件夹，默认 INBOX' }
+        },
+        required: ['uid', 'action']
+      },
+      async execute(args = {}, execCtx = {}) {
+        if (args.action === 'delete') {
+          const dec = await approvalGateway.requestApproval(
+            {
+              toolName: 'email_manage',
+              level: 'L2',
+              highRisk: true,
+              title: `⚠ 删除邮件确认 (UID: ${args.uid})`,
+              summary: '删除邮件属于不可逆外部操作，请确认是否允许小助手删除该邮件',
+              sessionId: execCtx.sessionId || '',
+              runId: execCtx.runId || ''
+            },
+            { signal: execCtx.abortSignal, onEmit: execCtx.onApprovalEmit }
+          );
+          if (!dec.approved) return { rejected: true, message: dec.reason || '用户拒绝删除邮件' };
+        }
+        return emailManager.manageEmail(args.uid, args.action, { folder: args.folder || 'INBOX' }, bridge);
+      }
+    },
+    {
+      name: 'email_send',
+      source: 'builtin',
+      category: '邮箱管理',
+      permissionLevel: 'L2',
+      description: '代表用户发送一封电子邮件（外部副作用操作，强制经过网页端人工审批确认）',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          to: { type: 'string', description: '收件人邮箱地址' },
+          subject: { type: 'string', description: '邮件主题' },
+          text: { type: 'string', description: '邮件正文内容' }
+        },
+        required: ['to', 'subject', 'text']
+      },
+      async execute(args = {}, execCtx = {}) {
+        const dec = await approvalGateway.requestApproval(
+          {
+            toolName: 'email_send',
+            level: 'L2',
+            highRisk: false,
+            title: `📧 发送邮件审批：${args.subject || ''}`,
+            summary: `收件人：${args.to}`,
+            diff: `To: ${args.to}\nSubject: ${args.subject}\n\n${args.text}`,
+            sessionId: execCtx.sessionId || '',
+            runId: execCtx.runId || ''
+          },
+          { signal: execCtx.abortSignal, onEmit: execCtx.onApprovalEmit }
+        );
+        if (!dec.approved) return { rejected: true, message: dec.reason || '用户取消发送邮件' };
+        return emailManager.sendEmail(args, bridge);
       }
     }
   ];

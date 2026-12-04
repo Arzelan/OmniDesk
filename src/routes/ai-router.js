@@ -32,6 +32,7 @@ const memoryManager = require('../memory/manager');
 const skillManager = require('../skills/manager');
 const notifier = require('../scheduler/notifier');
 const curator = require('../scheduler/curator');
+const emailManager = require('../email/manager');
 
 const activeRunControllers = new Map();
 
@@ -42,6 +43,7 @@ function createAiRouter(bridge) {
   skillManager.ensureStarterSkills();
   try { memoryManager.rebuildMemoryIndex(); } catch (_) {}
   curator.startHeartbeatScheduler(bridge);
+  emailManager.startEmailBackgroundJobs(bridge);
 
   return async function handleAiRoute(req, res, pathname, urlObj) {
     if (!pathname.startsWith('/api/ai')) return false;
@@ -156,13 +158,33 @@ function createAiRouter(bridge) {
       return sendJson(res, 200, { ok: true, length: content.length }), true;
     }
 
-    /* ==================== 1.5 双轨记忆管理（MEMORY.md / 每日日志 / 草案审核 / FTS5） ==================== */
+    /* ==================== 1.5 双轨记忆管理（MEMORY.md / 每日日志 / 历史对话 / 向量与 Rerank） ==================== */
     if (req.method === 'GET' && pathname === '/api/ai/memory/search') {
-      const q = urlObj.searchParams.get('q') || '';
-      const agentId = urlObj.searchParams.get('agentId') || '';
-      const limit = Number(urlObj.searchParams.get('limit') || 12);
-      const items = memoryManager.searchMemory({ query: q, agentId, limit });
-      return sendJson(res, 200, { items }), true;
+      try {
+        const q = urlObj.searchParams.get('q') || '';
+        const agentId = urlObj.searchParams.get('agentId') || '';
+        const limit = Number(urlObj.searchParams.get('limit') || 12);
+        const result = await memoryManager.searchMemoryAsync({ query: q, agentId, limit }, bridge);
+        return sendJson(res, 200, result), true;
+      } catch (err) {
+        return sendJson(res, err.code === 'VAULT_LOCKED' ? 423 : 400, { code: err.code || '', error: err.message }), true;
+      }
+    }
+
+    if (req.method === 'GET' && pathname === '/api/ai/memory/vector-status') {
+      return sendJson(res, 200, { status: memoryManager.getVectorStatus(bridge) }), true;
+    }
+
+    if (req.method === 'POST' && pathname === '/api/ai/memory/vectorize') {
+      try {
+        const body = await readJsonBody(req);
+        const mode = body?.mode === 'full' ? 'full' : 'incremental';
+        const out = await memoryManager.vectorizeMemoryDocs(bridge, { mode });
+        bridge.writeAppLog('INFO', 'AI_MEMORY', `执行历史记忆向量化 (${mode})`, out);
+        return sendJson(res, 200, out), true;
+      } catch (err) {
+        return sendJson(res, err.code === 'VAULT_LOCKED' ? 423 : 400, { code: err.code || '', error: err.message }), true;
+      }
     }
 
     if (req.method === 'POST' && pathname === '/api/ai/memory/reindex') {
@@ -174,7 +196,7 @@ function createAiRouter(bridge) {
     if (req.method === 'PUT' && memLongTermMatch) {
       const aid = decodeURIComponent(memLongTermMatch[1]);
       const body = await readJsonBody(req);
-      const out = memoryManager.writeLongTermMemory(aid, body?.content || '');
+      const out = memoryManager.writeLongTermMemory(aid, body?.content || '', bridge);
       bridge.writeAppLog('INFO', 'AI_MEMORY', `更新小助手长期记忆 MEMORY.md`, { agentId: aid, length: out.length });
       return sendJson(res, 200, out), true;
     }
@@ -183,7 +205,7 @@ function createAiRouter(bridge) {
     if (req.method === 'POST' && memDailyMatch) {
       const aid = decodeURIComponent(memDailyMatch[1]);
       const body = await readJsonBody(req);
-      const out = memoryManager.appendDailyLog(aid, body?.content || '');
+      const out = memoryManager.appendDailyLog(aid, body?.content || '', '', bridge);
       return sendJson(res, 201, out), true;
     }
 
@@ -191,7 +213,7 @@ function createAiRouter(bridge) {
     if (req.method === 'POST' && memDraftApproveMatch) {
       const aid = decodeURIComponent(memDraftApproveMatch[1]);
       const did = decodeURIComponent(memDraftApproveMatch[2]);
-      const out = memoryManager.approveMemoryDraft(aid, did);
+      const out = memoryManager.approveMemoryDraft(aid, did, bridge);
       return sendJson(res, 200, out), true;
     }
 
@@ -342,6 +364,87 @@ function createAiRouter(bridge) {
       if (req.method === 'PUT') {
         const body = await readJsonBody(req);
         return sendJson(res, 200, curator.writeAgentHeartbeatMd(aid, body?.content || '')), true;
+      }
+    }
+
+    /* ==================== 1.8 Email 邮箱管理（IMAP/SMTP/白名单转随手记） ==================== */
+    if (req.method === 'GET' && pathname === '/api/ai/email/config') {
+      return sendJson(res, 200, { config: emailManager.getEmailConfigForClient(bridge) }), true;
+    }
+
+    if (req.method === 'PUT' && pathname === '/api/ai/email/config') {
+      try {
+        const body = await readJsonBody(req);
+        const config = emailManager.saveEmailConfig(body || {}, bridge);
+        bridge.writeAppLog('INFO', 'EMAIL', '更新邮箱配置与收发规则', { address: config.address, enabled: config.enabled });
+        return sendJson(res, 200, { ok: true, config }), true;
+      } catch (err) {
+        return sendJson(res, err.code === 'VAULT_LOCKED' ? 423 : 400, { code: err.code || '', error: err.message }), true;
+      }
+    }
+
+    if (req.method === 'POST' && pathname === '/api/ai/email/test') {
+      try {
+        const result = await emailManager.testConnection(bridge);
+        return sendJson(res, 200, result), true;
+      } catch (err) {
+        return sendJson(res, err.code === 'VAULT_LOCKED' ? 423 : 400, { code: err.code || '', error: err.message }), true;
+      }
+    }
+
+    if (req.method === 'GET' && pathname === '/api/ai/email/messages') {
+      try {
+        const limit = Number(urlObj.searchParams.get('limit') || 15);
+        const unreadOnly = urlObj.searchParams.get('unreadOnly') === '1';
+        const search = urlObj.searchParams.get('search') || '';
+        const folder = urlObj.searchParams.get('folder') || 'INBOX';
+        const data = await emailManager.listRecentEmails({ folder, limit, unreadOnly, search }, bridge);
+        return sendJson(res, 200, { ok: true, ...data }), true;
+      } catch (err) {
+        return sendJson(res, err.code === 'VAULT_LOCKED' ? 423 : 400, { code: err.code || '', error: err.message }), true;
+      }
+    }
+
+    const emailActionMatch = pathname.match(/^\/api\/ai\/email\/messages\/(\d+)\/action$/);
+    if (req.method === 'POST' && emailActionMatch) {
+      try {
+        const uid = Number(emailActionMatch[1]);
+        const body = await readJsonBody(req);
+        const resAct = await emailManager.manageEmail(uid, body?.action, { folder: body?.folder || 'INBOX' }, bridge);
+        return sendJson(res, 200, resAct), true;
+      } catch (err) {
+        return sendJson(res, err.code === 'VAULT_LOCKED' ? 423 : 400, { code: err.code || '', error: err.message }), true;
+      }
+    }
+
+    const emailUidMatch = pathname.match(/^\/api\/ai\/email\/messages\/(\d+)$/);
+    if (req.method === 'GET' && emailUidMatch) {
+      try {
+        const uid = Number(emailUidMatch[1]);
+        const folder = urlObj.searchParams.get('folder') || 'INBOX';
+        const mail = await emailManager.readEmailByUid(uid, { folder }, bridge);
+        return sendJson(res, 200, { ok: true, mail }), true;
+      } catch (err) {
+        return sendJson(res, err.code === 'VAULT_LOCKED' ? 423 : 400, { code: err.code || '', error: err.message }), true;
+      }
+    }
+
+    if (req.method === 'POST' && pathname === '/api/ai/email/send') {
+      try {
+        const body = await readJsonBody(req);
+        const out = await emailManager.sendEmail(body || {}, bridge);
+        return sendJson(res, 200, out), true;
+      } catch (err) {
+        return sendJson(res, err.code === 'VAULT_LOCKED' ? 423 : 400, { code: err.code || '', error: err.message }), true;
+      }
+    }
+
+    if (req.method === 'POST' && pathname === '/api/ai/email/sync-memos') {
+      try {
+        const out = await emailManager.syncInboundEmailsToMemos(bridge, { manual: true });
+        return sendJson(res, 200, out), true;
+      } catch (err) {
+        return sendJson(res, err.code === 'VAULT_LOCKED' ? 423 : 400, { code: err.code || '', error: err.message }), true;
       }
     }
 
@@ -883,7 +986,7 @@ function createAiRouter(bridge) {
             content,
             assets,
             runId: ctx.runId
-          });
+          }, bridge);
           parentForAssistant = userNode.id;
         }
 
@@ -927,7 +1030,7 @@ function createAiRouter(bridge) {
           usage: loopRes.usage || null,
           runId: ctx.runId,
           meta: loopRes.toolCalls?.length ? { toolCalls: loopRes.toolCalls } : null
-        });
+        }, bridge);
 
         ctx.finish({ assistantNodeId: assistantNode.id, toolCallsCount: loopRes.toolCalls?.length || 0 }, loopRes.usage || {});
         const updatedDetail = sessionStore.getSessionDetail(sessionId);

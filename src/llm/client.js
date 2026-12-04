@@ -779,6 +779,110 @@ function registerLlmNodes() {
   });
 }
 
+/**
+ * 6. 文本向量化（Embedding：兼容 OpenAI / 智谱 / 硅基流动 / Ollama / Jina 等 /embeddings 接口）
+ */
+async function createEmbeddings(model, inputTexts, bridge) {
+  assertModelReady(model, '向量化 (Embedding) 模型', bridge);
+  const inputs = (Array.isArray(inputTexts) ? inputTexts : [inputTexts])
+    .map((t) => String(t || '').trim().slice(0, 6000));
+  if (!inputs.length || inputs.every((t) => !t)) {
+    return { vectors: [], dims: 0 };
+  }
+
+  const resp = await upstreamRequest(
+    model,
+    'embedding',
+    {
+      method: 'POST',
+      endpointPath: '/embeddings',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        model: model.modelName,
+        input: inputs.length === 1 ? inputs[0] : inputs
+      })
+    },
+    bridge
+  );
+
+  const rawText = await resp.text();
+  if (!resp.ok) {
+    throw new Error(`Embedding 请求失败 (${resp.status}): ${rawText.slice(0, 320)}`);
+  }
+
+  let json;
+  try {
+    json = JSON.parse(rawText);
+  } catch (_) {
+    throw new Error('Embedding 响应非合法 JSON');
+  }
+
+  const list = Array.isArray(json.data) ? json.data : [];
+  list.sort((a, b) => (Number(a.index) || 0) - (Number(b.index) || 0));
+  const vectors = list.map((item) => (Array.isArray(item.embedding) ? item.embedding : []));
+  const dims = vectors[0]?.length || 0;
+  return { vectors, dims, usage: json.usage || null };
+}
+
+/**
+ * 7. 检索重排（Rerank：兼容硅基流动 / Jina / Cohere / vLLM / 百炼等 /rerank 接口）
+ */
+async function rerankDocuments(model, options, bridge) {
+  assertModelReady(model, '重排 (Rerank) 模型', bridge);
+  const { query = '', documents = [], topN = 8 } = options || {};
+  const q = String(query || '').trim();
+  const docs = (Array.isArray(documents) ? documents : []).map((d) => String(d || '').slice(0, 2000));
+  if (!q || !docs.length) return { results: [] };
+
+  const resp = await upstreamRequest(
+    model,
+    'rerank',
+    {
+      method: 'POST',
+      endpointPath: '/rerank',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        model: model.modelName,
+        query: q,
+        documents: docs,
+        top_n: Math.min(docs.length, Math.max(1, Number(topN) || 8)),
+        return_documents: false
+      })
+    },
+    bridge
+  );
+
+  const rawText = await resp.text();
+  if (!resp.ok) {
+    throw new Error(`Rerank 请求失败 (${resp.status}): ${rawText.slice(0, 320)}`);
+  }
+
+  let json;
+  try {
+    json = JSON.parse(rawText);
+  } catch (_) {
+    throw new Error('Rerank 响应非合法 JSON');
+  }
+
+  const rawList = Array.isArray(json.results)
+    ? json.results
+    : Array.isArray(json.output?.results)
+      ? json.output.results
+      : Array.isArray(json.data)
+        ? json.data
+        : [];
+
+  const results = rawList
+    .map((item) => ({
+      index: Number(item.index),
+      relevanceScore: Number(item.relevance_score ?? item.score ?? 0)
+    }))
+    .filter((r) => Number.isInteger(r.index) && r.index >= 0 && r.index < docs.length)
+    .sort((a, b) => b.relevanceScore - a.relevanceScore);
+
+  return { results };
+}
+
 registerLlmNodes();
 
 module.exports = {
@@ -788,5 +892,7 @@ module.exports = {
   transcribeAudio,
   submitVideoJob,
   pollVideoJob,
+  createEmbeddings,
+  rerankDocuments,
   registerLlmNodes
 };

@@ -3610,7 +3610,99 @@ const aiBridge = {
   refreshRuntimeCache: refreshAiRuntimeModelCache,
   clearRuntimeCache: () => {
     clearAiRuntimeModelCache();
+    try { require('./src/email/manager').clearRuntimePasswordCache(); } catch (_) {}
     lockVault();
+  },
+  encryptSecretText: (plain) => (isVaultEnabled() && vaultRuntime.key ? encryptText(plain, vaultRuntime.key) : plain),
+  decryptSecretText: (cipher) => (vaultRuntime.key ? decryptText(cipher, vaultRuntime.key) : cipher),
+  /**
+   * 将邮件附件安全保存至 1.0 随手记附件目录（data/memo-files/）
+   */
+  saveMemoAttachmentBuffer: (buffer, filename = 'attachment.bin', mimeType = 'application/octet-stream') => {
+    if (!fs.existsSync(MEMO_FILES_DIR)) fs.mkdirSync(MEMO_FILES_DIR, { recursive: true });
+    const ext = path.extname(String(filename || '')).toLowerCase() || '.bin';
+    const savedName = `memo-mail-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}${ext}`;
+    const fullPath = path.join(MEMO_FILES_DIR, savedName);
+    const buf = Buffer.isBuffer(buffer) ? buffer : Buffer.from(buffer);
+    fs.writeFileSync(fullPath, buf);
+    const isImage = /^image\//i.test(String(mimeType || '')) || ['.png', '.jpg', '.jpeg', '.webp', '.gif'].includes(ext);
+    return {
+      name: String(filename || savedName),
+      url: `/api/memo-files/${savedName}`,
+      isImage,
+      size: buf.length,
+      mime: String(mimeType || 'application/octet-stream')
+    };
+  },
+  /**
+   * 邮件转存为 1.0 随手记
+   */
+  createMemoFromEmail: ({ content, attachments = [] }) => {
+    const list = readJsonArrayFile(MEMOS_FILE);
+    const now = new Date();
+    const pad = (n) => String(n).padStart(2, '0');
+    const dateStr = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+    const item = {
+      id: `memo-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`,
+      content: String(content || ''),
+      tags: extractMemoTags(content || ''),
+      attachments: Array.isArray(attachments) ? attachments : [],
+      date: dateStr,
+      pinned: false,
+      createdAt: Date.now(),
+      updatedAt: Date.now()
+    };
+    list.unshift(item);
+    writeJsonArrayFile(MEMOS_FILE, list);
+    writeAppLog('INFO', 'MEMO', '邮件自动转存随手记', { id: item.id, attachments: item.attachments.length });
+    return item;
+  },
+  /**
+   * 邮件转随手记后自动执行 AI 提醒意图分析并写入 1.0 定时提醒
+   */
+  detectAndCreateRemindersFromEmail: async (content, attachments = [], sourceMemoId = '') => {
+    const aiOut = await callAssistantDetectReminder(content, attachments);
+    const remList = Array.isArray(aiOut?.reminders) && aiOut.reminders.length
+      ? aiOut.reminders
+      : (aiOut?.isReminder && aiOut?.remindAt ? [aiOut] : []);
+    if (!remList.length) return { createdCount: 0 };
+
+    const existing = readJsonArrayFile(REMINDERS_FILE);
+    let createdCount = 0;
+    for (const r of remList) {
+      const parsedMs = new Date(r.remindAt).getTime();
+      if (Number.isNaN(parsedMs)) continue;
+      const dup = existing.find((x) => x.status === 'pending' && x.remindAt === r.remindAt && x.title === r.title);
+      if (dup) continue;
+      existing.unshift({
+        id: `rem_${uid()}`,
+        title: r.title,
+        content: r.content || '',
+        remindAt: r.remindAt,
+        remindAtMs: parsedMs,
+        repeat: ['none', 'daily', 'weekly', 'monthly'].includes(r.repeat) ? r.repeat : 'none',
+        status: 'pending',
+        source: 'memo-ai',
+        sourceMemoId,
+        emailNotify: false,
+        acknowledgedAt: 0,
+        emailSentAt: 0,
+        createdAt: Date.now(),
+        triggeredAt: 0
+      });
+      createdCount++;
+    }
+    if (createdCount > 0) writeJsonArrayFile(REMINDERS_FILE, existing);
+    return { createdCount };
+  },
+  getRemindersRaw: () => readJsonArrayFile(REMINDERS_FILE),
+  markReminderEmailSent: (remId) => {
+    const list = readJsonArrayFile(REMINDERS_FILE);
+    const target = list.find((r) => r.id === remId);
+    if (!target) return false;
+    target.emailSentAt = Date.now();
+    writeJsonArrayFile(REMINDERS_FILE, list);
+    return true;
   },
   getSystemProxyUrl: () => getSystemProxyUrl(false),
   buildUpstreamUrl,
@@ -3723,7 +3815,8 @@ const server = http.createServer(async (req, res) => {
         vaultRuntime.key = key;
         touchVaultUnlock();
         refreshAiRuntimeModelCache();
-        writeAppLog('INFO', 'VAULT', '加密金库已解锁并同步 2.0 内存运行态模型缓存');
+        try { require('./src/email/manager').refreshRuntimePasswordIfUnlocked(aiBridge); } catch (_) {}
+        writeAppLog('INFO', 'VAULT', '加密金库已解锁并同步 2.0 内存运行态模型与邮箱缓存');
         return sendJson(res, 200, { ok: true, vault: getVaultStatus(), runtimeCache: aiBridge.getRuntimeCacheStatus() });
       } catch (err) {
         writeAppLog('WARN', 'VAULT', '加密金库解锁失败（密码错误）');
@@ -4788,6 +4881,9 @@ const server = http.createServer(async (req, res) => {
         status: ['pending', 'triggered', 'done', 'paused'].includes(body.status) ? body.status : 'pending',
         source: body.source === 'memo-ai' ? 'memo-ai' : 'manual',
         sourceMemoId: String(body.sourceMemoId || '').trim(),
+        emailNotify: Boolean(body.emailNotify),
+        acknowledgedAt: 0,
+        emailSentAt: 0,
         createdAt: Date.now(),
         triggeredAt: 0
       };

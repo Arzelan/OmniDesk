@@ -412,10 +412,14 @@
                   <span class="fw-600" style="font-size:14px; ${isDone ? 'text-decoration:line-through; opacity:0.65;' : ''}">${escapeHtml(item.title)}</span>
                   <span class="status-pill"><span class="dot ${dotCls}"></span><span>${escapeHtml(statusText)}</span></span>
                   ${item.source === 'memo-ai' ? '<span class="provider-protocol-badge">✨ AI识别</span>' : ''}
+                  ${item.emailNotify ? '<span class="provider-protocol-badge" title="到点后若未在网页点「我知道了」，超时将自动发邮件提醒">📧 邮件兜底</span>' : ''}
+                  ${item.acknowledgedAt ? '<span class="provider-protocol-badge" style="color:var(--success, #22c55e);">✅ 已确认</span>' : ''}
+                  ${item.emailSentAt ? '<span class="provider-protocol-badge" style="color:var(--warning, #f59e0b);">✉️ 已发邮件</span>' : ''}
                 </div>
                 ${item.content ? `<div class="text-xs text-muted" style="line-height:1.5;">${escapeHtml(item.content)}</div>` : ''}
               </div>
               <div class="row" style="gap:4px; flex-shrink:0; flex-wrap:wrap;">
+                ${item.status === 'triggered' && !item.acknowledgedAt ? `<button type="button" data-raction="ack" data-rid="${escapeHtml(item.id)}" class="btn btn-primary btn-xs">✅ 我知道了</button>` : ''}
                 ${isPending ? `<button type="button" data-raction="snooze" data-rid="${escapeHtml(item.id)}" class="btn btn-outline btn-xs" title="延后 10 分钟">+10分</button>` : ''}
                 ${isPending ? `<button type="button" data-raction="pause" data-rid="${escapeHtml(item.id)}" class="btn btn-outline btn-xs">暂停</button>` : ''}
                 ${isPaused ? `<button type="button" data-raction="resume" data-rid="${escapeHtml(item.id)}" class="btn btn-secondary btn-xs">恢复</button>` : ''}
@@ -444,12 +448,46 @@
   }
 
   // ==================== 弹窗管理 ====================
+  const ackQueue = [];
+  let currentAckItem = null;
+
+  function renderNextAckModal() {
+    const modal = $('#rem-ack-modal');
+    if (!modal) return;
+    if (currentAckItem) return;
+    const next = ackQueue.shift();
+    if (!next) {
+      modal.classList.add('hidden');
+      return;
+    }
+    currentAckItem = next;
+    const titleEl = $('#rem-ack-title');
+    const contentEl = $('#rem-ack-content');
+    const timeEl = $('#rem-ack-time');
+    const emailTag = $('#rem-ack-email-tag');
+    if (titleEl) titleEl.textContent = next.title || '定时提醒';
+    if (contentEl) contentEl.textContent = next.content || '（无详细备注）';
+    if (timeEl) timeEl.textContent = `预定时间：${next.remindAt || ''}`;
+    if (emailTag) emailTag.classList.toggle('hidden', !next.emailNotify);
+    modal.classList.remove('hidden');
+  }
+
+  function enqueueDueReminderAck(item) {
+    if (!item || !item.id) return;
+    if (currentAckItem?.id === item.id) return;
+    if (ackQueue.some((x) => x.id === item.id)) return;
+    ackQueue.push(item);
+    renderNextAckModal();
+  }
+
   function openReminderModal(item = null) {
     $('#reminder-modal-title').textContent = item ? '编辑定时提醒' : '新建定时提醒';
     $('#rf-id').value = item ? item.id : '';
     $('#rf-title').value = item ? (item.title || '') : '';
     $('#rf-content').value = item ? (item.content || '') : '';
     $('#rf-repeat').value = item ? (item.repeat || 'none') : 'none';
+    const emailCb = $('#rf-emailNotify');
+    if (emailCb) emailCb.checked = Boolean(item?.emailNotify);
     const defaultDate = item?.remindAtMs ? new Date(item.remindAtMs) : new Date(Date.now() + 15 * 60000);
     $('#rf-remindAt').value = formatDateTimeLocal(defaultDate);
     $('#reminder-modal').classList.remove('hidden');
@@ -471,6 +509,7 @@
       rState.firingIds.add(item.id);
       try {
         fireSystemNotification(item.title, item.content, `rem-${item.id}-${item.remindAtMs}`);
+        enqueueDueReminderAck(item);
         if (item.repeat && item.repeat !== 'none') {
           const nextMs = computeNextRepeatMs(item.remindAtMs, item.repeat);
           await apiUpdateReminder(item.id, {
@@ -536,6 +575,9 @@
         remindAt: $('#rf-remindAt').value.trim(),
         repeat: $('#rf-repeat').value || 'none',
         content: $('#rf-content').value.trim(),
+        emailNotify: Boolean($('#rf-emailNotify')?.checked),
+        acknowledgedAt: 0,
+        emailSentAt: 0,
         status: 'pending'
       };
       if (!payload.title || !payload.remindAt) {
@@ -645,8 +687,11 @@
       try {
         if (action === 'edit') {
           openReminderModal(item);
+        } else if (action === 'ack') {
+          await apiUpdateReminder(id, { acknowledgedAt: Date.now() });
+          toast('已确认收到提醒，将不再补发邮件', 'success');
         } else if (action === 'done') {
-          await apiUpdateReminder(id, { status: 'done' });
+          await apiUpdateReminder(id, { status: 'done', acknowledgedAt: Date.now() });
           toast('已标记为完成', 'success');
         } else if (action === 'pause') {
           await apiUpdateReminder(id, { status: 'paused' });
@@ -657,7 +702,12 @@
         } else if (action === 'snooze') {
           const base = Math.max(Date.now(), item.remindAtMs || Date.now());
           const next = new Date(base + 10 * 60000);
-          await apiUpdateReminder(id, { remindAt: formatDateTimeLocal(next), status: 'pending' });
+          await apiUpdateReminder(id, {
+            remindAt: formatDateTimeLocal(next),
+            status: 'pending',
+            acknowledgedAt: 0,
+            emailSentAt: 0
+          });
           toast('已延后 10 分钟提醒', 'success');
         } else if (action === 'delete') {
           if (!confirm(`确定删除提醒「${item.title}」吗？`)) return;
@@ -667,6 +717,43 @@
       } catch (err) {
         toast(err.message, 'error');
       }
+    });
+
+    // 网页内置到点确认弹窗按钮事件
+    $('#btn-rem-ack-ok')?.addEventListener('click', async () => {
+      const target = currentAckItem;
+      currentAckItem = null;
+      $('#rem-ack-modal')?.classList.add('hidden');
+      if (target) {
+        try {
+          await apiUpdateReminder(target.id, { acknowledgedAt: Date.now() });
+          toast('已确认「我知道了」，不会补发邮件提醒', 'success');
+        } catch (err) {
+          toast(err.message, 'error');
+        }
+      }
+      renderNextAckModal();
+    });
+
+    $('#btn-rem-ack-snooze')?.addEventListener('click', async () => {
+      const target = currentAckItem;
+      currentAckItem = null;
+      $('#rem-ack-modal')?.classList.add('hidden');
+      if (target) {
+        try {
+          const next = new Date(Date.now() + 10 * 60000);
+          await apiUpdateReminder(target.id, {
+            remindAt: formatDateTimeLocal(next),
+            status: 'pending',
+            acknowledgedAt: 0,
+            emailSentAt: 0
+          });
+          toast('已延后 10 分钟再提醒', 'success');
+        } catch (err) {
+          toast(err.message, 'error');
+        }
+      }
+      renderNextAckModal();
     });
 
     window.addEventListener('omnidesk:module-change', (e) => {

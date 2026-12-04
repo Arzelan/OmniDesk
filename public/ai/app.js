@@ -8,6 +8,7 @@ import { createChatModule } from './chat.js';
 import { createAgentsModule } from './agents.js';
 import { createMcpToolsModule } from './mcp-tools.js';
 import { createMemorySkillsModule } from './memory-skills.js';
+import { createEmailModule } from './email.js';
 
 const state = {
   status: null,
@@ -41,6 +42,7 @@ function switchView(target) {
   if (target === 'prompts') promptsMod.loadPrompts();
   if (target === 'agents') agentsMod.loadAgents();
   if (target === 'mcp') mcpToolsMod.loadAll();
+  if (target === 'email') emailMod.loadConfig();
 }
 
 function initNavigation() {
@@ -473,7 +475,33 @@ const mcpToolsMod = createMcpToolsModule({
 });
 
 const memorySkillsMod = createMemorySkillsModule({
-  getAgents: () => agentsMod.getCachedAgents()
+  getAgents: () => agentsMod.getCachedAgents(),
+  onGotoSlots: () => switchView('slots'),
+  onRequestVaultUnlock: (reason) => openVaultUnlockModal(reason),
+  onOpenSession: async (sessionId) => {
+    switchView('chat');
+    await chatMod.loadSessions(false);
+    const item = document.querySelector(`.session-item[data-id="${sessionId}"]`);
+    if (item) {
+      item.click();
+    } else {
+      showToast('已切换到对话工作台，请在左侧会话列表查看该历史对话');
+    }
+  }
+});
+
+const emailMod = createEmailModule({
+  onRequestVaultUnlock: (reason) => openVaultUnlockModal(reason),
+  onAnalyzeEmailInChat: (mail) => {
+    switchView('chat');
+    const input = $('#chat-input');
+    if (input) {
+      const bodyPreview = String(mail.text || '').slice(0, 3500);
+      input.value = `请帮我分析以下邮件，总结核心要点、待办事项以及是否需要设置定时提醒：\n\n主题：${mail.subject || '(无主题)'}\n发件人：${mail.from || '-'}\n时间：${mail.date || '-'}\n\n正文：\n${bodyPreview}`;
+      input.focus();
+      showToast('已将邮件内容填入对话输入框，按回车即可让 AI 分析');
+    }
+  }
 });
 
 const chatMod = createChatModule({
