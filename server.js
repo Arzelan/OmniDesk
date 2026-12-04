@@ -158,6 +158,9 @@ function writeModels(models) {
     } catch (_) {}
   }
   fs.renameSync(tmpFile, DATA_FILE);
+  if (typeof isVaultUnlocked === 'function' && isVaultUnlocked() && typeof refreshAiRuntimeModelCache === 'function') {
+    try { refreshAiRuntimeModelCache(); } catch (_) {}
+  }
   if (typeof scheduleWebdavAutoSync === 'function') scheduleWebdavAutoSync();
 }
 
@@ -3604,6 +3607,7 @@ const aiBridge = {
   isLockedPlaceholderStr,
   getRuntimeCacheStatus: () => ({
     cachedCount: aiRuntimeModelCache.size,
+    cachedModelIds: Array.from(aiRuntimeModelCache.keys()),
     updatedAt: aiRuntimeCacheUpdatedAt,
     ready: !isVaultEnabled() || isVaultUnlocked() || aiRuntimeModelCache.size > 0
   }),
@@ -5145,6 +5149,9 @@ const server = http.createServer(async (req, res) => {
     }
     if (req.method === 'POST' && pathname === '/api/proxy/audio/transcriptions') {
       return handleProxyRequest(req, res, '/audio/transcriptions');
+    }
+    if (req.method === 'POST' && pathname === '/api/proxy/videos') {
+      return handleProxyRequest(req, res, '/videos/generations');
     }
 
     // Static files

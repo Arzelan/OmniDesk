@@ -155,7 +155,7 @@ const MODEL_TYPE_META = {
   embedding: { key: 'embedding', label: 'Embedding',  endpoint: '/embeddings',           pgMode: 'embedding', canChat: false, allowedModes: ['embedding'] },
   rerank:    { key: 'rerank',    label: 'Rerank',     endpoint: '/rerank',               pgMode: 'rerank',    canChat: false, allowedModes: ['rerank'] },
   image:     { key: 'image',     label: '图片生成',   endpoint: '/images/generations',   pgMode: 'image',     canChat: false, allowedModes: ['image'] },
-  video:     { key: 'video',     label: '视频生成',   endpoint: '/videos/generations',   pgMode: 'image',     canChat: false, allowedModes: [] },
+  video:     { key: 'video',     label: '视频生成',   endpoint: '/videos/generations',   pgMode: 'video',     canChat: false, allowedModes: ['video', 'chat'] },
   tts:       { key: 'tts',       label: '语音合成',   endpoint: '/audio/speech',         pgMode: 'tts',       canChat: false, allowedModes: ['tts'] },
   stt:       { key: 'stt',       label: '语音识别',   endpoint: '/audio/transcriptions', pgMode: 'stt',       canChat: false, allowedModes: ['stt'] }
 };
@@ -759,6 +759,9 @@ async function callModel({
   rerankReturnDocs = true,
   imageSize = '1024x1024',
   imageN = 1,
+  videoCallMode = 'standard',
+  videoRatio = '16:9',
+  videoDuration = 5,
   customPayload = null,
   signal = null,
   onUpdate = () => {}
@@ -948,6 +951,26 @@ async function callModel({
       n: Number(imageN) || 1
     };
     return executeJsonProxy('/api/proxy/images', model, imgPayload, signal, startTime, 'image');
+  }
+
+  // 2.8 Video Generation via local proxy (标准 /videos/generations 或中转 /chat/completions)
+  if (mode === 'video') {
+    if (videoCallMode === 'chat') {
+      const chatPayload = customPayload || {
+        model: model.modelName,
+        messages: [{ role: 'user', content: prompt }],
+        stream: Boolean(stream)
+      };
+      const effStream = customPayload ? Boolean(customPayload.stream) : Boolean(stream);
+      return executeTextProxy('/api/proxy/chat', model, chatPayload, effStream, signal, startTime, onUpdate, false);
+    }
+    const vidPayload = customPayload || {
+      model: model.modelName,
+      prompt,
+      aspect_ratio: videoRatio || '16:9',
+      duration: Number(videoDuration) || 5
+    };
+    return executeJsonProxy('/api/proxy/videos', model, vidPayload, signal, startTime, 'video');
   }
 
   // 3. Legacy Completions via local proxy
@@ -2293,6 +2316,10 @@ const MODE_PRESETS = {
     { label: '赛博朋克城市', prompt: 'A futuristic neon cyberpunk city at night in the rain, ultra detailed, cinematic lighting' },
     { label: '极简科技图标', prompt: 'Minimalist modern app icon of a glowing neural network crystal, clean white background, vector style' }
   ],
+  video: [
+    { label: '森林精灵猫', prompt: 'A cute sprite cat with glowing fur bounds gracefully through a sunlit enchanted forest, Studio Ghibli style, slow tracking shot, 4 seconds.' },
+    { label: '霓虹雨夜航拍', prompt: 'Slow cinematic drone shot flying over a neon cyberpunk street at night in light rain, reflections on wet asphalt, 4K.' }
+  ],
   tts: [
     { label: '中文播报测试', prompt: '你好，欢迎使用 AI 模型管理与测速工作台。当前正在测试文本转语音合成接口的音质与响应速度。' },
     { label: '英文播报测试', prompt: 'Hello! Testing text-to-speech synthesis latency and audio quality from OmniDesk.' }
@@ -2371,6 +2398,7 @@ function updatePlaygroundMode(mode) {
   $('#extra-embedding').classList.toggle('hidden', mode !== 'embedding');
   $('#extra-rerank').classList.toggle('hidden', mode !== 'rerank');
   $('#extra-image').classList.toggle('hidden', mode !== 'image');
+  $('#extra-video')?.classList.toggle('hidden', mode !== 'video');
   $('#extra-tts').classList.toggle('hidden', mode !== 'tts');
   $('#extra-stt').classList.toggle('hidden', mode !== 'stt');
   $('#extra-tools').classList.toggle('hidden', mode !== 'tools');
@@ -2381,6 +2409,7 @@ function updatePlaygroundMode(mode) {
     embedding: '待向量化文本（每行一条，2 条以上自动算余弦相似度）',
     rerank: '查询问题 (Query)',
     image: '生图提示词 (Prompt)',
+    video: '生视频提示词 (Prompt)',
     tts: '待合成语音文本 (Input)'
   };
   if ($('#pg-prompt-label')) {
@@ -2462,6 +2491,24 @@ function buildPlaygroundRequestSpec() {
       size: $('#img-size')?.value || '1024x1024',
       n: Number($('#img-n')?.value || 1)
     };
+  } else if (mode === 'video') {
+    const vidMode = $('#vid-call-mode')?.value || 'standard';
+    if (vidMode === 'chat') {
+      endpointPath = '/chat/completions';
+      payload = {
+        model: model?.modelName || '<model_id>',
+        messages: [{ role: 'user', content: prompt || '<生视频提示词>' }],
+        stream
+      };
+    } else {
+      endpointPath = '/videos/generations';
+      payload = {
+        model: model?.modelName || '<model_id>',
+        prompt: prompt || '<生视频提示词>',
+        aspect_ratio: $('#vid-ratio')?.value || '16:9',
+        duration: Number($('#vid-duration')?.value || 5)
+      };
+    }
   } else if (mode === 'tts') {
     endpointPath = '/audio/speech';
     const proto = resolveProtocol(model?.protocol, model?.baseUrl);
@@ -2835,6 +2882,9 @@ async function runPlayground() {
       rerankReturnDocs: Boolean($('#rerank-return-docs')?.checked),
       imageSize: $('#img-size')?.value || '1024x1024',
       imageN: $('#img-n')?.value || 1,
+      videoCallMode: $('#vid-call-mode')?.value || 'standard',
+      videoRatio: $('#vid-ratio')?.value || '16:9',
+      videoDuration: $('#vid-duration')?.value || 5,
       customPayload,
       signal: state.pgAbort.signal,
       onUpdate: (u) => {
@@ -2955,6 +3005,49 @@ function renderPlaygroundOutput(mode, text, toolCalls, audioBlob, structuredData
       `;
     }).join('')}</div>`;
     return;
+  }
+  if (mode === 'video') {
+    const rawStr = text || (structuredData ? JSON.stringify(structuredData, null, 2) : '');
+    let videoUrl =
+      structuredData?.video_url ||
+      structuredData?.url ||
+      structuredData?.data?.[0]?.url ||
+      structuredData?.output?.video_url ||
+      '';
+    if (!videoUrl && rawStr) {
+      const m =
+        rawStr.match(/<(?:video|source)[^>]+src=["'](https?:\/\/[^"'\s>]+)["']/i) ||
+        rawStr.match(/\]\((https?:\/\/[^\s)]+\.(?:mp4|webm|mov|m3u8)(?:\?[^\s)]*)?)\)/i) ||
+        rawStr.match(/(https?:\/\/[^\s"'<>()]+\.(?:mp4|webm|mov|m3u8)(?:\?[^\s"'<>()]*)?)/i);
+      if (m && m[1]) videoUrl = m[1];
+    }
+    const taskId = structuredData?.id || structuredData?.task_id || structuredData?.data?.task_id || '';
+    if (videoUrl) {
+      area.innerHTML = `
+        <div class="example-item col" style="gap:8px;">
+          <div class="row-between text-xs">
+            <span class="fw-600">🎬 视频生成成功</span>
+            <a href="${escapeHtml(videoUrl)}" target="_blank" class="btn btn-secondary btn-xs" style="text-decoration:none;">打开 / 下载视频</a>
+          </div>
+          <video controls src="${escapeHtml(videoUrl)}" style="width:100%; max-height:360px; border-radius:8px; border:1px solid var(--border);"></video>
+        </div>
+      `;
+      return;
+    }
+    if (taskId) {
+      area.innerHTML = `
+        <div class="example-item col" style="gap:6px;">
+          <div class="text-xs fw-600">⏳ 异步视频任务已提交</div>
+          <div class="text-xs mono">Task ID: ${escapeHtml(String(taskId))}</div>
+          <pre class="code-block">${escapeHtml(JSON.stringify(structuredData, null, 2))}</pre>
+        </div>
+      `;
+      return;
+    }
+    if (text) {
+      area.innerHTML = `<div class="output-text">${escapeHtml(text)}</div>`;
+      return;
+    }
   }
   if (mode === 'tts' && audioBlob) {
     const url = URL.createObjectURL(audioBlob);
@@ -4057,11 +4150,11 @@ function bindEvents() {
     renderRequestInspector(false);
   });
   // 任何请求参数变化时，实时更新下方协议检视器的请求报文预览
-  ['#pg-stream', '#pg-thinking-param', '#pg-endpoint-type', '#tts-voice', '#tts-format', '#emb-encoding', '#rerank-return-docs', '#img-size'].forEach(sel => {
+  ['#pg-stream', '#pg-thinking-param', '#pg-endpoint-type', '#tts-voice', '#tts-format', '#emb-encoding', '#rerank-return-docs', '#img-size', '#vid-call-mode', '#vid-ratio'].forEach(sel => {
     const el = $(sel);
     if (el) el.addEventListener('change', () => renderRequestInspector(false));
   });
-  ['#pg-system', '#pg-prompt', '#pg-tools-json', '#vision-url', '#tts-reference-id', '#emb-dimensions', '#rerank-topn', '#rerank-docs', '#img-n'].forEach(sel => {
+  ['#pg-system', '#pg-prompt', '#pg-tools-json', '#vision-url', '#tts-reference-id', '#emb-dimensions', '#rerank-topn', '#rerank-docs', '#img-n', '#vid-duration'].forEach(sel => {
     const el = $(sel);
     if (el) el.addEventListener('input', () => renderRequestInspector(false));
   });

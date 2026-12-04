@@ -107,6 +107,10 @@
               <option value="9:16">9:16</option>
               <option value="1:1">1:1</option>
             </select>
+            <select id="vid-gen-mode" style="width:auto;" title="选择生视频接口调用方式">
+              <option value="standard">标准异步 (/videos/generations)</option>
+              <option value="chat">中转 Chat 模式 (/chat/completions)</option>
+            </select>
             <button type="button" class="btn btn-primary btn-xs" id="btn-run-vid-gen">提交任务</button>
           </div>
           <div id="video-jobs-list" class="col" style="gap:8px; max-height:240px; overflow-y:auto;"></div>

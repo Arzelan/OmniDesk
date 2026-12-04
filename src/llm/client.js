@@ -558,13 +558,129 @@ async function transcribeAudio(model, options, bridge) {
 }
 
 /**
- * 5. 异步视频生成任务提交与状态轮询
+ * 从中转站 Chat 回复文本中提取视频链接（支持直链 .mp4/.webm/.mov、<video>/<source> 标签、Markdown 链接）
+ */
+function extractVideoUrlFromText(text) {
+  const s = String(text || '');
+  if (!s) return '';
+  const patterns = [
+    /<(?:video|source)[^>]+src=["'](https?:\/\/[^"'\s>]+)["']/i,
+    /\]\((https?:\/\/[^\s)]+\.(?:mp4|webm|mov|m3u8)(?:\?[^\s)]*)?)\)/i,
+    /(https?:\/\/[^\s"'<>()]+\.(?:mp4|webm|mov|m3u8)(?:\?[^\s"'<>()]*)?)/i,
+    /\]\((https?:\/\/[^\s)]+(?:video|download|file|media)[^\s)]*)\)/i
+  ];
+  for (const re of patterns) {
+    const m = s.match(re);
+    if (m && m[1]) return m[1];
+  }
+  return '';
+}
+
+/**
+ * 5. 异步视频生成任务提交与状态轮询（支持标准 /videos/generations 与用户确认后的 /chat/completions 模式）
  */
 async function submitVideoJob(model, options, bridge) {
   assertModelReady(model, '视频生成模型', bridge);
-  const { prompt = '', aspectRatio = '16:9', duration = 5, imageAssetId = '', sessionId = '', runId = '' } = options || {};
+  const {
+    prompt = '',
+    aspectRatio = '16:9',
+    duration = 5,
+    imageAssetId = '',
+    mode = 'standard', // 'standard' | 'chat'
+    sessionId = '',
+    runId = ''
+  } = options || {};
   if (!String(prompt).trim()) throw new Error('生视频提示词不能为空');
 
+  const job = createMediaJob({
+    jobType: 'video',
+    modelId: model.id,
+    status: 'submitting',
+    sessionId,
+    runId,
+    prompt,
+    params: { aspectRatio, duration, imageAssetId, mode }
+  });
+
+  // 模式 B：用户明确选择走 /chat/completions（兼容 66api / OneAPI / NewAPI 等聚合中转站包装的视频模型）
+  if (mode === 'chat') {
+    try {
+      const userContent = imageAssetId
+        ? (() => {
+            const imgData = readAssetDataUrl(imageAssetId);
+            return imgData?.dataUrl
+              ? [{ type: 'text', text: String(prompt).trim() }, { type: 'image_url', image_url: { url: imgData.dataUrl } }]
+              : String(prompt).trim();
+          })()
+        : String(prompt).trim();
+
+      const resp = await upstreamRequest(
+        model,
+        'chat',
+        {
+          method: 'POST',
+          endpointPath: '/chat/completions',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            model: model.modelName,
+            messages: [{ role: 'user', content: userContent }],
+            stream: false
+          })
+        },
+        bridge
+      );
+      const rawText = await resp.text();
+      if (!resp.ok) {
+        const failed = updateMediaJob(job.jobId, { status: 'failed', errorText: `[Chat 模式] (${resp.status}) ${rawText.slice(0, 320)}` });
+        aiEventBus.emit('media.job_updated', { job: failed }, { sessionId, runId });
+        return failed;
+      }
+
+      let replyText = rawText;
+      try {
+        const json = JSON.parse(rawText);
+        replyText = json?.choices?.[0]?.message?.content || json?.video_url || json?.url || rawText;
+      } catch (_) {}
+
+      const videoUrl = extractVideoUrlFromText(replyText);
+      if (videoUrl) {
+        try {
+          const vidResp = await fetch(videoUrl);
+          if (vidResp.ok) {
+            const asset = saveAssetFromBuffer(Buffer.from(await vidResp.arrayBuffer()), {
+              mimeType: 'video/mp4',
+              filename: `video-${Date.now()}.mp4`,
+              sourceType: 'video_gen',
+              metadata: { prompt, modelId: model.id, sourceUrl: videoUrl, mode: 'chat' }
+            });
+            const done = updateMediaJob(job.jobId, { status: 'completed', resultAssetId: asset.assetId, errorText: '' });
+            aiEventBus.emit('media.job_updated', { job: done }, { sessionId, runId });
+            return done;
+          }
+        } catch (_) {}
+        // 若外链受防盗链限制无法由后端直接下载，将链接透出给用户直接访问
+        const doneLink = updateMediaJob(job.jobId, {
+          status: 'completed',
+          errorText: `视频已生成（外部链接）：${videoUrl}`
+        });
+        aiEventBus.emit('media.job_updated', { job: doneLink }, { sessionId, runId });
+        return { ...doneLink, externalVideoUrl: videoUrl };
+      }
+
+      const doneText = updateMediaJob(job.jobId, {
+        status: 'completed',
+        errorText: `Chat 模式返回内容（未检测到直链视频）：${String(replyText).slice(0, 360)}`
+      });
+      aiEventBus.emit('media.job_updated', { job: doneText }, { sessionId, runId });
+      return doneText;
+    } catch (err) {
+      const failed = updateMediaJob(job.jobId, { status: 'failed', errorText: `[Chat 模式] ${err.message}` });
+      aiEventBus.emit('media.job_updated', { job: failed }, { sessionId, runId });
+      return failed;
+    }
+  }
+
+  // 模式 A（默认）：标准异步端点 /videos/generations
   const payload = {
     model: model.modelName,
     prompt: String(prompt).trim(),
@@ -575,16 +691,6 @@ async function submitVideoJob(model, options, bridge) {
     const imgData = readAssetDataUrl(imageAssetId);
     if (imgData?.dataUrl) payload.image_url = imgData.dataUrl;
   }
-
-  const job = createMediaJob({
-    jobType: 'video',
-    modelId: model.id,
-    status: 'submitting',
-    sessionId,
-    runId,
-    prompt,
-    params: { aspectRatio, duration, imageAssetId }
-  });
 
   try {
     const resp = await upstreamRequest(
@@ -600,9 +706,18 @@ async function submitVideoJob(model, options, bridge) {
     );
     const rawText = await resp.text();
     if (!resp.ok) {
+      const isEndpointUnsupported =
+        resp.status === 404 ||
+        /endpoint_not_supported|not supported|not open|not found/i.test(rawText);
       const failed = updateMediaJob(job.jobId, { status: 'failed', errorText: `(${resp.status}) ${rawText.slice(0, 300)}` });
       aiEventBus.emit('media.job_updated', { job: failed }, { sessionId, runId });
-      return failed;
+      return {
+        ...failed,
+        canFallbackChat: isEndpointUnsupported,
+        fallbackReason: isEndpointUnsupported
+          ? '上游暂不支持标准 /videos/generations 异步端点，该中转站可能将视频模型包装在 /chat/completions 对话接口中。'
+          : ''
+      };
     }
 
     const json = JSON.parse(rawText);

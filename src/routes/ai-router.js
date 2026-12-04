@@ -1020,22 +1020,40 @@ function createAiRouter(bridge) {
           ctx
         );
 
-        const assistantNode = sessionStore.appendMessage(sessionId, {
-          parentId: parentForAssistant,
-          role: 'assistant',
-          content: loopRes.content || '',
-          reasoning: loopRes.reasoning || '',
-          modelId: loopRes.modelId || '',
-          modelName: `${agent?.avatar || '🤖'} ${agent?.name || 'AI'} · ${loopRes.modelName || ''}`,
-          usage: loopRes.usage || null,
-          runId: ctx.runId,
-          meta: loopRes.toolCalls?.length ? { toolCalls: loopRes.toolCalls } : null
-        }, bridge);
+        const hasPartialOutput = Boolean(
+          (loopRes.content && loopRes.content.trim()) ||
+          (loopRes.reasoning && loopRes.reasoning.trim()) ||
+          (loopRes.toolCalls && loopRes.toolCalls.length)
+        );
 
-        ctx.finish({ assistantNodeId: assistantNode.id, toolCallsCount: loopRes.toolCalls?.length || 0 }, loopRes.usage || {});
+        let assistantNode = null;
+        if (!loopRes.aborted || hasPartialOutput) {
+          const savedContent = loopRes.content || (loopRes.aborted ? '（已手动停止生成）' : '');
+          const nodeMeta = {};
+          if (loopRes.toolCalls?.length) nodeMeta.toolCalls = loopRes.toolCalls;
+          if (loopRes.aborted) nodeMeta.aborted = true;
+
+          assistantNode = sessionStore.appendMessage(sessionId, {
+            parentId: parentForAssistant,
+            role: 'assistant',
+            content: savedContent,
+            reasoning: loopRes.reasoning || '',
+            modelId: loopRes.modelId || '',
+            modelName: `${agent?.avatar || '🤖'} ${agent?.name || 'AI'} · ${loopRes.modelName || ''}`,
+            usage: loopRes.usage || null,
+            runId: ctx.runId,
+            meta: Object.keys(nodeMeta).length ? nodeMeta : null
+          }, bridge);
+        }
+
+        ctx.finish(
+          { assistantNodeId: assistantNode?.id || '', toolCallsCount: loopRes.toolCalls?.length || 0, aborted: !!loopRes.aborted },
+          loopRes.usage || {}
+        );
         const updatedDetail = sessionStore.getSessionDetail(sessionId);
         writeSse('done', {
           runId: ctx.runId,
+          aborted: !!loopRes.aborted,
           assistantNode,
           session: updatedDetail.meta
         });

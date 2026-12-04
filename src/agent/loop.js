@@ -142,26 +142,51 @@ async function runAgentLoop(options, ctx) {
   let finalContent = '';
   let combinedReasoning = '';
   let lastUsage = null;
+  let aborted = false;
   const toolTrace = [];
 
   for (let step = 1; step <= maxSteps; step++) {
     if (ctx.abortSignal?.aborted) {
-      throw new Error('已取消生成');
+      aborted = true;
+      break;
     }
 
-    const llmRes = await ctx.executeNode(
-      chatNode,
-      {
-        messages: loopMessages,
-        systemPrompt,
-        temperature: effTemp,
-        enableThinking: !!enableThinking,
-        tools: openAiTools,
-        modelOverride: targetModel,
-        onDelta
-      },
-      `llm_step_${step}`
-    );
+    let stepStreamedContent = '';
+    let stepStreamedReasoning = '';
+    const trackedOnDelta = (delta) => {
+      if (delta?.type === 'content') stepStreamedContent += delta.text || '';
+      else if (delta?.type === 'reasoning') stepStreamedReasoning += delta.text || '';
+      onDelta(delta);
+    };
+
+    let llmRes;
+    try {
+      llmRes = await ctx.executeNode(
+        chatNode,
+        {
+          messages: loopMessages,
+          systemPrompt,
+          temperature: effTemp,
+          enableThinking: !!enableThinking,
+          tools: openAiTools,
+          modelOverride: targetModel,
+          onDelta: trackedOnDelta
+        },
+        `llm_step_${step}`
+      );
+    } catch (err) {
+      if (ctx.abortSignal?.aborted || err?.name === 'AbortError' || /abort|取消/i.test(err?.message || '')) {
+        aborted = true;
+        if (stepStreamedReasoning) {
+          combinedReasoning += (combinedReasoning ? '\n\n' : '') + stepStreamedReasoning;
+        }
+        if (stepStreamedContent) {
+          finalContent = finalContent ? `${finalContent}\n\n${stepStreamedContent}` : stepStreamedContent;
+        }
+        break;
+      }
+      throw err;
+    }
 
     const out = llmRes.output || {};
     if (out.reasoning) {
@@ -173,11 +198,14 @@ async function runAgentLoop(options, ctx) {
 
     // 没有工具调用 -> 本轮直接输出最终答复，结束循环
     if (toolCalls.length === 0) {
-      finalContent = out.content || '';
+      finalContent = out.content || stepStreamedContent || '';
       break;
     }
 
     // 有工具调用：记录 assistant(tool_calls) 消息，逐一执行工具并回填 tool 消息
+    if (out.content) {
+      finalContent = finalContent ? `${finalContent}\n\n${out.content}` : out.content;
+    }
     loopMessages.push({
       role: 'assistant',
       content: out.content || '',
@@ -185,6 +213,10 @@ async function runAgentLoop(options, ctx) {
     });
 
     for (const tc of toolCalls) {
+      if (ctx.abortSignal?.aborted) {
+        aborted = true;
+        break;
+      }
       const fnName = tc.function?.name || '';
       let parsedArgs = {};
       try {
@@ -248,6 +280,8 @@ async function runAgentLoop(options, ctx) {
       });
     }
 
+    if (aborted) break;
+
     // 如果已到最大步数仍未给出文本总结，兜底提示
     if (step === maxSteps) {
       finalContent = out.content || '（已达到最大工具调用轮数限制，以上为已收集的工具执行结果。）';
@@ -259,6 +293,7 @@ async function runAgentLoop(options, ctx) {
     reasoning: combinedReasoning,
     toolCalls: toolTrace,
     usage: lastUsage,
+    aborted,
     modelId: targetModel?.id || '',
     modelName: targetModel?.displayName || targetModel?.modelName || ''
   };

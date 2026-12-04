@@ -591,6 +591,7 @@
           <button data-mode="embedding" data-active="false" class="mode-pill">向量化 (Embedding)</button>
           <button data-mode="rerank" data-active="false" class="mode-pill">重排 (Rerank)</button>
           <button data-mode="image" data-active="false" class="mode-pill">图片生成 (Image)</button>
+          <button data-mode="video" data-active="false" class="mode-pill">视频生成 (Video)</button>
           <button data-mode="tts" data-active="false" class="mode-pill">语音合成 (TTS)</button>
           <button data-mode="stt" data-active="false" class="mode-pill">语音识别 (STT)</button>
           <button data-mode="tools" data-active="false" class="mode-pill">工具调用 (Tools)</button>
@@ -771,6 +772,31 @@ Python 是一种广泛用于人工智能和后端开发的高级编程语言。
               <div class="text-muted" style="margin-bottom:4px;">生成数量 (n)</div>
               <input id="img-n" type="number" min="1" max="4" value="1" />
             </div>
+          </div>
+
+          <div id="extra-video" class="hidden col text-xs" style="padding:10px; border-radius:8px; background:var(--surface-2); border:1px solid var(--border); gap:8px;">
+            <div class="form-grid-3" style="display:grid; grid-template-columns:2fr 1fr 1fr; gap:8px;">
+              <div>
+                <div class="text-muted" style="margin-bottom:4px;">调用接口模式</div>
+                <select id="vid-call-mode">
+                  <option value="standard">标准异步 (/videos/generations)</option>
+                  <option value="chat">中转 Chat 模式 (/chat/completions)</option>
+                </select>
+              </div>
+              <div>
+                <div class="text-muted" style="margin-bottom:4px;">画幅比例</div>
+                <select id="vid-ratio">
+                  <option value="16:9">16:9</option>
+                  <option value="9:16">9:16</option>
+                  <option value="1:1">1:1</option>
+                </select>
+              </div>
+              <div>
+                <div class="text-muted" style="margin-bottom:4px;">时长 (秒)</div>
+                <input id="vid-duration" type="number" min="2" max="15" value="5" />
+              </div>
+            </div>
+            <div class="text-muted">提示：若中转站返回 404 不支持异步端点，请切换为「中转 Chat 模式」测试（生视频耗时较长，请耐心等待）。</div>
           </div>
 
           <div id="pg-prompt-wrap" class="col" style="flex:1;">

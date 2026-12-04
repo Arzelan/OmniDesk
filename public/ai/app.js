@@ -39,6 +39,7 @@ function switchView(target) {
     v.dataset.active = String(v.dataset.view === target);
   });
   if (target === 'memory') memorySkillsMod.loadAll();
+  if (target === 'slots') loadStatusAndModels();
   if (target === 'prompts') promptsMod.loadPrompts();
   if (target === 'agents') agentsMod.loadAgents();
   if (target === 'mcp') mcpToolsMod.loadAll();
@@ -167,12 +168,26 @@ async function submitVaultUnlock() {
   }
 }
 
+function getUncachedRealModels(modelIds = null) {
+  const v = state.status?.vault;
+  if (!v?.enabled || v.unlocked) return [];
+  const cachedSet = new Set(state.status?.runtimeCache?.cachedModelIds || []);
+  const targets = modelIds
+    ? state.models.filter((m) => modelIds.includes(m.id) && !m.isDemo)
+    : state.models.filter((m) => !m.isDemo);
+  return targets.filter((m) => !cachedSet.has(m.id));
+}
+
 async function handleVaultPillClick() {
   const v = state.status?.vault;
   const rc = state.status?.runtimeCache;
   if (!v?.enabled) return;
-  if (!v.unlocked && !(rc && rc.cachedCount > 0)) {
-    await openVaultUnlockModal('输入一次主密码后，2.0 会将模型凭证安全托管在后端内存中（不落盘、不下发前端），本次运行期间无需重复解锁即可持续对话。');
+  const uncachedAll = getUncachedRealModels();
+  if (!v.unlocked && (!(rc && rc.cachedCount > 0) || uncachedAll.length > 0)) {
+    const tip = uncachedAll.length > 0 && rc?.cachedCount > 0
+      ? `检测到有 ${uncachedAll.length} 个新配置/更新的模型尚未进入 2.0 托管，验证一次主密码即可直接重新托管全部模型（无需清空旧缓存）。`
+      : '输入一次主密码后，2.0 会将模型凭证安全托管在后端内存中（不落盘、不下发前端），本次运行期间无需重复解锁即可持续对话。';
+    await openVaultUnlockModal(tip);
   } else {
     if (!confirm('确定锁定金库并清空 2.0 内存托管凭证吗？清空后再次对话需要重新输入主密码。')) return;
     await fetchJson('/api/ai/runtime-cache/clear', { method: 'POST' });
@@ -194,14 +209,19 @@ function renderVaultUi() {
     return;
   }
   pill?.classList.remove('hidden');
+  const uncachedCount = getUncachedRealModels().length;
   if (v.unlocked) {
     pill?.classList.add('unlocked');
     if (pillText) pillText.textContent = '🔓 金库已解锁 · AI 已托管';
     banner?.classList.add('hidden');
-  } else if (rc && rc.cachedCount > 0) {
+  } else if (rc && rc.cachedCount > 0 && uncachedCount === 0) {
     pill?.classList.add('unlocked');
     if (pillText) pillText.textContent = `⚡ AI 已托管 (${rc.cachedCount} 模型)`;
     banner?.classList.add('hidden');
+  } else if (rc && rc.cachedCount > 0 && uncachedCount > 0) {
+    pill?.classList.remove('unlocked');
+    if (pillText) pillText.textContent = `🔄 有 ${uncachedCount} 个新模型待同步托管`;
+    banner?.classList.remove('hidden');
   } else {
     pill?.classList.remove('unlocked');
     if (pillText) pillText.textContent = '🔒 需解锁一次激活 AI';
@@ -242,11 +262,21 @@ function renderModelSlots() {
       ].join('');
 
       let statusHint = '';
+      const cachedSet = new Set(state.status?.runtimeCache?.cachedModelIds || []);
+      const isSelectedUncached = Boolean(
+        selectedModel &&
+        !selectedModel.isDemo &&
+        state.status?.vault?.enabled &&
+        !state.status?.vault?.unlocked &&
+        !cachedSet.has(selectedModel.id)
+      );
       if (matched.length === 0) {
         statusHint = `<div class="text-xs" style="color:var(--warning);">1.0 模型库中暂无匹配 [${slot.allowedTypes.join('/')}] 类型的模型</div>`;
       } else if (selectedModel) {
         if (selectedModel.isDemo) {
           statusHint = `<div class="text-xs" style="color:var(--primary);">🧪 内置演示模型（无需解锁可直接体验）</div>`;
+        } else if (isSelectedUncached) {
+          statusHint = `<div class="text-xs" style="color:var(--warning);">🔄 新配置模型尚未托管，点击「保存槽位配置」将直接弹窗验证密码并重新托管</div>`;
         } else if (vaultLockedAndNotCached) {
           statusHint = `<div class="text-xs" style="color:var(--warning);">🔒 已绑定，需先输入一次密码激活 2.0 托管</div>`;
         } else if (usingRuntimeCache) {
@@ -427,7 +457,23 @@ async function saveModelSlots() {
       body: JSON.stringify({ modelSlots })
     });
     state.settings = res.settings;
-    showToast('全局多模态模型槽位已保存');
+    renderModelSlots();
+
+    // 若开启了金库且新选中的槽位模型尚未进入 2.0 内存托管，直接弹出密码框验证并重新托管全部模型（无需先清空！）
+    const selectedIds = Object.values(modelSlots).filter(Boolean);
+    const uncachedSelected = getUncachedRealModels(selectedIds);
+    if (uncachedSelected.length > 0) {
+      const names = uncachedSelected.map((m) => m.displayName || m.modelName).slice(0, 3).join('、');
+      showToast('槽位已保存，请验证金库密码以同步托管新模型');
+      const ok = await openVaultUnlockModal(
+        `检测到你选择了新模型（${names}${uncachedSelected.length > 3 ? ' 等' : ''}），输入金库主密码验证后将自动重新托管全部模型凭证。`
+      );
+      if (ok) {
+        showToast('✅ 已验证密码并重新托管全部模型，现可直接使用');
+      }
+    } else {
+      showToast('全局多模态模型槽位已保存');
+    }
   } catch (err) {
     showToast(`保存失败: ${err.message}`);
   }

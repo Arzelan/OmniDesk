@@ -17,6 +17,7 @@ export function createChatModule({ getModels, getPrompts, getAgents, onSwitchToC
     pendingAssets: [], // 待随本轮消息发送的 AssetRef 列表
     /** @type {Map<string, { sessionId: string, runId: string, agentName: string, pendingUserContent: string, pendingUserAssets: any[], regenerateFromNodeId: string, reasoning: string, content: string, toolCalls: any[], approvals: any[], errorText: string, abortController: AbortController }>} */
     activeStreams: new Map(),
+    userScrolledUp: false,
     ttsAudio: null,
     ttsMsgId: '',
     mediaRecorder: null,
@@ -79,6 +80,7 @@ export function createChatModule({ getModels, getPrompts, getAgents, onSwitchToC
 
   async function selectSession(sessionId) {
     state.currentSessionId = sessionId;
+    state.userScrolledUp = false;
     renderSessionList();
     const detail = await fetchJson(`/api/ai/sessions/${encodeURIComponent(sessionId)}`);
     state.currentDetail = detail;
@@ -284,16 +286,24 @@ export function createChatModule({ getModels, getPrompts, getAgents, onSwitchToC
   }
 
   function buildLiveStreamHtml(stream) {
+    const thinkingOpenAttr = stream.thinkingOpen !== false ? ' open' : '';
     const thinkingHtml = stream.reasoning
-      ? `<details class="msg-thinking" open><summary>💭 思考过程（${stream.reasoning.length} 字）</summary><div class="msg-thinking-body">${escapeHtml(stream.reasoning)}</div></details>`
+      ? `<details class="msg-thinking" data-live-thinking="1"${thinkingOpenAttr}><summary>💭 思考过程（${stream.reasoning.length} 字）</summary><div class="msg-thinking-body">${escapeHtml(stream.reasoning)}</div></details>`
       : '';
+    const openSet = stream.openToolKeys instanceof Set ? stream.openToolKeys : new Set();
     const toolsHtml = stream.toolCalls.length
       ? stream.toolCalls
-          .map((tc) => {
+          .map((tc, idx) => {
+            const cid = String(tc.callId || `${tc.toolName || 'tool'}-${idx}`);
+            const isOpen = openSet.has(cid);
             const stText = tc.status === 'running' ? '⏳ 执行中...' : (tc.status === 'failed' ? '❌ 失败' : `✅ ${tc.durationMs || 0}ms`);
-            return `<details class="msg-tool-card">
+            const argsJson = JSON.stringify(tc.arguments || {}, null, 2);
+            const resText = tc.error || tc.resultPreview || '';
+            return `<details class="msg-tool-card" data-live-tool-key="${escapeHtml(cid)}"${isOpen ? ' open' : ''}>
               <summary>🔧 工具调用：<code>${escapeHtml(tc.toolName)}</code> · ${stText}</summary>
-              <pre class="msg-tool-pre mono">${escapeHtml(tc.error || tc.resultPreview || JSON.stringify(tc.arguments || {}, null, 2))}</pre>
+              <div class="text-xs text-muted" style="margin-top:4px;">参数：</div>
+              <pre class="msg-tool-pre mono">${escapeHtml(argsJson)}</pre>
+              ${resText ? `<div class="text-xs text-muted" style="margin-top:4px;">结果：</div><pre class="msg-tool-pre mono">${escapeHtml(resText)}</pre>` : ''}
             </details>`;
           })
           .join('')
@@ -355,9 +365,29 @@ export function createChatModule({ getModels, getPrompts, getAgents, onSwitchToC
       bubble.id = 'live-stream-bubble';
       bubble.className = 'chat-msg msg-assistant';
       box.appendChild(bubble);
+    } else {
+      // 重绘前先从现有 DOM 同步用户展开/折叠状态，防止点开的工具详情或思考框被折叠回去
+      const thinkEl = bubble.querySelector('details[data-live-thinking]');
+      if (thinkEl) stream.thinkingOpen = thinkEl.open;
+      if (!(stream.openToolKeys instanceof Set)) stream.openToolKeys = new Set();
+      bubble.querySelectorAll('details[data-live-tool-key]').forEach((el) => {
+        const k = el.dataset.liveToolKey;
+        if (!k) return;
+        if (el.open) stream.openToolKeys.add(k);
+        else stream.openToolKeys.delete(k);
+      });
     }
+
+    const prevScrollTop = box.scrollTop;
+    const isNearBottom = box.scrollHeight - box.scrollTop - box.clientHeight <= 64;
     bubble.innerHTML = buildLiveStreamHtml(stream);
-    box.scrollTop = box.scrollHeight;
+
+    // 仅在用户未主动向上翻阅时自动吸底；若用户已上滑则保持当前阅读位置纹丝不动
+    if (!state.userScrolledUp || isNearBottom) {
+      box.scrollTop = box.scrollHeight;
+    } else {
+      box.scrollTop = prevScrollTop;
+    }
   }
 
   function renderMessages() {
@@ -419,6 +449,9 @@ export function createChatModule({ getModels, getPrompts, getAgents, onSwitchToC
         const usageHtml = m.usage?.total_tokens
           ? `<span class="text-xs text-muted mono">Tokens: ${m.usage.total_tokens}</span>`
           : '';
+        const abortedTag = m.meta?.aborted
+          ? `<span class="slot-key" style="color:var(--warning, #f59e0b);">⏹ 已手动停止</span>`
+          : '';
 
         const actionsHtml = isUser
           ? `<button type="button" class="msg-act-btn" data-copy-msg="${escapeHtml(m.id)}">复制</button>
@@ -432,6 +465,7 @@ export function createChatModule({ getModels, getPrompts, getAgents, onSwitchToC
             <div class="msg-head">
               <span class="msg-role">${escapeHtml(roleLabel)}</span>
               ${branchNav}
+              ${abortedTag}
               ${usageHtml}
             </div>
             ${reasoningHtml}
@@ -502,10 +536,16 @@ export function createChatModule({ getModels, getPrompts, getAgents, onSwitchToC
       content: '',
       toolCalls: [],
       approvals: [],
+      openToolKeys: new Set(),
+      thinkingOpen: true,
+      stopping: false,
       errorText: '',
       abortController: fetchAbort
     };
     state.activeStreams.set(targetSessionId, streamState);
+    if (state.currentSessionId === targetSessionId) {
+      state.userScrolledUp = false;
+    }
     updateSendButtonState();
     renderSessionList();
     if (state.currentSessionId === targetSessionId) {
@@ -583,6 +623,10 @@ export function createChatModule({ getModels, getPrompts, getAgents, onSwitchToC
                 streamState.content += parsed.text || '';
               }
               syncLiveStreamDom(targetSessionId);
+            } else if (currentEvent === 'done') {
+              if (parsed.aborted) {
+                showToast('⏹ 已停止生成，已保存当前输出内容');
+              }
             } else if (currentEvent === 'error') {
               const e = new Error(parsed.error || '生成异常');
               e.code = parsed.code || '';
@@ -600,7 +644,13 @@ export function createChatModule({ getModels, getPrompts, getAgents, onSwitchToC
       onRunsChanged?.();
     } catch (err) {
       if (err.name === 'AbortError') {
-        showToast('已停止生成');
+        showToast('⏹ 已停止生成');
+        state.activeStreams.delete(targetSessionId);
+        await loadSessions(false);
+        if (state.currentSessionId === targetSessionId) {
+          await selectSession(targetSessionId);
+        }
+        return;
       } else if (err.code === 'VAULT_LOCKED') {
         streamState.errorText = err.message;
         syncLiveStreamDom(targetSessionId);
@@ -629,11 +679,19 @@ export function createChatModule({ getModels, getPrompts, getAgents, onSwitchToC
 
   async function abortChat() {
     const stream = state.activeStreams.get(state.currentSessionId);
-    if (!stream) return;
+    if (!stream || stream.stopping) return;
+    stream.stopping = true;
     if (stream.runId) {
+      // 优先通知后端优雅中止，让后端将已生成的正文/思考/工具结果持久化落盘并返回 done 事件
       fetchJson(`/api/ai/runs/${encodeURIComponent(stream.runId)}/abort`, { method: 'POST' }).catch(() => {});
+      setTimeout(() => {
+        if (state.activeStreams.get(stream.sessionId) === stream) {
+          stream.abortController?.abort();
+        }
+      }, 2000);
+    } else {
+      stream.abortController?.abort();
     }
-    stream.abortController?.abort();
   }
 
   function updateSendButtonState() {
@@ -857,16 +915,25 @@ export function createChatModule({ getModels, getPrompts, getAgents, onSwitchToC
           j.status === 'processing' || j.status === 'pending'
             ? `<button type="button" class="btn btn-outline btn-xs" data-poll-job="${escapeHtml(j.jobId)}">刷新进度</button>`
             : '';
+        const canRetryChat =
+          j.status === 'failed' &&
+          /404|endpoint_not_supported|not supported|not open/i.test(String(j.errorText || ''));
+        const retryChatBtn = canRetryChat
+          ? `<button type="button" class="btn btn-secondary btn-xs" data-retry-vid-chat="${escapeHtml(j.jobId)}">🔄 改用 Chat 模式重试</button>`
+          : '';
+        const modeTag = j.params?.mode === 'chat' ? '<span class="slot-key">Chat模式</span>' : '';
         return `
           <div class="slot-item">
             <div class="slot-item-head">
               <span class="truncate" style="font-weight:600; font-size:12px;">${escapeHtml(j.prompt)}</span>
-              <div class="row" style="gap:6px;">
+              <div class="row" style="gap:6px; flex-shrink:0;">
+                ${modeTag}
                 <span class="slot-key">${escapeHtml(j.status)}</span>
                 ${pollBtn}
+                ${retryChatBtn}
               </div>
             </div>
-            ${j.errorText ? `<div class="text-xs" style="color:var(--error);">${escapeHtml(j.errorText)}</div>` : ''}
+            ${j.errorText ? `<div class="text-xs" style="color:${j.status === 'failed' ? 'var(--error)' : 'var(--muted)'}; word-break:break-all;">${escapeHtml(j.errorText)}</div>` : ''}
             ${videoHtml}
           </div>
         `;
@@ -874,23 +941,42 @@ export function createChatModule({ getModels, getPrompts, getAgents, onSwitchToC
       .join('');
   }
 
-  async function submitVideoGen() {
-    const prompt = $('#vid-gen-prompt')?.value?.trim();
-    const aspectRatio = $('#vid-gen-ratio')?.value || '16:9';
+  async function submitVideoGen(override = null) {
+    const prompt = (override?.prompt ?? $('#vid-gen-prompt')?.value ?? '').trim();
+    const aspectRatio = override?.aspectRatio || $('#vid-gen-ratio')?.value || '16:9';
+    const mode = override?.mode || $('#vid-gen-mode')?.value || 'standard';
     if (!prompt) return showToast('请输入生视频提示词');
 
     const btn = $('#btn-run-vid-gen');
-    if (btn) { btn.disabled = true; btn.textContent = '提交中...'; }
+    if (btn) { btn.disabled = true; btn.textContent = mode === 'chat' ? 'Chat 生成中...' : '提交中...'; }
     try {
-      await fetchJson('/api/ai/media/video', {
+      const res = await fetchJson('/api/ai/media/video', {
         method: 'POST',
-        body: JSON.stringify({ prompt, aspectRatio, sessionId: state.currentSessionId })
+        body: JSON.stringify({ prompt, aspectRatio, mode, sessionId: state.currentSessionId })
       });
-      $('#vid-gen-prompt').value = '';
-      showToast('视频生成任务已提交');
       await loadMediaJobs();
+
+      const job = res.job || {};
+      if (job.canFallbackChat && mode !== 'chat') {
+        const useChat = confirm(
+          `⚠️ 上游暂不支持标准 /videos/generations 异步端点（404）。\n\n该中转站可能将视频模型包装在 /chat/completions 对话接口中。\n是否立即改用「Chat 模式」重新请求生成？`
+        );
+        if (useChat) {
+          if ($('#vid-gen-mode')) $('#vid-gen-mode').value = 'chat';
+          return await submitVideoGen({ prompt, aspectRatio, mode: 'chat' });
+        }
+        showToast('已取消回退，你也可随时在下方任务卡片点击「改用 Chat 模式重试」', 4000);
+        return;
+      }
+
+      if (!override) $('#vid-gen-prompt').value = '';
+      showToast(job.status === 'completed' ? '🎬 视频生成完成！' : (job.status === 'failed' ? '视频生成失败，请查看下方错误详情' : '视频生成任务已提交'));
     } catch (err) {
-      showToast(`提交失败: ${err.message}`);
+      if (err.code === 'VAULT_LOCKED') {
+        onRequestVaultUnlock?.('视频生成模型受加密金库保护，请先解锁一次金库。');
+      } else {
+        showToast(`提交失败: ${err.message}`);
+      }
     } finally {
       if (btn) { btn.disabled = false; btn.textContent = '提交任务'; }
     }
@@ -962,6 +1048,31 @@ export function createChatModule({ getModels, getPrompts, getAgents, onSwitchToC
   function bindEvents() {
     $('#btn-new-session')?.addEventListener('click', () => createNewSession());
     $('#session-search')?.addEventListener('input', () => loadSessions(false));
+
+    // 智能吸底：用户向上滚动查看历史内容时暂停自动吸底，滚回底部时自动恢复
+    $('#chat-messages')?.addEventListener('scroll', (e) => {
+      const box = e.currentTarget;
+      state.userScrolledUp = box.scrollHeight - box.scrollTop - box.clientHeight > 64;
+    });
+
+    // 实时记忆流式回复中用户展开/折叠的工具卡片与思考过程状态
+    $('#chat-messages')?.addEventListener(
+      'toggle',
+      (e) => {
+        const el = e.target;
+        if (!el || el.tagName !== 'DETAILS') return;
+        const stream = state.activeStreams.get(state.currentSessionId);
+        if (!stream) return;
+        if (el.dataset.liveThinking) {
+          stream.thinkingOpen = el.open;
+        } else if (el.dataset.liveToolKey) {
+          if (!(stream.openToolKeys instanceof Set)) stream.openToolKeys = new Set();
+          if (el.open) stream.openToolKeys.add(el.dataset.liveToolKey);
+          else stream.openToolKeys.delete(el.dataset.liveToolKey);
+        }
+      },
+      true
+    );
 
     $('#session-list')?.addEventListener('click', async (e) => {
       const delBtn = e.target.closest('[data-del-session]');
@@ -1156,9 +1267,22 @@ export function createChatModule({ getModels, getPrompts, getAgents, onSwitchToC
       el?.classList.toggle('hidden');
       if (!el?.classList.contains('hidden')) loadMediaJobs();
     });
-    $('#btn-run-img-gen')?.addEventListener('click', submitImageGen);
-    $('#btn-run-vid-gen')?.addEventListener('click', submitVideoGen);
+    $('#btn-run-img-gen')?.addEventListener('click', () => submitImageGen());
+    $('#btn-run-vid-gen')?.addEventListener('click', () => submitVideoGen());
     $('#video-jobs-list')?.addEventListener('click', async (e) => {
+      const retryBtn = e.target.closest('[data-retry-vid-chat]');
+      if (retryBtn) {
+        const job = state.mediaJobs.find((j) => j.jobId === retryBtn.dataset.retryVidChat);
+        if (job) {
+          if ($('#vid-gen-mode')) $('#vid-gen-mode').value = 'chat';
+          await submitVideoGen({
+            prompt: job.prompt,
+            aspectRatio: job.params?.aspectRatio || '16:9',
+            mode: 'chat'
+          });
+        }
+        return;
+      }
       const btn = e.target.closest('[data-poll-job]');
       if (!btn) return;
       try {
