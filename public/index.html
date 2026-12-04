@@ -143,7 +143,7 @@
               <button data-tab="models" data-active="true" class="tab-btn">
                 模型库 <span id="nav-count" class="badge-count">0</span>
               </button>
-              <button data-tab="parser" data-active="false" class="tab-btn">文本智能解析</button>
+              <button data-tab="parser" data-active="false" class="tab-btn">规则解析导入</button>
               <button data-tab="playground" data-active="false" class="tab-btn">测试工坊</button>
               <button data-tab="compare" data-active="false" class="tab-btn">多模型对比</button>
               <button data-tab="benchmark" data-active="false" class="tab-btn">TPS / 首字测速</button>
@@ -486,7 +486,7 @@
           <div class="dropdown-wrap">
             <button type="button" id="btn-models-more" class="btn btn-outline" title="更多工具（解析/导入导出/查重/批量分享）">更多 ▾</button>
             <div id="models-more-menu" class="dropdown-menu hidden">
-              <button type="button" id="btn-goto-parser" class="dropdown-item">📋 粘贴文本智能解析</button>
+              <button type="button" id="btn-goto-parser" class="dropdown-item">📋 规则解析导入（无需 AI）</button>
               <button type="button" id="btn-check-duplicates" class="dropdown-item">🔍 检查重复配置</button>
               <div class="dropdown-divider"></div>
               <button type="button" id="btn-select-all-models" class="dropdown-item">☑ 全选当前模型</button>
@@ -515,8 +515,8 @@
       <div class="card col">
         <div class="row-between">
           <div>
-            <div class="fw-600">文本智能解析导入</div>
-            <div class="text-xs text-muted">直接粘贴微信聊天记录、记事本、.env 或 curl 命令，自动提取 URL、Key、模型名、来源和额度，保存至本地磁盘。</div>
+            <div class="fw-600">本地规则解析导入（无需 AI 模型）</div>
+            <div class="text-xs text-muted">基于纯本地正则规则提取，不调用任何 AI。直接粘贴微信记录、记事本、.env 或 curl 命令，快速提取 URL、Key、模型名、来源和额度并保存（适合首次配置或批量导入）。</div>
           </div>
           <div class="row">
             <span class="text-xs text-muted">示例：</span>
@@ -1894,7 +1894,7 @@ Python 是一种广泛用于人工智能和后端开发的高级编程语言。
       <textarea id="share-json-output" rows="14" class="mono code-block" readonly style="width:100%; font-size:12px; line-height:1.5; resize:vertical;"></textarea>
 
       <div class="row-between divider-top">
-        <span class="text-xs text-muted">提示：接收方可直接在本工具点击「导入 JSON」或粘贴至「文本智能解析」</span>
+        <span class="text-xs text-muted">提示：接收方可直接在本工具点击「导入 JSON」或粘贴至「规则解析导入」</span>
         <div class="row">
           <button type="button" id="btn-share-download" class="btn btn-outline">下载 .json</button>
           <button type="button" id="btn-share-copy" class="btn btn-primary">一键复制 JSON</button>

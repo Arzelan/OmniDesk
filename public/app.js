@@ -4125,7 +4125,7 @@ function bindEvents() {
         apiKey: d.apiKey,
         source: d.source || '文本解析',
         quota: d.quota || '未填写',
-        notes: '通过文本智能解析导入',
+        notes: '通过本地规则解析导入',
         isDemo: false
       }))
     });

@@ -1075,6 +1075,24 @@ function createAiRouter(bridge) {
       return sendJson(res, 200, { ok: true, ...detail }), true;
     }
 
+    const sessForkMatch = pathname.match(/^\/api\/ai\/sessions\/([^/]+)\/fork$/);
+    if (req.method === 'POST' && sessForkMatch) {
+      try {
+        const sessionId = decodeURIComponent(sessForkMatch[1]);
+        const body = await readJsonBody(req);
+        const forked = sessionStore.forkSessionFromNode(
+          sessionId,
+          String(body?.nodeId || ''),
+          { title: body?.title || '' },
+          bridge
+        );
+        bridge.writeAppLog('INFO', 'AI_SESSION', `从消息节点分叉新会话: ${forked.title}`, { sourceSessionId: sessionId, newSessionId: forked.id });
+        return sendJson(res, 201, { ok: true, session: forked }), true;
+      } catch (err) {
+        return sendJson(res, 400, { error: err.message }), true;
+      }
+    }
+
     const sessExportMatch = pathname.match(/^\/api\/ai\/sessions\/([^/]+)\/export$/);
     if (req.method === 'GET' && sessExportMatch) {
       const sessionId = decodeURIComponent(sessExportMatch[1]);

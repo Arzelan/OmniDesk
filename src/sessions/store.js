@@ -272,6 +272,67 @@ function switchBranch(sessionId, targetNodeId) {
 }
 
 /**
+ * 从指定消息节点分叉为一条独立的新会话（复制从根节点到 targetNodeId 的完整上下文）
+ */
+function forkSessionFromNode(sourceSessionId, targetNodeId, options = {}, bridge = null) {
+  const srcMeta = getSessionMeta(sourceSessionId);
+  if (!srcMeta) throw new Error('源会话不存在');
+
+  const nodes = readAllNodes(sourceSessionId);
+  const byId = new Map(nodes.map((n) => [n.id, n]));
+  const leafId = targetNodeId && byId.has(targetNodeId) ? targetNodeId : srcMeta.activeLeafId;
+  if (!leafId || !byId.has(leafId)) {
+    throw new Error('目标消息节点不存在');
+  }
+
+  // 回溯从根到目标节点的完整消息链路
+  const chain = [];
+  const visited = new Set();
+  let curId = leafId;
+  while (curId && byId.has(curId) && !visited.has(curId)) {
+    visited.add(curId);
+    const node = byId.get(curId);
+    chain.unshift(node);
+    curId = node.parentId;
+  }
+
+  const baseTitle = String(srcMeta.title || '新对话').replace(/^🌿\s*/, '').replace(/\s*\(分支\)$/, '');
+  const newTitle = String(options.title || '').trim() || `🌿 ${baseTitle} (分支)`;
+
+  const forkedMeta = createSession({
+    title: newTitle,
+    agentId: srcMeta.agentId || 'default',
+    modelId: srcMeta.modelId || '',
+    workspaceDir: srcMeta.workspaceDir || '',
+    trustWriteInSession: Boolean(srcMeta.trustWriteInSession),
+    systemPrompt: srcMeta.systemPrompt || ''
+  });
+
+  let prevId = '';
+  for (const n of chain) {
+    const copied = appendMessage(
+      forkedMeta.id,
+      {
+        parentId: prevId,
+        role: n.role,
+        content: n.content,
+        reasoning: n.reasoning || '',
+        assets: Array.isArray(n.assets) ? n.assets : [],
+        modelId: n.modelId || '',
+        modelName: n.modelName || '',
+        usage: n.usage || null,
+        runId: n.runId || '',
+        meta: n.meta || null
+      },
+      bridge
+    );
+    prevId = copied.id;
+  }
+
+  return getSessionMeta(forkedMeta.id);
+}
+
+/**
  * 导出当前激活分支为标准 Markdown 文档
  */
 function exportSessionMarkdown(sessionId) {
@@ -311,5 +372,6 @@ module.exports = {
   appendMessage,
   getSessionDetail,
   switchBranch,
+  forkSessionFromNode,
   exportSessionMarkdown
 };

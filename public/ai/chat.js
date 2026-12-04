@@ -455,10 +455,13 @@ export function createChatModule({ getModels, getPrompts, getAgents, onSwitchToC
 
         const actionsHtml = isUser
           ? `<button type="button" class="msg-act-btn" data-copy-msg="${escapeHtml(m.id)}">复制</button>
-             <button type="button" class="msg-act-btn" data-regen-user="${escapeHtml(m.id)}" title="基于此消息重新生成新分支">🔄 重生成</button>`
+             <button type="button" class="msg-act-btn" data-edit-fork="${escapeHtml(m.id)}" title="修改此提问并从原位置创建会话内新分支">✏️ 编辑并分叉</button>
+             <button type="button" class="msg-act-btn" data-regen-user="${escapeHtml(m.id)}" title="基于此消息重新生成新分支">🔄 重生成</button>
+             <button type="button" class="msg-act-btn" data-fork-session="${escapeHtml(m.id)}" title="复制截至此消息的上下文为一条独立新会话">🌿 新建分支会话</button>`
           : `<button type="button" class="msg-act-btn" data-copy-msg="${escapeHtml(m.id)}">复制</button>
              <button type="button" class="msg-act-btn" data-tts-msg="${escapeHtml(m.id)}" title="调用 TTS 槽位朗读此回复">🔊 朗读</button>
-             ${m.parentId ? `<button type="button" class="msg-act-btn" data-regen-user="${escapeHtml(m.parentId)}" title="创建新分支重新生成">🔄 换一个</button>` : ''}`;
+             ${m.parentId ? `<button type="button" class="msg-act-btn" data-regen-user="${escapeHtml(m.parentId)}" title="创建新分支重新生成">🔄 换一个</button>` : ''}
+             <button type="button" class="msg-act-btn" data-fork-session="${escapeHtml(m.id)}" title="复制截至此消息的上下文为一条独立新会话">🌿 新建分支会话</button>`;
 
         return `
           <article class="chat-msg ${isUser ? 'msg-user' : 'msg-assistant'}" data-msg-id="${escapeHtml(m.id)}">
@@ -498,7 +501,7 @@ export function createChatModule({ getModels, getPrompts, getAgents, onSwitchToC
   }
 
   /* ==================== 流式发送与中止（支持多会话并发与切换无损恢复） ==================== */
-  async function sendChat({ regenerateFromNodeId = '', sessionIdOverride = '' } = {}) {
+  async function sendChat({ regenerateFromNodeId = '', sessionIdOverride = '', contentOverride = undefined, parentIdOverride = undefined } = {}) {
     let targetSessionId = sessionIdOverride || state.currentSessionId;
     if (!targetSessionId) {
       await createNewSession();
@@ -510,15 +513,16 @@ export function createChatModule({ getModels, getPrompts, getAgents, onSwitchToC
     }
 
     const inputEl = $('#chat-input');
-    const content = regenerateFromNodeId ? '' : (inputEl?.value || '').trim();
-    const assets = regenerateFromNodeId ? [] : [...state.pendingAssets];
+    const isEditFork = contentOverride !== undefined;
+    const content = regenerateFromNodeId ? '' : isEditFork ? String(contentOverride).trim() : (inputEl?.value || '').trim();
+    const assets = regenerateFromNodeId || isEditFork ? [] : [...state.pendingAssets];
 
     if (!regenerateFromNodeId && !content && !assets.length) {
       showToast('请输入消息或添加图片/附件');
       return;
     }
 
-    if (!regenerateFromNodeId) {
+    if (!regenerateFromNodeId && !isEditFork) {
       inputEl.value = '';
       state.pendingAssets = [];
       renderPendingAssets();
@@ -559,6 +563,7 @@ export function createChatModule({ getModels, getPrompts, getAgents, onSwitchToC
       const payload = {
         content,
         assets,
+        parentId: parentIdOverride !== undefined ? parentIdOverride : undefined,
         regenerateFromNodeId: regenerateFromNodeId || undefined,
         agentId: $('#chat-agent-select')?.value || 'default',
         modelId: $('#chat-model-select')?.value || '',
@@ -1352,6 +1357,61 @@ export function createChatModule({ getModels, getPrompts, getAgents, onSwitchToC
         });
         state.currentDetail = detail;
         renderMessages();
+        return;
+      }
+      const editForkBtn = e.target.closest('[data-edit-fork]');
+      if (editForkBtn) {
+        const msgId = editForkBtn.dataset.editFork;
+        const msg = state.currentDetail?.activePath?.find((m) => m.id === msgId);
+        const article = editForkBtn.closest('article.chat-msg');
+        const textBox = article?.querySelector('.msg-user-text');
+        if (msg && textBox && !article.querySelector('.edit-fork-wrap')) {
+          const wrap = document.createElement('div');
+          wrap.className = 'edit-fork-wrap col';
+          wrap.style.gap = '6px';
+          wrap.style.marginTop = '6px';
+          wrap.innerHTML = `
+            <textarea class="edit-fork-textarea" rows="3" style="width:100%; font-size:13px;">${escapeHtml(msg.content || '')}</textarea>
+            <div class="row" style="justify-content:flex-end; gap:6px;">
+              <button type="button" class="btn btn-outline btn-xs" data-edit-fork-cancel="1">取消</button>
+              <button type="button" class="btn btn-primary btn-xs" data-edit-fork-submit="${escapeHtml(msg.id)}" data-parent-id="${escapeHtml(msg.parentId || '')}">🚀 发送并创建新分支</button>
+            </div>
+          `;
+          textBox.classList.add('hidden');
+          textBox.after(wrap);
+          wrap.querySelector('textarea')?.focus();
+        }
+        return;
+      }
+      if (e.target.closest('[data-edit-fork-cancel]')) {
+        renderMessages();
+        return;
+      }
+      const editForkSubmit = e.target.closest('[data-edit-fork-submit]');
+      if (editForkSubmit) {
+        const wrap = editForkSubmit.closest('.edit-fork-wrap');
+        const newText = (wrap?.querySelector('.edit-fork-textarea')?.value || '').trim();
+        if (!newText) return showToast('修改后的消息不能为空');
+        const parentId = editForkSubmit.dataset.parentId ?? '';
+        await sendChat({ contentOverride: newText, parentIdOverride: parentId });
+        return;
+      }
+      const forkSessionBtn = e.target.closest('[data-fork-session]');
+      if (forkSessionBtn && state.currentSessionId) {
+        try {
+          const res = await fetchJson(`/api/ai/sessions/${encodeURIComponent(state.currentSessionId)}/fork`, {
+            method: 'POST',
+            body: JSON.stringify({ nodeId: forkSessionBtn.dataset.forkSession })
+          });
+          if (res.session?.id) {
+            await loadSessions(false);
+            await selectSession(res.session.id);
+            showToast(`🌿 已从此处创建新分支会话：${res.session.title}`);
+            $('#chat-input')?.focus();
+          }
+        } catch (err) {
+          showToast(`创建分支会话失败：${err.message}`);
+        }
         return;
       }
       const regenBtn = e.target.closest('[data-regen-user]');
