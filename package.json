@@ -1,0 +1,15 @@
+{
+  "name": "omnidesk",
+  "version": "2.0.0-alpha.0",
+  "description": "OmniDesk 个人全能工作台 2.0 —— 本地持久化 + 多模态 AI Agent 工作站",
+  "main": "server.js",
+  "private": true,
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "scripts": {
+    "start": "node server.js",
+    "daemon": "node server.js --daemon"
+  },
+  "dependencies": {}
+}

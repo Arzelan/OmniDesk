@@ -507,8 +507,8 @@ function uid(prefix = 'm') {
   return prefix + '-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 7);
 }
 
-// 合法的模型能力类型列表
-const ALLOWED_MODEL_TYPES = ['chat', 'vision', 'embedding', 'rerank', 'image', 'tts', 'stt'];
+// 合法的模型能力类型列表（2.0 新增 video 视频生成）
+const ALLOWED_MODEL_TYPES = ['chat', 'vision', 'embedding', 'rerank', 'image', 'video', 'tts', 'stt'];
 const ALLOWED_MODEL_TYPE_SET = new Set(ALLOWED_MODEL_TYPES);
 
 // 归一化模型类型数组（优先使用非空的 modelTypes，兼容旧单值 modelType，确保非空且去重）
@@ -553,6 +553,7 @@ const PROTOCOL_DEFAULT_ENDPOINTS = {
     embedding: '/embeddings',
     rerank: '/rerank',
     image: '/images/generations',
+    video: '/videos/generations',
     tts: '/audio/speech',
     stt: '/audio/transcriptions'
   },
@@ -563,6 +564,7 @@ const PROTOCOL_DEFAULT_ENDPOINTS = {
     embedding: '/embeddings',
     rerank: '/rerank',
     image: '/images/generations',
+    video: '/videos/generations',
     tts: '/tts',
     stt: '/asr'
   },
@@ -573,6 +575,7 @@ const PROTOCOL_DEFAULT_ENDPOINTS = {
     embedding: '/embeddings',
     rerank: '/rerank',
     image: '/images/generations',
+    video: '/videos/generations',
     tts: '/audio/speech',
     stt: '/audio/transcriptions'
   }
@@ -586,6 +589,7 @@ function endpointPathToCapability(endpointPath) {
   if (ep === '/embeddings') return 'embedding';
   if (ep === '/rerank') return 'rerank';
   if (ep === '/images/generations') return 'image';
+  if (ep === '/videos/generations') return 'video';
   if (ep === '/completions') return 'completions';
   if (ep === '/chat/completions') return 'chat';
   return '';
@@ -602,7 +606,7 @@ function resolveProtocol(protocol, baseUrl = '') {
 // 清洗按能力自定义的端点映射对象
 function sanitizeEndpointsMap(raw) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
-  const allowedKeys = new Set(['chat', 'vision', 'completions', 'embedding', 'rerank', 'image', 'tts', 'stt']);
+  const allowedKeys = new Set(['chat', 'vision', 'completions', 'embedding', 'rerank', 'image', 'video', 'tts', 'stt']);
   const out = {};
   for (const [k, v] of Object.entries(raw)) {
     const key = String(k || '').trim().toLowerCase();
@@ -1396,9 +1400,195 @@ async function callAssistantExtract(target, inputText, overrideModelId = '') {
   return { extracted, modelName: model.displayName, ms: Date.now() - startMs };
 }
 
-// 随手记 AI 优化输入（润色整理 / 转待办 / 精简要点 / 推荐标签）
-async function callAssistantOptimizeMemo(inputText, mode = 'polish') {
-  const model = resolveAssistantModelOrThrow('随手记 AI 优化');
+// 将随手记正文与本地附件（图片/文本代码文件）打包为多模态 user content，供 AI 优化与 AI 提醒分析共用
+const MEMO_TEXT_EXTS = new Set([
+  '.txt', '.md', '.markdown', '.json', '.csv', '.log', '.xml', '.yml', '.yaml',
+  '.ini', '.conf', '.env', '.js', '.ts', '.jsx', '.tsx', '.py', '.java', '.go',
+  '.rs', '.c', '.cpp', '.h', '.cs', '.html', '.css', '.sql', '.sh', '.bat', '.ps1'
+]);
+const MEMO_IMG_MIME_BY_EXT = {
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
+  '.gif': 'image/gif'
+};
+
+function buildMemoMultimodalUserContent(inputText, attachments = []) {
+  const cleanText = String(inputText || '').trim();
+  const list = Array.isArray(attachments) ? attachments : [];
+  if (!list.length) {
+    return { content: cleanText, hasImages: false, readFilesCount: 0, imageCount: 0 };
+  }
+
+  const textBlocks = [];
+  if (cleanText) textBlocks.push(cleanText);
+
+  const imageParts = [];
+  let readFilesCount = 0;
+
+  for (const att of list) {
+    if (!att || typeof att !== 'object') continue;
+    const rawUrl = String(att.url || '');
+    const diskName = path.basename(rawUrl.split('?')[0] || att.filename || '');
+    if (!diskName) continue;
+    const fullPath = path.join(MEMO_FILES_DIR, diskName);
+    if (!fs.existsSync(fullPath)) continue;
+
+    const displayName = String(att.name || diskName);
+    const ext = path.extname(displayName || diskName).toLowerCase() || path.extname(diskName).toLowerCase();
+    const stat = fs.statSync(fullPath);
+
+    // 1. 图片附件 -> 转为多模态 image_url（最多 4 张，单张 ≤ 8MB）
+    const imgMime = MEMO_IMG_MIME_BY_EXT[ext] || (att.isImage ? 'image/jpeg' : '');
+    if (imgMime && imageParts.length < 4 && stat.size <= 8 * 1024 * 1024) {
+      try {
+        const b64 = fs.readFileSync(fullPath).toString('base64');
+        imageParts.push({
+          type: 'image_url',
+          image_url: { url: `data:${imgMime};base64,${b64}` }
+        });
+        readFilesCount++;
+      } catch (_) {}
+      continue;
+    }
+
+    // 2. 文本/代码/JSON/日志类附件 -> 读取文本内容拼入上下文（单文件最多截取 8000 字符）
+    if (MEMO_TEXT_EXTS.has(ext) && stat.size <= 2 * 1024 * 1024) {
+      try {
+        const raw = fs.readFileSync(fullPath, 'utf8');
+        const snippet = raw.length > 8000 ? raw.slice(0, 8000) + '\n...(文件内容过长已截断)' : raw;
+        textBlocks.push(`【附件文件内容：${displayName}】\n${snippet}`);
+        readFilesCount++;
+      } catch (_) {}
+      continue;
+    }
+
+    // 3. 其他二进制文件（如 PDF/压缩包等）-> 提供文件名与大小提示
+    textBlocks.push(`【附带文件：${displayName} (${Math.round(stat.size / 1024)} KB)】`);
+  }
+
+  const combinedText = textBlocks.join('\n\n') || '请结合附带的图片与附件内容进行分析。';
+  if (imageParts.length > 0) {
+    return {
+      content: [{ type: 'text', text: combinedText }, ...imageParts],
+      hasImages: true,
+      readFilesCount,
+      imageCount: imageParts.length
+    };
+  }
+  return {
+    content: combinedText,
+    hasImages: false,
+    readFilesCount,
+    imageCount: 0
+  };
+}
+
+// 查询指定模型是否具备 vision 视觉能力（兼容 assistantRuntime 快照未保存 modelTypes 的情况）
+function modelSupportsVision(model) {
+  if (!model) return false;
+  let types = Array.isArray(model.modelTypes) ? model.modelTypes : null;
+  if (!types || !types.length) {
+    const id = model.id || model.modelId || '';
+    const disk = id ? readModels().find((m) => m.id === id) : null;
+    types = disk ? normalizeModelTypes(disk.modelTypes, disk.modelType) : normalizeModelTypes(model.modelTypes, model.modelType);
+  }
+  return types.includes('vision');
+}
+
+// 当随手记包含图片时，优先使用 2.0 显式配置的 vision 槽位，其次才看 1.0 助手模型本身或其他视觉模型
+function resolveMemoModelForMultimodal(baseModel, hasImages) {
+  if (!hasImages || !baseModel) {
+    return { model: baseModel, canVision: !hasImages, needsVaultUnlock: false, lockedVisionName: '', reason: '' };
+  }
+
+  let lockedVisionName = '';
+  try {
+    // 1. 优先尊重用户在 2.0「模型槽位」中显式指定的 vision 模型
+    const { readAiSettings } = require('./src/core/ai-settings');
+    const aiSettings = readAiSettings();
+    const visionSlotId = String(aiSettings.modelSlots?.vision || '').trim();
+    if (visionSlotId) {
+      const m = aiBridge.getModelById(visionSlotId, { includeSecrets: true });
+      if (m && !m.isDemo) {
+        if (!isLockedPlaceholderStr(m.apiKey) && m.baseUrl) {
+          return { model: m, canVision: true, needsVaultUnlock: false, lockedVisionName: '', reason: '' };
+        }
+        lockedVisionName = m.displayName || m.modelName || '视觉模型';
+      }
+    }
+  } catch (_) {}
+
+  // 2. 其次使用 1.0 全局助手模型（若标记了 vision）
+  if (modelSupportsVision(baseModel)) {
+    return { model: baseModel, canVision: true, needsVaultUnlock: false, lockedVisionName: '', reason: '' };
+  }
+
+  // 3. 兜底从已解锁/已托管的真实模型中挑选首个具备 vision 能力的模型；若存在视觉模型但被金库锁定，则标记 needsVaultUnlock
+  try {
+    const allPlain = aiBridge.getModels({ includeSecrets: true });
+    const fallbackVision = allPlain.find(
+      (m) => m && !m.isDemo && !isLockedPlaceholderStr(m.apiKey) && m.baseUrl && modelSupportsVision(m)
+    );
+    if (fallbackVision) {
+      return { model: fallbackVision, canVision: true, needsVaultUnlock: false, lockedVisionName: '', reason: '' };
+    }
+    if (!lockedVisionName) {
+      const lockedCandidate = allPlain.find(
+        (m) => m && !m.isDemo && modelSupportsVision(m) && (isLockedPlaceholderStr(m.apiKey) || isLockedPlaceholderStr(m.baseUrl))
+      );
+      if (lockedCandidate) {
+        lockedVisionName = lockedCandidate.displayName || '多模态视觉模型';
+      }
+    }
+  } catch (_) {}
+
+  const reason = lockedVisionName
+    ? `随手记包含图片附件，已配置的多模态视觉模型 [${lockedVisionName}] 受加密金库保护，请先输入主密码解锁一次金库以激活视觉识图`
+    : `当前助手模型 [${baseModel.displayName}] 仅支持纯文本，且未检测到可用的视觉模型（请在 2.0 模型槽位绑定视觉模型）`;
+  return { model: baseModel, canVision: false, needsVaultUnlock: Boolean(lockedVisionName), lockedVisionName, reason };
+}
+
+// 将多模态 content 降级为纯文本字符串（避免把 image_url 数组发给纯文本模型导致 HTTP 400 参数错误）
+function downgradeMultimodalToText(content, note = '') {
+  if (typeof content === 'string') return note ? `${content}\n\n${note}` : content;
+  if (Array.isArray(content)) {
+    const textPart = content
+      .filter((p) => p && p.type === 'text' && p.text)
+      .map((p) => p.text)
+      .join('\n\n');
+    return note ? `${textPart}\n\n${note}`.trim() : textPart;
+  }
+  return String(content || '');
+}
+
+// 随手记 AI 优化输入（润色整理 / 转待办 / 精简要点 / 推荐标签，支持多模态图片与文本附件）
+async function callAssistantOptimizeMemo(inputText, mode = 'polish', attachments = []) {
+  const baseModel = resolveAssistantModelOrThrow('随手记 AI 优化');
+  const packed = buildMemoMultimodalUserContent(inputText, attachments);
+  const { model, canVision, needsVaultUnlock, reason: visionReason } = resolveMemoModelForMultimodal(baseModel, packed.hasImages);
+
+  // 若存在已配置的多模态视觉模型，仅因金库锁定无法读取密钥，则直接要求解锁金库，绝不静默降级为纯文本
+  if (packed.hasImages && !canVision && needsVaultUnlock) {
+    const err = new Error(visionReason);
+    err.statusCode = 423;
+    err.code = 'VAULT_LOCKED';
+    throw err;
+  }
+
+  let userContent = packed.content;
+  let visionNote = '';
+  if (packed.hasImages && !canVision) {
+    if (!String(inputText || '').trim() && packed.readFilesCount <= packed.imageCount) {
+      throw new Error(visionReason);
+    }
+    userContent = downgradeMultimodalToText(
+      packed.content,
+      `（注：该随手记附带 ${packed.imageCount} 张图片，但本次未启用视觉模型，已仅基于文字与文本附件进行分析）`
+    );
+    visionNote = visionReason;
+  }
 
   const modePrompts = {
     polish: '请帮我润色并整理下面这段随手记：保持原意与个人口吻，理顺表达使其更清晰简洁；如果里面包含待办/计划，整理为 Markdown 的 "- [ ] 事项" 格式；最后在末尾补充 1~3 个贴切的 #标签。只输出整理后的正文，不要额外客套话。',
@@ -1406,20 +1596,84 @@ async function callAssistantOptimizeMemo(inputText, mode = 'polish') {
     summary: '请将下面这段随手记精简提炼为核心要点（使用简短的 Markdown 列表），并在末尾补充 1~3 个 #标签。只输出提炼后的内容。',
     tags: '请根据下面这段随手记的内容，仅推荐 2~5 个最贴切的简短 #标签（例如 #工作 #想法/AI），用空格分隔，不要输出其他任何文字。'
   };
-  const sysPrompt = modePrompts[mode] || modePrompts.polish;
-  const upstreamUrl = buildUpstreamUrl(model.baseUrl, '/chat/completions');
+  const multimodalAddon = packed.hasImages && canVision
+    ? '\n【重要】用户附带了图片（如课程表、通知截图、票据等），请务必先完整识别图片中的所有文字、日期、时间段与线上/现场安排，并与正文合并整理输出，绝不要省略或让用户自己看图。'
+    : '';
+  const sysPrompt = (modePrompts[mode] || modePrompts.polish) + multimodalAddon;
+  const upstreamUrl = buildUpstreamUrl(model.baseUrl, '/chat/completions', {
+    protocol: model.protocol,
+    endpoints: model.endpoints
+  });
+// 统一解析大模型非流式响应正文，并记录详细的诊断日志（含 finish_reason / usage / reasoningLen / 空响应原始快照）
+function extractAssistantMessageContent(data, rawText, meta = {}) {
+  const choice = data?.choices?.[0] || {};
+  const msg = choice.message || {};
+  const finishReason = choice.finish_reason || '';
+  const usage = data?.usage || null;
+
+  let rawContent = '';
+  if (typeof msg.content === 'string') {
+    rawContent = msg.content;
+  } else if (Array.isArray(msg.content)) {
+    rawContent = msg.content
+      .map((part) => (typeof part === 'string' ? part : (part?.text || '')))
+      .join('');
+  }
+  const reasoning = String(msg.reasoning_content || '');
+  let content = rawContent.replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
+  // 处理思考标签未闭合就被截断的情况
+  if (!content && rawContent.includes('<think>')) {
+    const afterOpen = rawContent.split('<think>').pop() || '';
+    if (afterOpen.trim()) {
+      writeAppLog('WARN', meta.category || 'AI', '检测到未闭合 <think> 标签（可能触发 max_tokens 截断）', {
+        ...meta,
+        finishReason,
+        usage,
+        rawContentLen: rawContent.length
+      });
+    }
+  }
+
+  if (!content) {
+    writeAppLog('ERROR', meta.category || 'AI', `模型返回正文为空 [${meta.model || ''}]`, {
+      ...meta,
+      finishReason,
+      usage,
+      rawContentLen: rawContent.length,
+      reasoningLen: reasoning.length,
+      rawPreview: String(rawText || '').slice(0, 600)
+    });
+    if (finishReason === 'length' && (reasoning.length > 0 || rawContent.length > 0)) {
+      throw new Error(`模型 [${meta.model || 'AI'}] 思考过程耗尽了输出额度 (finish_reason=length, reasoningLen=${reasoning.length})，未能输出正文，请重试或换更轻量的视觉模型`);
+    }
+    throw new Error(`模型 [${meta.model || 'AI'}] 返回内容为空 (finish_reason=${finishReason || 'unknown'}, reasoningLen=${reasoning.length})，详情已记入 app.log`);
+  }
+
+  return { content, reasoning, finishReason, usage };
+}
+
   const payload = {
     model: model.modelName,
     messages: [
       { role: 'system', content: sysPrompt },
-      { role: 'user', content: String(inputText || '').trim() }
+      { role: 'user', content: userContent }
     ],
     temperature: 0.3,
-    max_tokens: 1500,
+    max_tokens: 4096,
     stream: false
   };
 
   const startMs = Date.now();
+  writeAppLog('INFO', 'AI_MEMO', `发起随手记 AI 优化请求 (${mode})`, {
+    model: model.displayName || model.modelName,
+    modelId: model.id || model.modelId || '',
+    upstreamUrl,
+    hasImages: packed.hasImages,
+    canVision,
+    imageCount: packed.imageCount,
+    readFilesCount: packed.readFilesCount,
+    useProxy: Boolean(model.useProxy)
+  });
   const resp = await httpRequestBuffer(upstreamUrl, {
     method: 'POST',
     headers: {
@@ -1428,22 +1682,46 @@ async function callAssistantOptimizeMemo(inputText, mode = 'polish') {
     },
     body: JSON.stringify(payload),
     useProxy: Boolean(model.useProxy),
-    timeoutMs: 35000
+    timeoutMs: 60000
   });
   const text = resp.buffer.toString('utf8');
   if (resp.status < 200 || resp.status >= 300) {
-    throw new Error(`AI 优化请求失败 (HTTP ${resp.status}): ${text.slice(0, 240)}`);
+    writeAppLog('ERROR', 'AI_MEMO', `上游返回异常 HTTP ${resp.status}`, {
+      model: model.displayName || model.modelName,
+      upstreamUrl,
+      status: resp.status,
+      ms: Date.now() - startMs,
+      bodyPreview: text.slice(0, 500)
+    });
+    throw new Error(`AI 优化请求失败 [${model.displayName || model.modelName}] (HTTP ${resp.status}): ${text.slice(0, 240)}`);
   }
   let data;
   try { data = JSON.parse(text); } catch (_) {
+    writeAppLog('ERROR', 'AI_MEMO', '上游返回非 JSON 响应', {
+      model: model.displayName || model.modelName,
+      upstreamUrl,
+      bodyPreview: text.slice(0, 500)
+    });
     throw new Error('AI 助手返回了非 JSON 响应');
   }
-  let content = String(data?.choices?.[0]?.message?.content || '').trim();
-  content = content.replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
-  if (!content) throw new Error('AI 助手返回内容为空');
+  const extracted = extractAssistantMessageContent(data, text, {
+    category: 'AI_MEMO',
+    mode,
+    model: model.displayName || model.modelName,
+    upstreamUrl,
+    hasImages: packed.hasImages,
+    ms: Date.now() - startMs
+  });
 
-  writeAppLog('INFO', 'AI_MEMO', `随手记 AI 优化完成 (${mode})`, { model: model.displayName, ms: Date.now() - startMs });
-  return { result: content, modelName: model.displayName, ms: Date.now() - startMs };
+  writeAppLog('INFO', 'AI_MEMO', `随手记 AI 优化完成 (${mode})`, {
+    model: model.displayName || model.modelName,
+    finishReason: extracted.finishReason,
+    usage: extracted.usage,
+    contentLen: extracted.content.length,
+    reasoningLen: extracted.reasoning.length,
+    ms: Date.now() - startMs
+  });
+  return { result: extracted.content, modelName: model.displayName, ms: Date.now() - startMs, visionNote };
 }
 
 // 使用 Bing 图片搜索获取物品高清候选图片（国内直连可用，零外部依赖）
@@ -2712,8 +2990,43 @@ function buildHomeSummary() {
 }
 
 // 随手记 AI 提醒意图识别：判断文本是否包含定时提醒任务，并提取精确触发时间
-async function callAssistantDetectReminder(inputText) {
-  const model = resolveAssistantModelOrThrow('AI 提醒分析');
+async function callAssistantDetectReminder(inputText, attachments = []) {
+  const baseModel = resolveAssistantModelOrThrow('AI 提醒分析');
+  const packed = buildMemoMultimodalUserContent(String(inputText || '').slice(0, 4000), attachments);
+  const { model, canVision, needsVaultUnlock, reason: visionReason } = resolveMemoModelForMultimodal(baseModel, packed.hasImages);
+
+  if (packed.hasImages && !canVision && needsVaultUnlock) {
+    const err = new Error(visionReason);
+    err.statusCode = 423;
+    err.code = 'VAULT_LOCKED';
+    throw err;
+  }
+  const userContent = (packed.hasImages && !canVision)
+    ? downgradeMultimodalToText(packed.content)
+    : packed.content;
+
+  if (packed.hasImages && !canVision && /图|截图|课表|日程表|附件/.test(String(inputText || ''))) {
+    writeAppLog('WARN', 'AI_REMINDER', '随手记引用了图片但当前未启用视觉模型，已跳过提醒识别以防纯文本模型编造时间', {
+      model: model.displayName,
+      reason: visionReason
+    });
+    return {
+      isReminder: false,
+      reminders: [],
+      title: '',
+      content: '',
+      remindAt: '',
+      repeat: 'none',
+      reason: '未启用视觉模型，已跳过基于图片的提醒识别以防模型脑补假时间',
+      visionNote: visionReason,
+      modelName: model.displayName,
+      ms: 0
+    };
+  }
+
+  if (typeof userContent === 'string' && !userContent.trim()) {
+    return { isReminder: false, reminders: [], title: '', content: '', remindAt: '', repeat: 'none', reason: visionReason || '纯图片且当前模型不支持视觉识别', visionNote: visionReason, modelName: model.displayName, ms: 0 };
+  }
 
   const now = new Date();
   const pad2 = n => String(n).padStart(2, '0');
@@ -2721,15 +3034,24 @@ async function callAssistantDetectReminder(inputText) {
   const nowStr = `${now.getFullYear()}-${pad2(now.getMonth() + 1)}-${pad2(now.getDate())} ${pad2(now.getHours())}:${pad2(now.getMinutes())}（星期${weekNames[now.getDay()]}）`;
 
   const systemPrompt = `你是一个精准的个人日程与提醒识别助手。
-当前本地时间是：${nowStr}。
-请判断用户的随手记内容是否包含明确的「提醒 / 待办日程 / 定时任务」意图（例如包含具体时间点、相对时间如"10分钟后"、"明天下午3点"、"周五下班前"、"每天早上9点"等需要按时提醒的事项）。
+当前本地时间是：${nowStr}（当前年份为 ${now.getFullYear()} 年）。
+请综合用户的随手记文字以及附带的图片/附件内容（如课程表、会议通知截图、票据、日程安排等），识别出**所有**明确的「提醒 / 上课 / 会议 / 定时任务」意图。
+重要规则：
+1. 如果图片或文字中包含多条日程（例如课程表有多天、每天有多节不同时间段的课），必须**逐条拆分**放入 reminders 数组中（最多 30 条），不要遗漏，也不要只返回一条！
+2. 如果用户说了提前量（例如“上课时间 10 分钟前提醒我”），remindAt 必须是**已经减去提前量后的精确提醒时间**（例如 15:00 上课提前 10 分钟 -> 14:50；09:00 上课提前 10 分钟 -> 08:50）。
+3. 如果某条时间信息只在图片里且你当前未看到图片，不要凭空编造时间，直接返回 isReminder: false。
+
 严格只输出一个 JSON 对象，不要包含任何其他说明文字：
 {
   "isReminder": true或false,
-  "title": "简短提醒标题（不超过24字，isReminder为false时留空）",
-  "content": "提醒详细说明或原文要点（isReminder为false时留空）",
-  "remindAt": "精确本地时间，格式严格为 YYYY-MM-DDTHH:mm（例如 2026-12-03T15:30；如只说了日期没说具体几点默认 09:00；isReminder为false时留空）",
-  "repeat": "仅限 none|daily|weekly|monthly 之一，默认 none",
+  "reminders": [
+    {
+      "title": "简短提醒标题（不超过24字，如：AI中级班上课(在线)）",
+      "content": "详细说明（包含原上课时间段、线上/现场地点等关键信息）",
+      "remindAt": "精确本地时间，格式严格为 YYYY-MM-DDTHH:mm（例如 2026-12-07T14:50）",
+      "repeat": "仅限 none|daily|weekly|monthly 之一，默认 none"
+    }
+  ],
   "reason": "一句简短判断理由"
 }`;
 
@@ -2741,12 +3063,21 @@ async function callAssistantDetectReminder(inputText) {
     model: model.modelName,
     messages: [
       { role: 'system', content: systemPrompt },
-      { role: 'user', content: String(inputText || '').slice(0, 4000) }
+      { role: 'user', content: userContent }
     ],
     temperature: 0.1,
+    max_tokens: 8192,
     stream: false
   };
   const startMs = Date.now();
+  writeAppLog('INFO', 'AI_REMINDER', '发起 AI 提醒意图分析请求', {
+    model: model.displayName || model.modelName,
+    upstreamUrl,
+    hasImages: packed.hasImages,
+    canVision,
+    imageCount: packed.imageCount,
+    useProxy: Boolean(model.useProxy)
+  });
   const resp = await httpRequestBuffer(upstreamUrl, {
     method: 'POST',
     headers: {
@@ -2755,34 +3086,93 @@ async function callAssistantDetectReminder(inputText) {
     },
     body: JSON.stringify(payload),
     useProxy: Boolean(model.useProxy),
-    timeoutMs: 35000
+    timeoutMs: 60000
   });
   const text = resp.buffer.toString('utf8');
   if (resp.status < 200 || resp.status >= 300) {
-    throw new Error(`AI 助手接口返回 HTTP ${resp.status}: ${text.slice(0, 200)}`);
+    writeAppLog('ERROR', 'AI_REMINDER', `上游返回异常 HTTP ${resp.status}`, {
+      model: model.displayName || model.modelName,
+      upstreamUrl,
+      status: resp.status,
+      ms: Date.now() - startMs,
+      bodyPreview: text.slice(0, 500)
+    });
+    throw new Error(`AI 助手接口返回 [${model.displayName || model.modelName}] HTTP ${resp.status}: ${text.slice(0, 200)}`);
   }
   let data;
   try { data = JSON.parse(text); } catch (_) {
+    writeAppLog('ERROR', 'AI_REMINDER', '上游返回非 JSON 响应', {
+      model: model.displayName || model.modelName,
+      bodyPreview: text.slice(0, 500)
+    });
     throw new Error('AI 助手返回了非 JSON 响应');
   }
-  let content = String(data?.choices?.[0]?.message?.content || '').trim();
-  content = content.replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
-  if (!content) throw new Error('AI 助手返回内容为空');
-  const parsed = extractJsonObjectFromText(content);
-  const validRepeat = ['none', 'daily', 'weekly', 'monthly'].includes(parsed?.repeat) ? parsed.repeat : 'none';
+  const choice = data?.choices?.[0] || {};
+  const msg = choice.message || {};
+  const rawContent = typeof msg.content === 'string'
+    ? msg.content
+    : (Array.isArray(msg.content) ? msg.content.map((p) => (typeof p === 'string' ? p : (p?.text || ''))).join('') : '');
+  const reasoning = String(msg.reasoning_content || '');
+  const content = rawContent.replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
+  if (!content) {
+    writeAppLog('ERROR', 'AI_REMINDER', `模型返回正文为空 [${model.displayName || model.modelName}]`, {
+      finishReason: choice.finish_reason || '',
+      usage: data?.usage || null,
+      reasoningLen: reasoning.length,
+      rawPreview: text.slice(0, 600)
+    });
+    throw new Error(`模型 [${model.displayName || model.modelName}] 返回内容为空 (finish_reason=${choice.finish_reason || 'unknown'}, reasoningLen=${reasoning.length})`);
+  }
+  let parsed;
+  try {
+    parsed = extractJsonObjectFromText(content);
+  } catch (parseErr) {
+    writeAppLog('ERROR', 'AI_REMINDER', `提醒 JSON 解析失败: ${parseErr.message}`, {
+      model: model.displayName || model.modelName,
+      finishReason: choice.finish_reason || '',
+      contentLen: content.length,
+      contentPreview: content.slice(0, 600)
+    });
+    throw parseErr;
+  }
+
+  // 归一化多条提醒数组（向后兼容旧单条字段）
+  const rawList = Array.isArray(parsed?.reminders) ? parsed.reminders : [];
+  if (!rawList.length && parsed?.isReminder && parsed?.remindAt) {
+    rawList.push({
+      title: parsed.title,
+      content: parsed.content,
+      remindAt: parsed.remindAt,
+      repeat: parsed.repeat
+    });
+  }
+  const reminders = rawList
+    .slice(0, 30)
+    .map((item) => ({
+      title: String(item?.title || '').trim(),
+      content: String(item?.content || '').trim(),
+      remindAt: String(item?.remindAt || '').trim(),
+      repeat: ['none', 'daily', 'weekly', 'monthly'].includes(item?.repeat) ? item.repeat : 'none'
+    }))
+    .filter((item) => item.title && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(item.remindAt));
+
+  const first = reminders[0] || {};
   const result = {
-    isReminder: Boolean(parsed?.isReminder),
-    title: String(parsed?.title || '').trim(),
-    content: String(parsed?.content || '').trim(),
-    remindAt: String(parsed?.remindAt || '').trim(),
-    repeat: validRepeat,
+    isReminder: Boolean(parsed?.isReminder && reminders.length > 0),
+    reminders,
+    title: first.title || '',
+    content: first.content || '',
+    remindAt: first.remindAt || '',
+    repeat: first.repeat || 'none',
     reason: String(parsed?.reason || '').trim(),
+    visionNote: (packed.hasImages && !canVision) ? visionReason : '',
     modelName: model.displayName,
     ms: Date.now() - startMs
   };
-  writeAppLog('INFO', 'AI_REMINDER', `AI 提醒意图分析完成 (isReminder=${result.isReminder})`, {
+  writeAppLog('INFO', 'AI_REMINDER', `AI 提醒意图分析完成 (isReminder=${result.isReminder}, count=${reminders.length})`, {
     model: model.displayName,
     remindAt: result.remindAt,
+    count: reminders.length,
     ms: result.ms
   });
   return result;
@@ -3170,11 +3560,121 @@ function serveStatic(req, res, pathname) {
   fs.createReadStream(fullPath).pipe(res);
 }
 
+// ==================== OmniDesk 2.0 服务端纯内存运行态模型缓存 ====================
+// 仅驻留 Node.js 进程内存（绝不落盘、绝不下发前端），避免 1.0 金库 15 秒自动上锁打断 2.0 连续对话与后台反思
+const aiRuntimeModelCache = new Map();
+let aiRuntimeCacheUpdatedAt = 0;
+
+function refreshAiRuntimeModelCache() {
+  if (isVaultEnabled() && !isVaultUnlocked()) return 0;
+  const rawProviders = readProviders();
+  const rawModels = readModels();
+  const plainProviders = isVaultEnabled()
+    ? rawProviders.map((p) => decryptRecordFromDisk(p, PROVIDER_SENSITIVE_FIELDS, vaultRuntime.key))
+    : rawProviders;
+  const pMap = new Map(plainProviders.map((p) => [p.id, p]));
+  const plainModels = isVaultEnabled()
+    ? rawModels.map((item) => decryptRecordFromDisk(item, MODEL_SENSITIVE_FIELDS, vaultRuntime.key))
+    : rawModels;
+
+  aiRuntimeModelCache.clear();
+  for (const m of plainModels) {
+    const hydrated = m.providerId ? hydrateModelWithProvider(m, pMap.get(m.providerId)) : m;
+    aiRuntimeModelCache.set(hydrated.id, { ...hydrated });
+  }
+  aiRuntimeCacheUpdatedAt = Date.now();
+  return aiRuntimeModelCache.size;
+}
+
+function clearAiRuntimeModelCache() {
+  aiRuntimeModelCache.clear();
+  aiRuntimeCacheUpdatedAt = 0;
+}
+
+// ==================== OmniDesk 2.0 模块化 AI 路由桥接 ====================
+const { createAiRouter } = require('./src/routes/ai-router');
+
+const aiBridge = {
+  sendJson,
+  readJsonBody,
+  writeAppLog,
+  getVaultStatus,
+  isVaultEnabled,
+  isVaultUnlocked,
+  isLockedPlaceholderStr,
+  getRuntimeCacheStatus: () => ({
+    cachedCount: aiRuntimeModelCache.size,
+    updatedAt: aiRuntimeCacheUpdatedAt,
+    ready: !isVaultEnabled() || isVaultUnlocked() || aiRuntimeModelCache.size > 0
+  }),
+  refreshRuntimeCache: refreshAiRuntimeModelCache,
+  clearRuntimeCache: () => {
+    clearAiRuntimeModelCache();
+    lockVault();
+  },
+  getSystemProxyUrl: () => getSystemProxyUrl(false),
+  buildUpstreamUrl,
+  requestViaHttpProxy,
+  /**
+   * 获取 1.0 模型列表：
+   * - includeSecrets=false：始终返回前端安全脱敏视图，防 F12 泄露
+   * - includeSecrets=true：优先用当前已解锁金库解密并刷新内存托管；若 1.0 金库已自动上锁但内存中已有托管快照，则无缝复用内存快照
+   */
+  getModels({ includeSecrets = false } = {}) {
+    const rawModels = readModels();
+    const rawProviders = readProviders();
+    if (!includeSecrets) {
+      const clientModels = prepareListForClient(rawModels, MODEL_SENSITIVE_FIELDS);
+      const clientProviders = prepareListForClient(rawProviders, PROVIDER_SENSITIVE_FIELDS);
+      const pMap = new Map(clientProviders.map((p) => [p.id, p]));
+      return clientModels.map((m) => (m.providerId ? hydrateModelWithProvider(m, pMap.get(m.providerId)) : m));
+    }
+    if (isVaultEnabled() && !isVaultUnlocked()) {
+      if (aiRuntimeModelCache.size > 0) {
+        return rawModels.map((item) => aiRuntimeModelCache.get(item.id) || maskRecordForLockedClient(item, MODEL_SENSITIVE_FIELDS));
+      }
+      return rawModels.map((item) => maskRecordForLockedClient(item, MODEL_SENSITIVE_FIELDS));
+    }
+    if (isVaultEnabled()) {
+      touchVaultUnlock();
+      refreshAiRuntimeModelCache();
+      return Array.from(aiRuntimeModelCache.values());
+    }
+    const pMap = new Map(rawProviders.map((p) => [p.id, p]));
+    return rawModels.map((m) => (m.providerId ? hydrateModelWithProvider(m, pMap.get(m.providerId)) : m));
+  },
+  getModelById(id, { includeSecrets = false } = {}) {
+    if (!id) return null;
+    const list = this.getModels({ includeSecrets });
+    return list.find((m) => m.id === id) || null;
+  },
+  /**
+   * 供 2.0 内置 1.0 数据联动工具只读查询（随手记、提醒、物品、订阅）
+   */
+  getLegacyDataSnapshot() {
+    return {
+      memos: readJsonArrayFile(MEMOS_FILE),
+      reminders: readJsonArrayFile(REMINDERS_FILE),
+      assets: readJsonArrayFile(ASSETS_FILE),
+      vpnSubs: prepareListForClient(readVpnSubs(), VPN_SENSITIVE_FIELDS),
+      softwareSubs: prepareListForClient(readJsonArrayFile(SOFTWARE_FILE), SOFTWARE_SENSITIVE_FIELDS)
+    };
+  }
+};
+
+const handleAiRoute = createAiRouter(aiBridge);
+
 const server = http.createServer(async (req, res) => {
   const urlObj = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
   const pathname = urlObj.pathname;
 
   try {
+    // OmniDesk 2.0 AI 路由优先分发（/api/ai/*）
+    if (pathname.startsWith('/api/ai')) {
+      const handled = await handleAiRoute(req, res, pathname, urlObj);
+      if (handled) return;
+    }
+
     // Health endpoint
     if (req.method === 'GET' && pathname === '/api/health') {
       ensureDataFile();
@@ -3222,8 +3722,9 @@ const server = http.createServer(async (req, res) => {
         const key = verifyPasswordAndDerive(body.password || '');
         vaultRuntime.key = key;
         touchVaultUnlock();
-        writeAppLog('INFO', 'VAULT', '加密金库已解锁');
-        return sendJson(res, 200, { ok: true, vault: getVaultStatus() });
+        refreshAiRuntimeModelCache();
+        writeAppLog('INFO', 'VAULT', '加密金库已解锁并同步 2.0 内存运行态模型缓存');
+        return sendJson(res, 200, { ok: true, vault: getVaultStatus(), runtimeCache: aiBridge.getRuntimeCacheStatus() });
       } catch (err) {
         writeAppLog('WARN', 'VAULT', '加密金库解锁失败（密码错误）');
         return sendJson(res, 401, { error: err.message });
@@ -4123,28 +4624,32 @@ const server = http.createServer(async (req, res) => {
     }
     if (req.method === 'POST' && pathname === '/api/ai/optimize-memo') {
       const body = await readJsonBody(req);
-      if (!body || !String(body.text || '').trim()) {
-        return sendJson(res, 400, { error: '请先输入随手记文字内容' });
+      const hasText = Boolean(body && String(body.text || '').trim());
+      const attachments = Array.isArray(body?.attachments) ? body.attachments : [];
+      if (!hasText && attachments.length === 0) {
+        return sendJson(res, 400, { error: '请先输入随手记文字或添加图片/附件' });
       }
       try {
-        const out = await callAssistantOptimizeMemo(body.text, body.mode || 'polish');
+        const out = await callAssistantOptimizeMemo(body.text || '', body.mode || 'polish', attachments);
         return sendJson(res, 200, out);
       } catch (err) {
         writeAppLog('ERROR', 'AI_MEMO', err.message, { mode: body.mode });
-        return sendJson(res, 502, { error: err.message });
+        return sendJson(res, err.statusCode || 502, { code: err.code || '', error: err.message });
       }
     }
     if (req.method === 'POST' && pathname === '/api/ai/detect-reminder') {
       const body = await readJsonBody(req);
-      if (!body || !String(body.text || '').trim()) {
-        return sendJson(res, 400, { error: '缺少待分析文本' });
+      const hasText = Boolean(body && String(body.text || '').trim());
+      const attachments = Array.isArray(body?.attachments) ? body.attachments : [];
+      if (!hasText && attachments.length === 0) {
+        return sendJson(res, 400, { error: '缺少待分析文本或图片/附件' });
       }
       try {
-        const out = await callAssistantDetectReminder(body.text);
+        const out = await callAssistantDetectReminder(body.text || '', attachments);
         return sendJson(res, 200, out);
       } catch (err) {
         writeAppLog('ERROR', 'AI_REMINDER', err.message);
-        return sendJson(res, err.statusCode || 502, { error: err.message });
+        return sendJson(res, err.statusCode || 502, { code: err.code || '', error: err.message });
       }
     }
 
@@ -4248,6 +4753,17 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'GET' && pathname === '/api/reminders') {
       const list = readJsonArrayFile(REMINDERS_FILE);
       return sendJson(res, 200, { items: list });
+    }
+    if (req.method === 'POST' && pathname === '/api/reminders/batch-delete') {
+      const body = await readJsonBody(req);
+      const idSet = new Set(Array.isArray(body?.ids) ? body.ids.map((x) => String(x || '')) : []);
+      if (!idSet.size) return sendJson(res, 400, { error: '请先选择要删除的提醒' });
+      const list = readJsonArrayFile(REMINDERS_FILE);
+      const next = list.filter((r) => !idSet.has(r.id));
+      const deletedCount = list.length - next.length;
+      writeJsonArrayFile(REMINDERS_FILE, next);
+      writeAppLog('INFO', 'REMINDER', `批量删除定时提醒 (${deletedCount} 条)`, { deletedCount });
+      return sendJson(res, 200, { ok: true, deletedCount, items: next });
     }
     if (req.method === 'POST' && pathname === '/api/reminders') {
       const body = await readJsonBody(req);

@@ -1,0 +1,499 @@
+/**
+ * OmniDesk 2.0 统一 API 路由分发器（挂载在 /api/ai/*）
+ * Phase 0 + Phase 1：
+ * - 运行状态、SSE 事件流、全局模型槽位、1.0 模型库、USER.md、Runs
+ * - 提示词管理 CRUD + 版本历史 + 模板渲染
+ * - 多模态资产上传/分发 + 生图/TTS/STT/异步生视频任务
+ * - JSONL 分支会话管理 + SSE 流式多模态对话（经由 RunContext + RunnableNode）
+ */
+
+const fs = require('fs');
+const { AI_PATHS, ensureAiDirs } = require('../core/paths');
+const { aiEventBus } = require('../core/event-bus');
+const { getDbStatus, listRecentRuns } = require('../core/db');
+const { MODEL_SLOT_DEFS, readAiSettings, writeAiSettings, resolveModelSlot } = require('../core/ai-settings');
+const { RunContext, nodeTypeRegistry } = require('../core/runnable');
+const { saveAssetFromBase64, serveAssetStream, listMediaJobs } = require('../core/assets');
+const sessionStore = require('../sessions/store');
+const promptStore = require('../prompts/store');
+const llmClient = require('../llm/client');
+
+// 正在进行的流式对话 AbortController 映射，支持前端主动中止生成
+const activeRunControllers = new Map();
+
+function createAiRouter(bridge) {
+  ensureAiDirs();
+  promptStore.ensureStarterPromptsIfBrandNew();
+
+  return async function handleAiRoute(req, res, pathname, urlObj) {
+    if (!pathname.startsWith('/api/ai')) return false;
+
+    const { sendJson, readJsonBody } = bridge;
+
+    /* ==================== 1. 系统底座与全局设置 ==================== */
+    if (req.method === 'GET' && pathname === '/api/ai/status') {
+      const models = bridge.getModels({ includeSecrets: false });
+      const countsByType = {};
+      for (const m of models) {
+        const types = Array.isArray(m.modelTypes) && m.modelTypes.length ? m.modelTypes : [m.modelType || 'chat'];
+        for (const t of types) countsByType[t] = (countsByType[t] || 0) + 1;
+      }
+      return sendJson(res, 200, {
+        ok: true,
+        version: '2.0.0-alpha.1',
+        phase: 'Phase 1 · 多模态对话与提示词就绪',
+        nodeVersion: process.version,
+        vault: bridge.getVaultStatus(),
+        runtimeCache: bridge.getRuntimeCacheStatus ? bridge.getRuntimeCacheStatus() : { cachedCount: 0, ready: true },
+        systemProxy: bridge.getSystemProxyUrl(),
+        sse: aiEventBus.getStats(),
+        db: getDbStatus(),
+        modelsTotal: models.length,
+        modelsByType: countsByType,
+        slotDefs: MODEL_SLOT_DEFS,
+        settings: readAiSettings(),
+        registeredNodeTypes: nodeTypeRegistry.listSpecs()
+      }), true;
+    }
+
+    if (req.method === 'POST' && pathname === '/api/ai/runtime-cache/clear') {
+      if (typeof bridge.clearRuntimeCache === 'function') {
+        bridge.clearRuntimeCache();
+      }
+      bridge.writeAppLog('INFO', 'VAULT', '已清空 2.0 内存运行态模型缓存并锁定金库');
+      return sendJson(res, 200, {
+        ok: true,
+        vault: bridge.getVaultStatus(),
+        runtimeCache: bridge.getRuntimeCacheStatus ? bridge.getRuntimeCacheStatus() : { cachedCount: 0, ready: false }
+      }), true;
+    }
+
+    if (req.method === 'GET' && pathname === '/api/ai/events') {
+      const runId = urlObj.searchParams.get('runId') || null;
+      const sessionId = urlObj.searchParams.get('sessionId') || null;
+      aiEventBus.subscribe(req, res, { runId, sessionId });
+      return true;
+    }
+
+    if (req.method === 'GET' && pathname === '/api/ai/settings') {
+      return sendJson(res, 200, { slotDefs: MODEL_SLOT_DEFS, settings: readAiSettings() }), true;
+    }
+
+    if (req.method === 'PUT' && pathname === '/api/ai/settings') {
+      const body = await readJsonBody(req);
+      const updated = writeAiSettings(body || {});
+      bridge.writeAppLog('INFO', 'AI_SETTINGS', '更新 2.0 全局 AI 模型槽位与系统配置', { slots: updated.modelSlots });
+      aiEventBus.emit('system.settings_updated', { settings: updated });
+      return sendJson(res, 200, { ok: true, settings: updated }), true;
+    }
+
+    if (req.method === 'GET' && pathname === '/api/ai/models') {
+      const filterType = (urlObj.searchParams.get('type') || '').trim().toLowerCase();
+      let models = bridge.getModels({ includeSecrets: false });
+      if (filterType && filterType !== 'all') {
+        models = models.filter((m) => {
+          const types = Array.isArray(m.modelTypes) && m.modelTypes.length ? m.modelTypes : [m.modelType || 'chat'];
+          return types.includes(filterType);
+        });
+      }
+      const simplified = models.map((m) => ({
+        id: m.id,
+        displayName: m.displayName || m.modelName,
+        modelName: m.modelName,
+        modelType: m.modelType || 'chat',
+        modelTypes: Array.isArray(m.modelTypes) && m.modelTypes.length ? m.modelTypes : [m.modelType || 'chat'],
+        protocol: m.protocol || 'openai',
+        source: m.source || '',
+        status: m.status || 'untested',
+        isDemo: !!m.isDemo
+      }));
+      return sendJson(res, 200, { models: simplified, slotDefs: MODEL_SLOT_DEFS }), true;
+    }
+
+    if (req.method === 'GET' && pathname === '/api/ai/user-profile') {
+      ensureAiDirs();
+      const content = fs.existsSync(AI_PATHS.userMdFile) ? fs.readFileSync(AI_PATHS.userMdFile, 'utf8') : '';
+      return sendJson(res, 200, { path: 'data/ai/USER.md', content }), true;
+    }
+
+    if (req.method === 'PUT' && pathname === '/api/ai/user-profile') {
+      const body = await readJsonBody(req);
+      const content = typeof body?.content === 'string' ? body.content : '';
+      ensureAiDirs();
+      fs.writeFileSync(AI_PATHS.userMdFile, content, 'utf8');
+      bridge.writeAppLog('INFO', 'AI_MEMORY', '更新全局用户画像 USER.md', { length: content.length });
+      return sendJson(res, 200, { ok: true, length: content.length }), true;
+    }
+
+    if (req.method === 'GET' && pathname === '/api/ai/runs') {
+      const limit = Number(urlObj.searchParams.get('limit') || 30);
+      return sendJson(res, 200, { runs: listRecentRuns(limit) }), true;
+    }
+
+    // 主动中止某个运行中的 Run
+    const abortMatch = pathname.match(/^\/api\/ai\/runs\/([^/]+)\/abort$/);
+    if (req.method === 'POST' && abortMatch) {
+      const runId = decodeURIComponent(abortMatch[1]);
+      const ctrl = activeRunControllers.get(runId);
+      if (ctrl) {
+        ctrl.abort();
+        activeRunControllers.delete(runId);
+        return sendJson(res, 200, { ok: true, aborted: true }), true;
+      }
+      return sendJson(res, 200, { ok: true, aborted: false }), true;
+    }
+
+    /* ==================== 2. 提示词管理 CRUD ==================== */
+    if (req.method === 'GET' && pathname === '/api/ai/prompts') {
+      const category = urlObj.searchParams.get('category') || '';
+      const search = urlObj.searchParams.get('search') || '';
+      const prompts = promptStore.listPrompts({ category, search });
+      return sendJson(res, 200, { prompts }), true;
+    }
+
+    if (req.method === 'POST' && pathname === '/api/ai/prompts') {
+      const body = await readJsonBody(req);
+      const created = promptStore.createPrompt(body || {});
+      bridge.writeAppLog('INFO', 'AI_PROMPT', `新增提示词: ${created.title}`, { id: created.id });
+      return sendJson(res, 201, { ok: true, prompt: created }), true;
+    }
+
+    const promptRenderMatch = pathname.match(/^\/api\/ai\/prompts\/([^/]+)\/render$/);
+    if (req.method === 'POST' && promptRenderMatch) {
+      const id = decodeURIComponent(promptRenderMatch[1]);
+      const body = await readJsonBody(req);
+      const result = promptStore.renderPromptById(id, body?.variables || {});
+      return sendJson(res, 200, { ok: true, ...result }), true;
+    }
+
+    const promptIdMatch = pathname.match(/^\/api\/ai\/prompts\/([^/]+)$/);
+    if (promptIdMatch) {
+      const id = decodeURIComponent(promptIdMatch[1]);
+      if (req.method === 'PUT' || req.method === 'PATCH') {
+        const body = await readJsonBody(req);
+        const updated = promptStore.updatePrompt(id, body || {});
+        if (!updated) return sendJson(res, 404, { error: '提示词不存在' }), true;
+        return sendJson(res, 200, { ok: true, prompt: updated }), true;
+      }
+      if (req.method === 'DELETE') {
+        const removed = promptStore.deletePrompt(id);
+        if (!removed) return sendJson(res, 404, { error: '提示词不存在' }), true;
+        return sendJson(res, 200, { ok: true }), true;
+      }
+    }
+
+    /* ==================== 3. 多模态媒体资产与生成接口 ==================== */
+    if (req.method === 'POST' && pathname === '/api/ai/media/upload') {
+      const body = await readJsonBody(req);
+      if (!body || !body.dataUrl) {
+        return sendJson(res, 400, { error: '缺少 dataUrl 载荷' }), true;
+      }
+      const asset = saveAssetFromBase64(body.dataUrl, {
+        filename: body.filename || '',
+        mimeType: body.mimeType || '',
+        sourceType: body.sourceType || 'upload'
+      });
+      return sendJson(res, 201, { ok: true, asset }), true;
+    }
+
+    if (req.method === 'POST' && pathname === '/api/ai/media/image') {
+      const body = await readJsonBody(req);
+      const model = body?.modelId
+        ? bridge.getModelById(body.modelId, { includeSecrets: true })
+        : resolveModelSlot('image', {}, bridge, { includeSecrets: true }).model;
+      const ctx = new RunContext({ triggerType: 'chat', sessionId: body?.sessionId || '', bridge });
+      ctx.start(`生图: ${String(body?.prompt || '').slice(0, 24)}`, { prompt: body?.prompt });
+      try {
+        const node = nodeTypeRegistry.get('llm.image');
+        const resNode = await ctx.executeNode(node, { ...body, modelOverride: model }, 'image_gen');
+        // 若指定了会话，自动将生成的图片追加为助手消息
+        if (body?.sessionId && sessionStore.getSessionMeta(body.sessionId)) {
+          sessionStore.appendMessage(body.sessionId, {
+            role: 'user',
+            content: `[生图请求] ${body.prompt}`
+          });
+          sessionStore.appendMessage(body.sessionId, {
+            role: 'assistant',
+            content: resNode.output.revisedPrompt ? `已生成图片（优化提示词：${resNode.output.revisedPrompt}）` : '已生成图片：',
+            assets: resNode.output.assets,
+            modelId: model?.id || '',
+            modelName: model?.displayName || model?.modelName || '',
+            runId: ctx.runId
+          });
+        }
+        ctx.finish(resNode.output);
+        return sendJson(res, 200, { ok: true, runId: ctx.runId, ...resNode.output }), true;
+      } catch (err) {
+        ctx.fail(err);
+        return sendJson(res, err.code === 'VAULT_LOCKED' ? 423 : 400, { code: err.code || '', error: err.message }), true;
+      }
+    }
+
+    if (req.method === 'POST' && pathname === '/api/ai/media/tts') {
+      try {
+        const body = await readJsonBody(req);
+        const model = body?.modelId
+          ? bridge.getModelById(body.modelId, { includeSecrets: true })
+          : resolveModelSlot('tts', {}, bridge, { includeSecrets: true }).model;
+        const result = await llmClient.generateSpeech(model, body || {}, bridge);
+        return sendJson(res, 200, { ok: true, ...result }), true;
+      } catch (err) {
+        return sendJson(res, err.code === 'VAULT_LOCKED' ? 423 : 400, { code: err.code || '', error: err.message }), true;
+      }
+    }
+
+    if (req.method === 'POST' && pathname === '/api/ai/media/stt') {
+      try {
+        const body = await readJsonBody(req);
+        const model = body?.modelId
+          ? bridge.getModelById(body.modelId, { includeSecrets: true })
+          : resolveModelSlot('stt', {}, bridge, { includeSecrets: true }).model;
+        let assetId = body?.assetId || '';
+        if (!assetId && body?.dataUrl) {
+          const saved = saveAssetFromBase64(body.dataUrl, {
+            filename: body.filename || 'recording.webm',
+            mimeType: body.mimeType || 'audio/webm',
+            sourceType: 'stt_input'
+          });
+          assetId = saved.assetId;
+        }
+        const result = await llmClient.transcribeAudio(model, { assetId, language: body?.language || '' }, bridge);
+        return sendJson(res, 200, { ok: true, assetId, ...result }), true;
+      } catch (err) {
+        return sendJson(res, err.code === 'VAULT_LOCKED' ? 423 : 400, { code: err.code || '', error: err.message }), true;
+      }
+    }
+
+    if (req.method === 'POST' && pathname === '/api/ai/media/video') {
+      try {
+        const body = await readJsonBody(req);
+        const model = body?.modelId
+          ? bridge.getModelById(body.modelId, { includeSecrets: true })
+          : resolveModelSlot('video', {}, bridge, { includeSecrets: true }).model;
+        const job = await llmClient.submitVideoJob(model, body || {}, bridge);
+        return sendJson(res, 200, { ok: true, job }), true;
+      } catch (err) {
+        return sendJson(res, err.code === 'VAULT_LOCKED' ? 423 : 400, { code: err.code || '', error: err.message }), true;
+      }
+    }
+
+    if (req.method === 'GET' && pathname === '/api/ai/media/jobs') {
+      const limit = Number(urlObj.searchParams.get('limit') || 30);
+      return sendJson(res, 200, { jobs: listMediaJobs(limit) }), true;
+    }
+
+    const pollJobMatch = pathname.match(/^\/api\/ai\/media\/jobs\/([^/]+)\/poll$/);
+    if (req.method === 'POST' && pollJobMatch) {
+      const jobId = decodeURIComponent(pollJobMatch[1]);
+      const job = await llmClient.pollVideoJob(jobId, bridge);
+      return sendJson(res, 200, { ok: true, job }), true;
+    }
+
+    const mediaGetMatch = pathname.match(/^\/api\/ai\/media\/([^/]+)$/);
+    if (req.method === 'GET' && mediaGetMatch) {
+      const assetId = decodeURIComponent(mediaGetMatch[1]);
+      serveAssetStream(req, res, assetId);
+      return true;
+    }
+
+    /* ==================== 4. JSONL 分支会话与流式对话 ==================== */
+    if (req.method === 'GET' && pathname === '/api/ai/sessions') {
+      const search = urlObj.searchParams.get('search') || '';
+      const agentId = urlObj.searchParams.get('agentId') || '';
+      return sendJson(res, 200, { sessions: sessionStore.listSessions({ agentId, search }) }), true;
+    }
+
+    if (req.method === 'POST' && pathname === '/api/ai/sessions') {
+      const body = await readJsonBody(req);
+      const session = sessionStore.createSession(body || {});
+      return sendJson(res, 201, { ok: true, session }), true;
+    }
+
+    const sessChatMatch = pathname.match(/^\/api\/ai\/sessions\/([^/]+)\/chat$/);
+    if (req.method === 'POST' && sessChatMatch) {
+      const sessionId = decodeURIComponent(sessChatMatch[1]);
+      const meta = sessionStore.getSessionMeta(sessionId);
+      if (!meta) return sendJson(res, 404, { error: '会话不存在' }), true;
+
+      const body = await readJsonBody(req);
+      const content = String(body?.content || '').trim();
+      const assets = Array.isArray(body?.assets) ? body.assets : [];
+      const regenerateFromNodeId = String(body?.regenerateFromNodeId || '').trim();
+
+      if (!regenerateFromNodeId && !content && assets.length === 0) {
+        return sendJson(res, 400, { error: '消息内容和附件不能同时为空' }), true;
+      }
+
+      // 切换回 SSE 流式响应，实时吐出思考过程与正文片段
+      res.writeHead(200, {
+        'Content-Type': 'text/event-stream; charset=utf-8',
+        'Cache-Control': 'no-cache, no-transform',
+        'Connection': 'keep-alive',
+        'X-Accel-Buffering': 'no'
+      });
+      res.flushHeaders?.();
+      const writeSse = (event, data) => {
+        if (!res.writableEnded) {
+          res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+        }
+      };
+
+      const abortController = new AbortController();
+      req.on('close', () => {
+        if (!res.writableEnded) abortController.abort();
+      });
+
+      const ctx = new RunContext({
+        triggerType: 'chat',
+        agentId: meta.agentId || 'default',
+        sessionId,
+        bridge,
+        abortController
+      });
+      activeRunControllers.set(ctx.runId, abortController);
+
+      try {
+        let userNode = null;
+        let parentForAssistant = '';
+
+        if (regenerateFromNodeId) {
+          // 重新生成：直接在指定用户消息节点下创建新的助手分支
+          parentForAssistant = regenerateFromNodeId;
+        } else {
+          // 正常发送或从历史某节点分叉发送
+          const parentId = body?.parentId !== undefined ? String(body.parentId || '') : meta.activeLeafId;
+          userNode = sessionStore.appendMessage(sessionId, {
+            parentId,
+            role: 'user',
+            content,
+            assets,
+            runId: ctx.runId
+          });
+          parentForAssistant = userNode.id;
+        }
+
+        // 获取截至 parentForAssistant 的上下文链路
+        sessionStore.switchBranch(sessionId, parentForAssistant);
+        const detail = sessionStore.getSessionDetail(sessionId);
+        const historyMessages = detail.activePath;
+
+        // 解析模型：请求单次指定 > 会话绑定 > 全局默认 chat 槽位 > 首个可用演示/对话模型兜底
+        const requestedModelId = String(body?.modelId || meta.modelId || '').trim();
+        let targetModel = requestedModelId
+          ? bridge.getModelById(requestedModelId, { includeSecrets: true })
+          : resolveModelSlot('chat', {}, bridge, { includeSecrets: true }).model;
+
+        if (!targetModel) {
+          const allModels = bridge.getModels({ includeSecrets: true });
+          targetModel = allModels.find((m) => (m.modelTypes || [m.modelType]).includes('chat')) || allModels[0] || null;
+        }
+
+        // 拼接基础系统提示词（包含 USER.md 轻量注入）
+        const userMd = fs.existsSync(AI_PATHS.userMdFile) ? fs.readFileSync(AI_PATHS.userMdFile, 'utf8').trim() : '';
+        const baseSys = [meta.systemPrompt || '你是 OmniDesk 本地个人全能 AI 助手，请使用清晰、准确、简洁的中文回答。'];
+        if (userMd) {
+          baseSys.push(`以下是用户维护的个人画像（USER.md）：\n${userMd.slice(0, 2000)}`);
+        }
+        const systemPrompt = baseSys.join('\n\n');
+
+        ctx.start(content ? content.slice(0, 40) : '重新生成回复', { sessionId, modelId: targetModel?.id || '' });
+        writeSse('meta', {
+          runId: ctx.runId,
+          sessionId,
+          userNode,
+          modelId: targetModel?.id || '',
+          modelName: targetModel?.displayName || targetModel?.modelName || ''
+        });
+
+        const chatNode = nodeTypeRegistry.get('llm.chat');
+        const execResult = await ctx.executeNode(
+          chatNode,
+          {
+            messages: historyMessages,
+            systemPrompt,
+            temperature: body?.temperature ?? 0.7,
+            enableThinking: !!body?.enableThinking,
+            modelOverride: targetModel,
+            onDelta: (delta) => writeSse('delta', delta)
+          },
+          'chat_reply'
+        );
+
+        const assistantNode = sessionStore.appendMessage(sessionId, {
+          parentId: parentForAssistant,
+          role: 'assistant',
+          content: execResult.output.content || '',
+          reasoning: execResult.output.reasoning || '',
+          modelId: targetModel?.id || '',
+          modelName: execResult.output.modelName || targetModel?.displayName || '',
+          usage: execResult.output.usage || null,
+          runId: ctx.runId
+        });
+
+        ctx.finish({ assistantNodeId: assistantNode.id }, execResult.output.usage || {});
+        const updatedDetail = sessionStore.getSessionDetail(sessionId);
+        writeSse('done', {
+          runId: ctx.runId,
+          assistantNode,
+          session: updatedDetail.meta
+        });
+      } catch (err) {
+        ctx.fail(err);
+        writeSse('error', { code: err.code || '', error: err.message || '对话生成失败' });
+      } finally {
+        activeRunControllers.delete(ctx.runId);
+        if (!res.writableEnded) res.end();
+      }
+      return true;
+    }
+
+    const sessBranchMatch = pathname.match(/^\/api\/ai\/sessions\/([^/]+)\/branch$/);
+    if (req.method === 'POST' && sessBranchMatch) {
+      const sessionId = decodeURIComponent(sessBranchMatch[1]);
+      const body = await readJsonBody(req);
+      const detail = sessionStore.switchBranch(sessionId, String(body?.targetNodeId || ''));
+      return sendJson(res, 200, { ok: true, ...detail }), true;
+    }
+
+    const sessExportMatch = pathname.match(/^\/api\/ai\/sessions\/([^/]+)\/export$/);
+    if (req.method === 'GET' && sessExportMatch) {
+      const sessionId = decodeURIComponent(sessExportMatch[1]);
+      const md = sessionStore.exportSessionMarkdown(sessionId);
+      if (md === null) return sendJson(res, 404, { error: '会话不存在' }), true;
+      res.writeHead(200, {
+        'Content-Type': 'text/markdown; charset=utf-8',
+        'Content-Disposition': `attachment; filename="omnidesk-${sessionId}.md"`
+      });
+      res.end(md);
+      return true;
+    }
+
+    const sessIdMatch = pathname.match(/^\/api\/ai\/sessions\/([^/]+)$/);
+    if (sessIdMatch) {
+      const sessionId = decodeURIComponent(sessIdMatch[1]);
+      if (req.method === 'GET') {
+        const detail = sessionStore.getSessionDetail(sessionId);
+        if (!detail) return sendJson(res, 404, { error: '会话不存在' }), true;
+        return sendJson(res, 200, detail), true;
+      }
+      if (req.method === 'PATCH' || req.method === 'PUT') {
+        const body = await readJsonBody(req);
+        const updated = sessionStore.updateSessionMeta(sessionId, body || {});
+        if (!updated) return sendJson(res, 404, { error: '会话不存在' }), true;
+        return sendJson(res, 200, { ok: true, session: updated }), true;
+      }
+      if (req.method === 'DELETE') {
+        const ok = sessionStore.deleteSession(sessionId);
+        if (!ok) return sendJson(res, 404, { error: '会话不存在' }), true;
+        return sendJson(res, 200, { ok: true }), true;
+      }
+    }
+
+    // 未匹配的 /api/ai/* 路径返回 false，交回 1.0 server.js 继续处理既有路由（如 /api/ai/detect-reminder、/api/ai/optimize-memo 等）
+    return false;
+  };
+}
+
+module.exports = {
+  createAiRouter
+};

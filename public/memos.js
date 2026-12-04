@@ -469,6 +469,7 @@
             ${memo.pinned ? '<span class="tag tag-outline expire-soon" style="font-size:10px;">置顶</span>' : ''}
           </div>
           <div class="row" style="gap:4px;">
+            <button type="button" data-maction="ai-analyze" data-mid="${escapeHtml(memo.id)}" class="btn btn-outline btn-xs" title="调用 AI 分析此条随手记正文及附带的图片/附件（提取要点并检测定时提醒）">✨ AI分析</button>
             <button type="button" data-maction="pin" data-mid="${escapeHtml(memo.id)}" class="btn btn-outline btn-xs">${memo.pinned ? '取消置顶' : '置顶'}</button>
             <button type="button" data-maction="edit" data-mid="${escapeHtml(memo.id)}" class="btn btn-outline btn-xs">${isEditing ? '取消编辑' : '编辑'}</button>
             <button type="button" data-maction="copy" data-mid="${escapeHtml(memo.id)}" class="btn btn-outline btn-xs">复制</button>
@@ -555,9 +556,10 @@
     btn.disabled = true;
     btn.textContent = '保存中...';
     try {
+      const savedAttachments = [...mState.draftAttachments];
       const createdMemo = await apiCreateMemo({
         content,
-        attachments: mState.draftAttachments,
+        attachments: savedAttachments,
         date: dateStr
       });
       ta.value = '';
@@ -566,9 +568,11 @@
       renderAllMemosUI();
       toast('已保存到本地随手记', 'success');
 
-      // 若开启了「✨ AI 提醒分析」，后台异步调用 AI 判断是否为定时提醒任务
-      if ($('#memo-ai-remind-toggle')?.checked && content) {
-        analyzeMemoForReminder(content, createdMemo?.id || '');
+      // 若开启了「✨ AI 提醒分析」，后台异步调用 AI 判断是否为定时提醒任务（勾选含附件时连同图片/附件一并分析）
+      const includeAtt = Boolean($('#memo-ai-include-att')?.checked);
+      const remindAttachments = includeAtt ? savedAttachments : [];
+      if ($('#memo-ai-remind-toggle')?.checked && (content || remindAttachments.length > 0)) {
+        analyzeMemoForReminder(content, createdMemo?.id || '', remindAttachments);
       }
     } catch (err) {
       toast(err.message, 'error');
@@ -578,28 +582,63 @@
     }
   }
 
-  // 后台异步调用 AI 分析随手记是否包含定时提醒意图
-  async function analyzeMemoForReminder(content, memoId = '') {
-    try {
-      const res = await fetch('/api/ai/detect-reminder', {
+  // 带加密金库自动解锁重试的随手记 AI 请求封装（当含图片附件且多模态视觉模型被锁定时，直接弹出解锁框并在解锁后自动继续）
+  async function fetchMemoAiWithVaultRetry(url, payload) {
+    const doReq = async () => {
+      const res = await fetch(url, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ text: content })
+        body: JSON.stringify(payload)
       });
       const data = await res.json().catch(() => ({}));
+      return { res, data };
+    };
+    let { res, data } = await doReq();
+    if ((res.status === 423 || data.code === 'VAULT_LOCKED') && typeof window.requestVaultUnlock === 'function') {
+      const ok = await window.requestVaultUnlock(data.error || '随手记包含图片附件，请先解锁一次加密金库以启用多模态视觉模型');
+      if (ok) {
+        ({ res, data } = await doReq());
+      }
+    }
+    return { res, data };
+  }
+
+  // 后台异步调用 AI 分析随手记（及附带图片/附件）是否包含定时提醒意图
+  async function analyzeMemoForReminder(content, memoId = '', attachments = []) {
+    toast(`⏳ AI 提醒分析已启动${attachments.length ? `（含 ${attachments.length} 个附件）` : ''}...`, 'info');
+    try {
+      const { res, data } = await fetchMemoAiWithVaultRetry('/api/ai/detect-reminder', { text: content, attachments });
       if (!res.ok) {
         if (data.error) toast(`AI 提醒分析未完成：${data.error}`, 'warning');
         return;
       }
-      if (data.isReminder && data.remindAt && window.omniReminders?.createFromMemoAi) {
-        const created = await window.omniReminders.createFromMemoAi(data, memoId);
-        if (created) {
-          const timeStr = String(created.remindAt || '').replace('T', ' ');
-          toast(`✨ AI 已识别提醒并自动添加：「${created.title}」(${timeStr})`, 'success');
+      if (data.visionNote) {
+        toast(`⚠ ${data.visionNote}`, 'warning');
+      }
+      const list = Array.isArray(data.reminders) && data.reminders.length
+        ? data.reminders
+        : (data.isReminder && data.remindAt ? [data] : []);
+      if (list.length > 0 && window.omniReminders?.createFromMemoAi) {
+        const createdItems = [];
+        for (const item of list) {
+          const created = await window.omniReminders.createFromMemoAi({ ...item, isReminder: true }, memoId);
+          if (created) createdItems.push(created);
         }
+        if (createdItems.length === 1) {
+          const c = createdItems[0];
+          const timeStr = String(c.remindAt || '').replace('T', ' ');
+          toast(`✨ AI 已识别提醒并自动添加：「${c.title}」(${timeStr})`, 'success');
+        } else if (createdItems.length > 1) {
+          const firstTime = String(createdItems[0].remindAt || '').replace('T', ' ');
+          toast(`✨ AI 批量识别并添加了 ${createdItems.length} 条定时提醒（首条：${createdItems[0].title} · ${firstTime}）`, 'success');
+        }
+      } else {
+        const reason = data.reason ? `（${data.reason}）` : '';
+        toast(`✅ AI 提醒分析完成（${data.modelName || 'AI'} · ${data.ms || 0}ms）：未识别到需要创建的定时提醒${reason}`, 'info');
       }
     } catch (err) {
       console.warn('[Memo AI Reminder Error]', err);
+      toast(`AI 提醒分析异常：${err.message || '请求失败'}`, 'error');
     }
   }
 
@@ -628,30 +667,38 @@
     // 发布与快捷插入
     $('#btn-memo-submit')?.addEventListener('click', submitMemo);
 
-    // AI 模型优化随手记输入（支持部分划选复制、一键替换、撤销替换、追加末尾）
+    // 「含附件/图片分析」开关状态持久化（默认开启）
+    const aiIncAttToggle = $('#memo-ai-include-att');
+    if (aiIncAttToggle) {
+      const savedInc = localStorage.getItem('omnidesk_memo_ai_include_att');
+      aiIncAttToggle.checked = savedInc === null ? true : savedInc === 'true';
+      aiIncAttToggle.addEventListener('change', () => {
+        localStorage.setItem('omnidesk_memo_ai_include_att', String(aiIncAttToggle.checked));
+      });
+    }
+
+    // AI 模型优化随手记输入（支持含附件/图片分析、部分划选复制、一键替换、撤销替换、追加末尾）
     let backupBeforeAiReplace = null;
     $('#btn-memo-ai-opt')?.addEventListener('click', async () => {
       const ta = $('#memo-input');
       const text = (ta?.value || '').trim();
-      if (!text) {
-        toast('请先输入一些随手记文字，再点击 AI 优化', 'error');
+      const includeAtt = Boolean($('#memo-ai-include-att')?.checked);
+      const attachments = includeAtt ? mState.draftAttachments : [];
+      if (!text && attachments.length === 0) {
+        toast('请先输入随手记文字，或上传图片/附件后再点击 AI 优化', 'error');
         ta?.focus();
         return;
       }
       const btn = $('#btn-memo-ai-opt');
       const mode = $('#memo-ai-mode')?.value || 'polish';
       btn.disabled = true;
-      btn.textContent = 'AI 优化中...';
+      btn.textContent = attachments.length ? 'AI 解析附件中...' : 'AI 优化中...';
       try {
-        const res = await fetch('/api/ai/optimize-memo', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ text, mode })
-        });
-        const data = await res.json();
+        const { res, data } = await fetchMemoAiWithVaultRetry('/api/ai/optimize-memo', { text, mode, attachments });
         if (!res.ok) throw new Error(data.error || 'AI 优化失败');
         $('#memo-ai-output').value = data.result || '';
-        $('#memo-ai-result-meta').textContent = `AI 优化建议 (${data.modelName} · ${data.ms}ms) — 可直接划选复制部分内容，或点击替换`;
+        const attHint = attachments.length ? ` · 含 ${attachments.length} 个附件` : '';
+        $('#memo-ai-result-meta').textContent = `AI 优化建议 (${data.modelName}${attHint} · ${data.ms}ms) — 可直接划选复制部分内容，或点击替换`;
         $('#memo-ai-result-box').classList.remove('hidden');
         $('#btn-memo-ai-undo')?.classList.add('hidden');
         backupBeforeAiReplace = null;
@@ -832,6 +879,49 @@
       const { maction, mid } = btn.dataset;
       const memo = mState.items.find(x => x.id === mid);
       if (!memo) return;
+
+      if (maction === 'ai-analyze') {
+        const origText = btn.textContent;
+        btn.disabled = true;
+        btn.textContent = '分析中...';
+        const atts = Array.isArray(memo.attachments) ? memo.attachments : [];
+        // 立即展开顶部 AI 建议区展示实时分析进度，切走软件回来也能一眼看到进度或结果
+        $('#memo-ai-result-meta').textContent = `⏳ 正在调用 AI 分析历史随手记${atts.length ? `（含 ${atts.length} 个附件/图片）` : ''}，请稍候...`;
+        $('#memo-ai-output').value = '正在等待 AI 模型返回分析结果...';
+        $('#memo-ai-result-box').classList.remove('hidden');
+        $('#memo-composer')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        toast(`⏳ 开始 AI 分析历史随手记${atts.length ? `（含 ${atts.length} 个附件）` : ''}...`, 'info');
+        try {
+          const { res, data } = await fetchMemoAiWithVaultRetry('/api/ai/optimize-memo', {
+            text: memo.content || '',
+            mode: 'summary',
+            attachments: atts
+          });
+          if (!res.ok) throw new Error(data.error || 'AI 分析失败');
+          $('#memo-ai-output').value = data.result || '';
+          const attHint = atts.length ? ` · 含 ${atts.length} 个附件` : '';
+          const noteHint = data.visionNote ? ` · ⚠ ${data.visionNote}` : '';
+          $('#memo-ai-result-meta').textContent = `✅ 历史随手记 AI 分析 (${data.modelName}${attHint} · ${data.ms}ms)${noteHint}`;
+          $('#memo-ai-result-box').classList.remove('hidden');
+          // 同时顺便检测是否包含提醒意图
+          if ($('#memo-ai-remind-toggle')?.checked) {
+            analyzeMemoForReminder(memo.content || '', memo.id, atts);
+          }
+          if (data.visionNote) {
+            toast(`⚠ ${data.visionNote}`, 'warning');
+          } else {
+            toast(`AI 已完成正文与附件分析 (${data.modelName} · ${data.ms}ms)`, 'success');
+          }
+        } catch (err) {
+          $('#memo-ai-result-meta').textContent = `❌ AI 分析失败：${err.message}`;
+          $('#memo-ai-output').value = err.message;
+          toast(err.message, 'error');
+        } finally {
+          btn.disabled = false;
+          btn.textContent = origText;
+        }
+        return;
+      }
 
       if (maction === 'pin') {
         await apiUpdateMemo(mid, { pinned: !memo.pinned });

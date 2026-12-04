@@ -155,6 +155,7 @@ const MODEL_TYPE_META = {
   embedding: { key: 'embedding', label: 'Embedding',  endpoint: '/embeddings',           pgMode: 'embedding', canChat: false, allowedModes: ['embedding'] },
   rerank:    { key: 'rerank',    label: 'Rerank',     endpoint: '/rerank',               pgMode: 'rerank',    canChat: false, allowedModes: ['rerank'] },
   image:     { key: 'image',     label: '图片生成',   endpoint: '/images/generations',   pgMode: 'image',     canChat: false, allowedModes: ['image'] },
+  video:     { key: 'video',     label: '视频生成',   endpoint: '/videos/generations',   pgMode: 'image',     canChat: false, allowedModes: [] },
   tts:       { key: 'tts',       label: '语音合成',   endpoint: '/audio/speech',         pgMode: 'tts',       canChat: false, allowedModes: ['tts'] },
   stt:       { key: 'stt',       label: '语音识别',   endpoint: '/audio/transcriptions', pgMode: 'stt',       canChat: false, allowedModes: ['stt'] }
 };
@@ -283,7 +284,7 @@ function resolveProtocol(protocol, baseUrl = '') {
 
 function sanitizeEndpointsMap(raw) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
-  const allowed = new Set(['chat', 'vision', 'completions', 'embedding', 'rerank', 'image', 'tts', 'stt']);
+  const allowed = new Set(['chat', 'vision', 'completions', 'embedding', 'rerank', 'image', 'video', 'tts', 'stt']);
   const out = {};
   for (const [k, v] of Object.entries(raw)) {
     const key = String(k || '').trim().toLowerCase();
@@ -384,16 +385,147 @@ function estimateTokens(text) {
   return Math.max(1, Math.round(cjk * 1.3 + other / 3.8));
 }
 
+// ==================== 全局消息通知中心（持久记录所有弹窗、AI 分析与提醒历史） ====================
+const NOTIF_STORAGE_KEY = 'omnidesk_notif_history_v1';
+let notifHistory = [];
+let notifOnlyAi = false;
+
+function loadNotifHistory() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(NOTIF_STORAGE_KEY) || '[]');
+    notifHistory = Array.isArray(raw) ? raw.slice(0, 100) : [];
+  } catch (_) {
+    notifHistory = [];
+  }
+}
+
+function saveNotifHistory() {
+  try {
+    localStorage.setItem(NOTIF_STORAGE_KEY, JSON.stringify(notifHistory.slice(0, 100)));
+  } catch (_) {}
+}
+
+function updateNotifBadge() {
+  const badge = $('#notif-unread-badge');
+  if (!badge) return;
+  const unread = notifHistory.filter((n) => !n.read).length;
+  if (unread > 0) {
+    badge.textContent = unread > 99 ? '99+' : String(unread);
+    badge.classList.remove('hidden');
+  } else {
+    badge.classList.add('hidden');
+  }
+}
+
+function renderNotifList() {
+  const box = $('#notif-list');
+  if (!box) return;
+  const list = notifOnlyAi
+    ? notifHistory.filter((n) => /AI|提醒|分析|优化|模型|识图/i.test(n.msg || ''))
+    : notifHistory;
+  if (!list.length) {
+    box.innerHTML = `<div class="text-xs text-muted" style="padding:16px; text-align:center;">${notifOnlyAi ? '暂无 AI 与提醒相关记录' : '暂无消息记录'}</div>`;
+    return;
+  }
+  const pad2 = (v) => String(v).padStart(2, '0');
+  box.innerHTML = list
+    .map((n) => {
+      const d = new Date(n.ts || Date.now());
+      const tStr = `${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}`;
+      const typeCls = ['success', 'warning', 'error', 'info'].includes(n.type) ? n.type : 'info';
+      return `
+        <div class="notif-row ${n.read ? '' : 'is-unread'}">
+          <span class="notif-dot ${typeCls}"></span>
+          <div style="min-width:0; flex:1;">
+            <div style="word-break:break-word;">${escapeHtml(n.msg)}</div>
+            <div class="text-xs text-muted mono" style="margin-top:2px;">${tStr}</div>
+          </div>
+        </div>
+      `;
+    })
+    .join('');
+}
+
+function recordNotif(msg, type = 'info', silent = false) {
+  const text = String(msg || '').trim();
+  if (!text) return;
+  const popover = $('#notif-popover');
+  const isOpen = popover && !popover.classList.contains('hidden');
+  notifHistory.unshift({
+    id: 'ntf-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 5),
+    msg: text,
+    type,
+    ts: Date.now(),
+    read: Boolean(isOpen && !document.hidden)
+  });
+  if (notifHistory.length > 100) notifHistory.length = 100;
+  saveNotifHistory();
+  updateNotifBadge();
+  if (isOpen) renderNotifList();
+  if (!silent) {
+    const wrap = $('#toast-container');
+    if (wrap) {
+      const el = document.createElement('div');
+      el.className = `toast ${type}`;
+      el.textContent = text;
+      wrap.appendChild(el);
+      setTimeout(() => {
+        el.style.opacity = '0';
+        setTimeout(() => el.remove(), 250);
+      }, 3200);
+    }
+  }
+}
+
+function initNotifCenter() {
+  loadNotifHistory();
+  updateNotifBadge();
+
+  const btn = $('#btn-notif-center');
+  const popover = $('#notif-popover');
+  btn?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    if (!popover) return;
+    const willOpen = popover.classList.contains('hidden');
+    popover.classList.toggle('hidden');
+    if (willOpen) {
+      renderNotifList();
+      // 打开后延迟标记已读，方便用户先一眼看清哪些是刚刚错过的未读消息
+      setTimeout(() => {
+        notifHistory.forEach((n) => { n.read = true; });
+        saveNotifHistory();
+        updateNotifBadge();
+      }, 600);
+    }
+  });
+
+  $('#btn-notif-filter-ai')?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    notifOnlyAi = !notifOnlyAi;
+    e.currentTarget.dataset.onlyAi = String(notifOnlyAi);
+    e.currentTarget.className = `btn ${notifOnlyAi ? 'btn-primary' : 'btn-outline'} btn-xs`;
+    renderNotifList();
+  });
+
+  $('#btn-notif-clear')?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    notifHistory = [];
+    saveNotifHistory();
+    updateNotifBadge();
+    renderNotifList();
+  });
+
+  document.addEventListener('click', (e) => {
+    if (popover && !popover.classList.contains('hidden') && !$('#notif-center-wrap')?.contains(e.target)) {
+      popover.classList.add('hidden');
+    }
+  });
+}
+
+window.recordNotif = recordNotif;
+
 function toast(msg, type = 'info') {
-  const wrap = $('#toast-container');
-  const el = document.createElement('div');
-  el.className = `toast ${type}`;
-  el.textContent = msg;
-  wrap.appendChild(el);
-  setTimeout(() => {
-    el.style.opacity = '0';
-    setTimeout(() => el.remove(), 250);
-  }, 2600);
+  recordNotif(msg, type, false);
 }
 
 async function copyText(text, label = '内容') {
@@ -4188,6 +4320,7 @@ function bindEvents() {
 
 async function bootstrap() {
   initTheme();
+  initNotifCenter();
   initPrivacyMask();
   bindEvents();
   try {

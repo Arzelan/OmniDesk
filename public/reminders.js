@@ -2,10 +2,15 @@
 // OmniDesk - 定时提醒任务模块（Chrome 系统桌面通知 + 循环调度 + AI 自动创建）
 // =========================================================================
 (function initRemindersModule() {
+  const nowInit = new Date();
   const rState = {
     items: [],
     filter: 'pending', // pending | all | done
     search: '',
+    filterDate: '',    // YYYY-MM-DD（点击日历日期筛选）
+    calYear: nowInit.getFullYear(),
+    calMonth: nowInit.getMonth(), // 0-11
+    selectedIds: new Set(),
     firingIds: new Set()
   };
 
@@ -207,8 +212,24 @@
     const data = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(data.error || '删除提醒失败');
     rState.items = data.items || rState.items.filter(r => r.id !== id);
+    rState.selectedIds.delete(id);
     updateSidebarBadge();
     renderRemindersList();
+  }
+
+  async function apiBatchDeleteReminders(ids) {
+    const res = await fetch('/api/reminders/batch-delete', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ids })
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || '批量删除失败');
+    rState.items = data.items || [];
+    rState.selectedIds.clear();
+    updateSidebarBadge();
+    renderRemindersList();
+    return data.deletedCount || ids.length;
   }
 
   function updateSidebarBadge() {
@@ -218,24 +239,42 @@
     el.textContent = String(pendingCount);
   }
 
-  // ==================== 渲染提醒任务列表 ====================
-  function renderRemindersList() {
-    const listEl = $('#reminders-list');
-    const emptyEl = $('#reminders-empty');
-    if (!listEl || !emptyEl) return;
+  function getDateKeyFromMs(ms) {
+    const d = new Date(ms);
+    if (Number.isNaN(d.getTime())) return '未定日期';
+    return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+  }
 
+  function getHhmmFromMs(ms) {
+    const d = new Date(ms);
+    if (Number.isNaN(d.getTime())) return '--:--';
+    return `${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+  }
+
+  function formatDayHeaderLabel(dateKey) {
+    const m = dateKey.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+    if (!m) return dateKey;
+    const target = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+    const weeks = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
+    const today = new Date();
+    today.setHours(0, 0, 0, 0);
+    const diffDays = Math.round((target.getTime() - today.getTime()) / 86400000);
+    const rel = diffDays === 0 ? '今天' : diffDays === 1 ? '明天' : diffDays === 2 ? '后天' : diffDays === -1 ? '昨天' : diffDays > 0 ? `${diffDays} 天后` : `${Math.abs(diffDays)} 天前`;
+    return `${dateKey} · ${weeks[target.getDay()]} · ${rel}`;
+  }
+
+  function getFilteredReminders() {
     const q = rState.search.trim().toLowerCase();
     const filtered = rState.items.filter(item => {
       if (rState.filter === 'pending' && item.status !== 'pending' && item.status !== 'paused') return false;
       if (rState.filter === 'done' && item.status !== 'done' && item.status !== 'triggered') return false;
+      if (rState.filterDate && getDateKeyFromMs(item.remindAtMs) !== rState.filterDate) return false;
       if (q) {
         const hay = `${item.title} ${item.content || ''} ${item.remindAt || ''}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
     });
-
-    // 待提醒按时间从近到远排序；已完成按创建时间倒序
     filtered.sort((a, b) => {
       const aActive = a.status === 'pending' || a.status === 'paused';
       const bActive = b.status === 'pending' || b.status === 'paused';
@@ -244,6 +283,91 @@
       if (aActive && bActive) return (a.remindAtMs || 0) - (b.remindAtMs || 0);
       return (b.createdAt || 0) - (a.createdAt || 0);
     });
+    return filtered;
+  }
+
+  function syncSelectionToolbar(filtered) {
+    const validIds = new Set(rState.items.map(r => r.id));
+    for (const id of Array.from(rState.selectedIds)) {
+      if (!validIds.has(id)) rState.selectedIds.delete(id);
+    }
+    const selCount = rState.selectedIds.size;
+    const delBtn = $('#btn-rem-batch-delete');
+    const countEl = $('#rem-selected-count');
+    if (countEl) countEl.textContent = String(selCount);
+    if (delBtn) delBtn.classList.toggle('hidden', selCount === 0);
+
+    const selAllBtn = $('#btn-rem-select-all');
+    if (selAllBtn) {
+      const allSelected = filtered.length > 0 && filtered.every(r => rState.selectedIds.has(r.id));
+      selAllBtn.textContent = allSelected ? '取消全选' : '全选当前';
+    }
+
+    const datePill = $('#rem-date-filter-pill');
+    if (datePill) {
+      if (rState.filterDate) {
+        datePill.textContent = `📅 ${rState.filterDate} ✕`;
+        datePill.classList.remove('hidden');
+      } else {
+        datePill.classList.add('hidden');
+      }
+    }
+  }
+
+  function renderReminderCalendar() {
+    const grid = $('#rem-cal-grid');
+    const titleEl = $('#rem-cal-title');
+    if (!grid || !titleEl) return;
+
+    const y = rState.calYear;
+    const m = rState.calMonth;
+    titleEl.textContent = `${y} 年 ${m + 1} 月`;
+
+    // 统计每天提醒数量（按当前状态过滤条件统计）
+    const dayCounts = new Map();
+    for (const item of rState.items) {
+      if (rState.filter === 'pending' && item.status !== 'pending' && item.status !== 'paused') continue;
+      if (rState.filter === 'done' && item.status !== 'done' && item.status !== 'triggered') continue;
+      const dk = getDateKeyFromMs(item.remindAtMs);
+      dayCounts.set(dk, (dayCounts.get(dk) || 0) + 1);
+    }
+
+    const firstDay = new Date(y, m, 1).getDay();
+    const daysInMonth = new Date(y, m + 1, 0).getDate();
+    const todayKey = getDateKeyFromMs(Date.now());
+
+    const cells = [];
+    for (let i = 0; i < firstDay; i++) {
+      cells.push('<button type="button" class="rem-cal-cell" disabled></button>');
+    }
+    for (let d = 1; d <= daysInMonth; d++) {
+      const dk = `${y}-${pad2(m + 1)}-${pad2(d)}`;
+      const cnt = dayCounts.get(dk) || 0;
+      const cls = [
+        'rem-cal-cell',
+        dk === todayKey ? 'is-today' : '',
+        cnt > 0 ? 'has-items' : '',
+        rState.filterDate === dk ? 'is-active' : ''
+      ].filter(Boolean).join(' ');
+      cells.push(
+        `<button type="button" class="${cls}" data-rem-cal-date="${dk}" title="${dk}${cnt ? ` · ${cnt} 条提醒` : ''}">
+          <span>${d}</span>
+          ${cnt > 0 ? `<span class="rem-cal-count">${cnt}条</span>` : ''}
+        </button>`
+      );
+    }
+    grid.innerHTML = cells.join('');
+  }
+
+  // ==================== 渲染按日分组时间线 + 日历表 ====================
+  function renderRemindersList() {
+    const listEl = $('#reminders-list');
+    const emptyEl = $('#reminders-empty');
+    if (!listEl || !emptyEl) return;
+
+    renderReminderCalendar();
+    const filtered = getFilteredReminders();
+    syncSelectionToolbar(filtered);
 
     if (!filtered.length) {
       listEl.innerHTML = '';
@@ -252,39 +376,69 @@
     }
     emptyEl.classList.add('hidden');
 
-    listEl.innerHTML = filtered.map(item => {
-      const isPending = item.status === 'pending';
-      const isPaused = item.status === 'paused';
-      const isDone = item.status === 'done' || item.status === 'triggered';
-      const statusText = isPending ? formatCountdown(item.remindAtMs)
-        : isPaused ? '已暂停'
-        : item.status === 'triggered' ? '已提醒' : '已完成';
-      const dotCls = isPending ? 'dot-online' : isPaused ? 'dot-checking' : 'dot-idle';
-      const repeatLabel = REPEAT_LABELS[item.repeat] || '仅一次';
+    // 按日期分组聚合
+    const groups = new Map();
+    for (const item of filtered) {
+      const dk = getDateKeyFromMs(item.remindAtMs);
+      if (!groups.has(dk)) groups.set(dk, []);
+      groups.get(dk).push(item);
+    }
+
+    listEl.innerHTML = Array.from(groups.entries()).map(([dateKey, items]) => {
+      const allDaySelected = items.every(it => rState.selectedIds.has(it.id));
+      const itemsHtml = items.map(item => {
+        const isPending = item.status === 'pending';
+        const isPaused = item.status === 'paused';
+        const isDone = item.status === 'done' || item.status === 'triggered';
+        const isSel = rState.selectedIds.has(item.id);
+        const statusText = isPending ? formatCountdown(item.remindAtMs)
+          : isPaused ? '已暂停'
+          : item.status === 'triggered' ? '已提醒' : '已完成';
+        const dotCls = isPending ? 'dot-online' : isPaused ? 'dot-checking' : 'dot-idle';
+        const repeatLabel = REPEAT_LABELS[item.repeat] || '仅一次';
+
+        return `
+          <article class="card reminder-card rem-tl-card ${isDone ? 'is-done' : ''} ${isSel ? 'is-selected' : ''}" data-rem-id="${escapeHtml(item.id)}">
+            <label style="display:flex; align-items:center; padding-top:4px; cursor:pointer;">
+              <input type="checkbox" data-rem-select="${escapeHtml(item.id)}" ${isSel ? 'checked' : ''} />
+            </label>
+            <div class="rem-time-col mono">
+              <span class="rem-time-hhmm">${escapeHtml(getHhmmFromMs(item.remindAtMs))}</span>
+              <span style="font-size:10px; color:var(--muted);">${escapeHtml(repeatLabel)}</span>
+            </div>
+            <div class="row-between" style="align-items:flex-start; gap:10px; flex-wrap:wrap; flex:1; min-width:0;">
+              <div class="col" style="gap:4px; flex:1; min-width:200px;">
+                <div class="row" style="gap:6px; flex-wrap:wrap; align-items:center;">
+                  <span class="fw-600" style="font-size:14px; ${isDone ? 'text-decoration:line-through; opacity:0.65;' : ''}">${escapeHtml(item.title)}</span>
+                  <span class="status-pill"><span class="dot ${dotCls}"></span><span>${escapeHtml(statusText)}</span></span>
+                  ${item.source === 'memo-ai' ? '<span class="provider-protocol-badge">✨ AI识别</span>' : ''}
+                </div>
+                ${item.content ? `<div class="text-xs text-muted" style="line-height:1.5;">${escapeHtml(item.content)}</div>` : ''}
+              </div>
+              <div class="row" style="gap:4px; flex-shrink:0; flex-wrap:wrap;">
+                ${isPending ? `<button type="button" data-raction="snooze" data-rid="${escapeHtml(item.id)}" class="btn btn-outline btn-xs" title="延后 10 分钟">+10分</button>` : ''}
+                ${isPending ? `<button type="button" data-raction="pause" data-rid="${escapeHtml(item.id)}" class="btn btn-outline btn-xs">暂停</button>` : ''}
+                ${isPaused ? `<button type="button" data-raction="resume" data-rid="${escapeHtml(item.id)}" class="btn btn-secondary btn-xs">恢复</button>` : ''}
+                ${!isDone ? `<button type="button" data-raction="done" data-rid="${escapeHtml(item.id)}" class="btn btn-secondary btn-xs">完成</button>` : ''}
+                <button type="button" data-raction="edit" data-rid="${escapeHtml(item.id)}" class="btn btn-outline btn-xs">编辑</button>
+                <button type="button" data-raction="delete" data-rid="${escapeHtml(item.id)}" class="btn btn-ghost-danger btn-xs">删</button>
+              </div>
+            </div>
+          </article>
+        `;
+      }).join('');
 
       return `
-        <article class="card reminder-card ${isDone ? 'is-done' : ''}" data-rem-id="${escapeHtml(item.id)}">
-          <div class="row-between" style="align-items:flex-start; gap:10px; flex-wrap:wrap;">
-            <div class="col" style="gap:5px; flex:1; min-width:220px;">
-              <div class="row" style="gap:8px; flex-wrap:wrap; align-items:center;">
-                <span class="fw-600" style="font-size:14.5px; ${isDone ? 'text-decoration:line-through; opacity:0.65;' : ''}">${escapeHtml(item.title)}</span>
-                <span class="status-pill"><span class="dot ${dotCls}"></span><span>${escapeHtml(statusText)}</span></span>
-                <span class="tag">${escapeHtml(repeatLabel)}</span>
-                ${item.source === 'memo-ai' ? '<span class="provider-protocol-badge">✨ AI 随手记识别</span>' : '<span class="tag tag-outline">手动创建</span>'}
-              </div>
-              <div class="text-xs mono text-muted">⏰ 提醒时间：${escapeHtml(formatDisplayDateTime(item.remindAtMs))}</div>
-              ${item.content ? `<div class="text-xs" style="color:var(--text); opacity:0.88; line-height:1.55;">${escapeHtml(item.content)}</div>` : ''}
-            </div>
-            <div class="row" style="gap:6px; flex-shrink:0; flex-wrap:wrap;">
-              ${isPending ? `<button type="button" data-raction="snooze" data-rid="${escapeHtml(item.id)}" class="btn btn-outline btn-xs" title="延后 10 分钟">+10 分钟</button>` : ''}
-              ${isPending ? `<button type="button" data-raction="pause" data-rid="${escapeHtml(item.id)}" class="btn btn-outline btn-xs">暂停</button>` : ''}
-              ${isPaused ? `<button type="button" data-raction="resume" data-rid="${escapeHtml(item.id)}" class="btn btn-secondary btn-xs">恢复</button>` : ''}
-              ${!isDone ? `<button type="button" data-raction="done" data-rid="${escapeHtml(item.id)}" class="btn btn-secondary btn-xs">完成</button>` : ''}
-              <button type="button" data-raction="edit" data-rid="${escapeHtml(item.id)}" class="btn btn-outline btn-xs">编辑</button>
-              <button type="button" data-raction="delete" data-rid="${escapeHtml(item.id)}" class="btn btn-ghost-danger btn-xs">删除</button>
-            </div>
+        <div class="rem-day-group">
+          <div class="rem-day-header">
+            <label class="row" style="gap:8px; cursor:pointer; font-weight:600;">
+              <input type="checkbox" data-rem-day-select="${escapeHtml(dateKey)}" ${allDaySelected ? 'checked' : ''} />
+              <span>📅 ${escapeHtml(formatDayHeaderLabel(dateKey))}</span>
+            </label>
+            <span class="badge-count">${items.length} 条</span>
           </div>
-        </article>
+          <div class="rem-day-items">${itemsHtml}</div>
+        </div>
       `;
     }).join('');
   }
@@ -405,6 +559,81 @@
       }
     });
 
+    // 勾选单条 / 全选本日
+    $('#reminders-list')?.addEventListener('change', (e) => {
+      const singleCb = e.target.closest('input[data-rem-select]');
+      if (singleCb) {
+        const id = singleCb.dataset.remSelect;
+        if (singleCb.checked) rState.selectedIds.add(id);
+        else rState.selectedIds.delete(id);
+        renderRemindersList();
+        return;
+      }
+      const dayCb = e.target.closest('input[data-rem-day-select]');
+      if (dayCb) {
+        const dk = dayCb.dataset.remDaySelect;
+        const filtered = getFilteredReminders().filter(it => getDateKeyFromMs(it.remindAtMs) === dk);
+        for (const it of filtered) {
+          if (dayCb.checked) rState.selectedIds.add(it.id);
+          else rState.selectedIds.delete(it.id);
+        }
+        renderRemindersList();
+      }
+    });
+
+    // 全选当前视图 & 批量删除
+    $('#btn-rem-select-all')?.addEventListener('click', () => {
+      const filtered = getFilteredReminders();
+      const allSelected = filtered.length > 0 && filtered.every(r => rState.selectedIds.has(r.id));
+      for (const r of filtered) {
+        if (allSelected) rState.selectedIds.delete(r.id);
+        else rState.selectedIds.add(r.id);
+      }
+      renderRemindersList();
+    });
+
+    $('#btn-rem-batch-delete')?.addEventListener('click', async () => {
+      const ids = Array.from(rState.selectedIds);
+      if (!ids.length) return;
+      if (!confirm(`确定批量删除已选中的 ${ids.length} 条定时提醒吗？`)) return;
+      try {
+        const cnt = await apiBatchDeleteReminders(ids);
+        toast(`已批量删除 ${cnt} 条定时提醒`, 'success');
+      } catch (err) {
+        toast(err.message, 'error');
+      }
+    });
+
+    // 日历翻月 / 回今天 / 点击日期筛选
+    $('#btn-rem-cal-prev')?.addEventListener('click', () => {
+      rState.calMonth--;
+      if (rState.calMonth < 0) { rState.calMonth = 11; rState.calYear--; }
+      renderReminderCalendar();
+    });
+    $('#btn-rem-cal-next')?.addEventListener('click', () => {
+      rState.calMonth++;
+      if (rState.calMonth > 11) { rState.calMonth = 0; rState.calYear++; }
+      renderReminderCalendar();
+    });
+    $('#btn-rem-cal-today')?.addEventListener('click', () => {
+      const now = new Date();
+      rState.calYear = now.getFullYear();
+      rState.calMonth = now.getMonth();
+      rState.filterDate = '';
+      renderRemindersList();
+    });
+    $('#rem-cal-grid')?.addEventListener('click', (e) => {
+      const cell = e.target.closest('button[data-rem-cal-date]');
+      if (!cell) return;
+      const dk = cell.dataset.remCalDate;
+      rState.filterDate = rState.filterDate === dk ? '' : dk;
+      renderRemindersList();
+    });
+    $('#rem-date-filter-pill')?.addEventListener('click', () => {
+      rState.filterDate = '';
+      renderRemindersList();
+    });
+
     $('#reminders-list')?.addEventListener('click', async (e) => {
       const btn = e.target.closest('button[data-raction]');
       if (!btn) return;
@@ -452,7 +681,12 @@
   window.omniReminders = {
     refresh: apiFetchReminders,
     createFromMemoAi: async (aiData, sourceMemoId = '') => {
-      if (!aiData || !aiData.isReminder || !aiData.remindAt) return null;
+      if (!aiData || aiData.isReminder === false || !aiData.remindAt) return null;
+      // 防止重复点击 AI 分析时创建完全相同的重复提醒
+      const dup = rState.items.find(
+        (r) => r.status === 'pending' && r.remindAt === aiData.remindAt && r.title === (aiData.title || '随手记提醒')
+      );
+      if (dup) return dup;
       const created = await apiCreateReminder({
         title: aiData.title || '随手记提醒',
         content: aiData.content || '',

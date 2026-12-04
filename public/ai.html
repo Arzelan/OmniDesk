@@ -1,0 +1,303 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>OmniDesk AI 工作台 2.0</title>
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+  <link rel="icon" type="image/x-icon" href="/favicon.ico" />
+  <link rel="stylesheet" href="/styles.css" />
+  <link rel="stylesheet" href="/ai/ai.css" />
+</head>
+<body class="ai-body">
+  <!-- ==================== 顶部沉浸式导航 ==================== -->
+  <header class="ai-topbar">
+    <div class="ai-brand">
+      <a href="/" class="btn btn-outline btn-xs" title="返回 OmniDesk 1.0 资产工作台" style="text-decoration:none;">← 1.0 工作台</a>
+      <img src="/favicon.svg" alt="OmniDesk" width="26" height="26" style="border-radius:7px;" />
+      <span class="ai-brand-title">OmniDesk AI 工作台</span>
+      <span class="ai-version-pill">v2.0 · Phase 1</span>
+    </div>
+
+    <nav class="ai-nav-tabs" id="ai-nav-tabs" aria-label="AI 工作台视图切换">
+      <button type="button" class="ai-nav-btn" data-view="chat" data-active="true">多模态对话</button>
+      <button type="button" class="ai-nav-btn" data-view="prompts" data-active="false">提示词库</button>
+      <button type="button" class="ai-nav-btn" data-view="slots" data-active="false">模型槽位与底座</button>
+      <button type="button" class="ai-nav-btn" data-view="agents" data-active="false">小助手 & 灵魂</button>
+      <button type="button" class="ai-nav-btn" data-view="mcp" data-active="false">MCP & 工具</button>
+      <button type="button" class="ai-nav-btn" data-view="memory" data-active="false">记忆 & Skill</button>
+    </nav>
+
+    <div class="ai-topbar-right">
+      <button type="button" id="btn-ai-vault" class="ai-vault-pill hidden" title="管理 1.0 加密金库锁定/解锁状态">
+        <span id="ai-vault-text">🔒 金库已锁定</span>
+      </button>
+      <span class="ai-sse-pill" id="ai-sse-pill" title="实时事件总线连接状态">
+        <span class="ai-sse-dot" id="ai-sse-dot"></span>
+        <span id="ai-sse-text">连接中...</span>
+      </span>
+      <button type="button" id="btn-toggle-inspector" class="btn btn-outline btn-xs" title="展开/收起右侧检视面板">右侧面板</button>
+      <button type="button" id="btn-ai-theme" class="btn btn-outline btn-xs" title="切换深色/浅色主题">🌓 主题</button>
+    </div>
+  </header>
+
+  <!-- ==================== 三栏沉浸式主体 ==================== -->
+  <div class="ai-shell" id="ai-shell">
+    <!-- 左栏：会话历史与小助手 -->
+    <aside class="ai-left-pane">
+      <div class="ai-pane-header">
+        <span>对话历史</span>
+        <button type="button" class="btn btn-primary btn-xs" id="btn-new-session">+ 新对话</button>
+      </div>
+      <div style="padding:8px 10px 4px;">
+        <input id="session-search" type="text" placeholder="搜索历史会话..." style="width:100%; font-size:12px; padding:6px 9px;" />
+      </div>
+      <div class="ai-pane-body" id="session-list" style="padding-top:6px;">
+        <div class="text-xs text-muted">加载会话列表...</div>
+      </div>
+      <div class="ai-pane-footer">
+        <div id="left-footer-info">正在检测 2.0 底座状态...</div>
+      </div>
+    </aside>
+
+    <!-- 中央主工作区 -->
+    <main class="ai-center-pane">
+      <!-- ==================== 视图 1：多模态对话工作台 ==================== -->
+      <section class="ai-view ai-view-chat" data-view="chat" data-active="true">
+        <div class="chat-header-bar">
+          <div class="row" style="gap:10px; min-width:0;">
+            <strong id="chat-session-title" class="truncate" style="font-size:15px;">新对话</strong>
+            <select id="chat-model-select" style="width:auto; max-width:240px; font-size:12px; padding:4px 8px;"></select>
+            <label class="row text-xs text-muted" style="cursor:pointer; gap:4px; white-space:nowrap;">
+              <input id="chat-thinking-toggle" type="checkbox" checked /> 思考过程
+            </label>
+          </div>
+          <div class="row" style="gap:6px; flex-shrink:0;">
+            <button type="button" class="btn btn-outline btn-xs" id="btn-toggle-img-drawer">🎨 生图</button>
+            <button type="button" class="btn btn-outline btn-xs" id="btn-toggle-vid-drawer">🎬 生视频</button>
+            <button type="button" class="btn btn-outline btn-xs" id="btn-chat-export">⬇ 导出 MD</button>
+          </div>
+        </div>
+
+        <!-- 生图快捷抽屉 -->
+        <div id="chat-img-drawer" class="chat-drawer hidden">
+          <div class="row" style="gap:8px; flex-wrap:wrap;">
+            <input id="img-gen-prompt" type="text" placeholder="输入生图提示词（将使用全局「图片生成」槽位模型）..." style="flex:1; min-width:220px;" />
+            <select id="img-gen-size" style="width:auto;">
+              <option value="1024x1024">1024×1024</option>
+              <option value="1792x1024">1792×1024 (横屏)</option>
+              <option value="1024x1792">1024×1792 (竖屏)</option>
+            </select>
+            <button type="button" class="btn btn-primary btn-xs" id="btn-run-img-gen">开始生成</button>
+          </div>
+        </div>
+
+        <!-- 异步生视频任务抽屉 -->
+        <div id="chat-vid-drawer" class="chat-drawer hidden">
+          <div class="row" style="gap:8px; flex-wrap:wrap; margin-bottom:10px;">
+            <input id="vid-gen-prompt" type="text" placeholder="输入视频生成提示词（将使用全局「视频生成」槽位提交异步任务）..." style="flex:1; min-width:220px;" />
+            <select id="vid-gen-ratio" style="width:auto;">
+              <option value="16:9">16:9</option>
+              <option value="9:16">9:16</option>
+              <option value="1:1">1:1</option>
+            </select>
+            <button type="button" class="btn btn-primary btn-xs" id="btn-run-vid-gen">提交任务</button>
+          </div>
+          <div id="video-jobs-list" class="col" style="gap:8px; max-height:240px; overflow-y:auto;"></div>
+        </div>
+
+        <!-- 消息流区域 -->
+        <div class="chat-messages" id="chat-messages"></div>
+
+        <!-- 底部输入编排区 -->
+        <div class="chat-composer-wrap">
+          <div id="chat-slash-popup" class="slash-popup hidden"></div>
+          <div id="chat-pending-assets" class="pending-assets-bar hidden"></div>
+          <textarea id="chat-input" class="chat-textarea" rows="3" placeholder="输入消息... （Enter 发送，Shift+Enter 换行，输入 / 呼出提示词模板，Ctrl+V 粘贴图片）"></textarea>
+          <div class="chat-composer-actions">
+            <div class="row" style="gap:6px;">
+              <label class="btn btn-outline btn-xs" style="cursor:pointer;">
+                📎 附件/图片
+                <input id="chat-file-input" type="file" multiple accept="image/*,audio/*,.txt,.md,.json,.pdf" class="hidden" />
+              </label>
+              <button type="button" class="btn btn-outline btn-xs" id="btn-chat-stt">🎙 语音</button>
+              <span class="text-xs text-muted">输入 <code>/</code> 快捷套用提示词</span>
+            </div>
+            <div class="row" style="gap:6px;">
+              <button type="button" class="btn btn-outline btn-xs hidden" id="btn-chat-stop" style="color:var(--error); border-color:var(--error);">⏹ 停止生成</button>
+              <button type="button" class="btn btn-primary btn-xs" id="btn-chat-send">发送 ↵</button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ==================== 视图 2：提示词管理中心 ==================== -->
+      <section class="ai-view" data-view="prompts" data-active="false">
+        <div class="ai-card">
+          <div class="ai-card-header">
+            <div>
+              <h2 class="ai-card-title">提示词管理库</h2>
+              <div class="ai-card-sub">支持 <code>{{变量}}</code> 自动识别（兼容 3.0 画布点路径语法）、版本自动快照与对话输入框 <code>/指令</code> 快捷呼出。</div>
+            </div>
+            <button type="button" class="btn btn-primary btn-xs" id="btn-new-prompt">+ 新建提示词</button>
+          </div>
+          <div class="row" style="gap:8px; margin-bottom:14px;">
+            <input id="prompt-search" type="text" placeholder="搜索标题、/指令、标签或内容..." style="flex:1;" />
+            <select id="prompt-category-filter" style="width:auto;">
+              <option value="all">全部分类</option>
+            </select>
+          </div>
+
+          <!-- 新建 / 编辑提示词面板 -->
+          <div id="prompt-editor-card" class="slot-item hidden" style="margin-bottom:14px; padding:14px;">
+            <div class="slot-item-head" style="margin-bottom:6px;">
+              <strong id="prompt-editor-title">新建提示词</strong>
+              <button type="button" class="btn btn-outline btn-xs" id="btn-cancel-prompt">取消</button>
+            </div>
+            <div class="form-grid-2" style="gap:8px; margin-bottom:8px;">
+              <input id="pf-title" type="text" placeholder="提示词标题 *" />
+              <input id="pf-slash" type="text" class="mono" placeholder="快捷斜杠指令（可选，如 review）" />
+              <input id="pf-category" type="text" placeholder="分类（如 开发工程 / 阅读写作）" />
+              <input id="pf-tags" type="text" placeholder="标签（逗号分隔）" />
+            </div>
+            <input id="pf-desc" type="text" placeholder="简短描述（可选）" style="margin-bottom:8px;" />
+            <textarea id="pf-content" class="ai-md-editor" style="min-height:140px;" placeholder="提示词正文，可用 {{变量名}} 占位..."></textarea>
+            <div id="pf-versions-box" class="hidden" style="margin-top:10px;">
+              <div class="text-xs fw-600 text-muted" style="margin-bottom:6px;">历史版本快照</div>
+              <div id="pf-versions-list" class="col" style="gap:6px; max-height:150px; overflow-y:auto;"></div>
+            </div>
+            <div class="row" style="justify-content:flex-end; margin-top:10px;">
+              <button type="button" class="btn btn-primary btn-xs" id="btn-save-prompt">保存提示词</button>
+            </div>
+          </div>
+
+          <div id="prompts-grid" class="prompts-grid"></div>
+        </div>
+      </section>
+
+      <!-- ==================== 视图 3：全局模型槽位与系统底座 ==================== -->
+      <section class="ai-view" data-view="slots" data-active="false">
+        <div id="slots-vault-banner" class="ai-vault-banner hidden">
+          <div style="min-width:0;">
+            <strong>🔒 1.0 加密金库当前处于锁定状态</strong>
+            <div class="text-xs text-muted" style="margin-top:2px;">已加密模型的 API Key 与 Base URL 均处于密文保护中，虽然可以预设槽位，但发起真实对话/生图/语音调用前需先解锁金库。</div>
+          </div>
+          <button type="button" class="btn btn-primary btn-xs" id="btn-banner-unlock-vault" style="flex-shrink:0;">立即解锁金库</button>
+        </div>
+
+        <div class="ai-card">
+          <div class="ai-card-header">
+            <div>
+              <h2 class="ai-card-title">全局默认多模态模型槽位</h2>
+              <div class="ai-card-sub">直接从 1.0「模型管理」中按能力类型选择绑定；后续每个小助手均可在自身配置中独立覆盖任意槽位。</div>
+            </div>
+            <div class="row" style="gap:8px;">
+              <a href="/" class="btn btn-outline btn-xs" style="text-decoration:none;">去 1.0 管理模型</a>
+              <button type="button" class="btn btn-primary btn-xs" id="btn-save-slots">保存槽位配置</button>
+            </div>
+          </div>
+          <div id="model-slots-grid" class="slot-grid">
+            <div class="text-muted text-xs">正在加载 1.0 模型库与槽位配置...</div>
+          </div>
+        </div>
+
+        <div class="ai-card">
+          <div class="ai-card-header">
+            <div>
+              <h2 class="ai-card-title">2.0 演进路线与 3.0 画布预留状态</h2>
+              <div class="ai-card-sub">当前已注册 <span id="registered-nodes-count">0</span> 个标准 RunnableNode（3.0 画布可直接编排）。</div>
+            </div>
+          </div>
+          <div class="col" style="gap:8px;">
+            <div class="ai-roadmap-item"><span><strong>Phase 0</strong> · 工程底座（SSE 总线 / Node 22 SQLite FTS5 / 模型槽位 / 三栏骨架）</span><span class="badge-count" style="background:var(--success); color:#fff;">已完成</span></div>
+            <div class="ai-roadmap-item"><span><strong>Phase 1</strong> · 统一多模态 LLM 对话（流式/图/视频/TTS/STT）+ 分支会话 + 提示词库</span><span class="badge-count" style="background:var(--success); color:#fff;">已完成</span></div>
+            <div class="ai-roadmap-item"><span><strong>Phase 2</strong> · 小助手配置 &amp; SOUL.md + MCP Host + 统一工具总线 + 1.0 数据联动</span><span class="badge-count">下一阶段</span></div>
+            <div class="ai-roadmap-item"><span><strong>Phase 3</strong> · 本地目录工作区引擎（类 Claude Code / Codex + Diff 审批与快照回滚）</span><span class="badge-count">待开发</span></div>
+            <div class="ai-roadmap-item"><span><strong>Phase 4</strong> · File-First 双轨记忆（MEMORY.md + FTS5/向量）+ Skill 渐进加载</span><span class="badge-count">待开发</span></div>
+            <div class="ai-roadmap-item"><span><strong>Phase 5</strong> · 后台反思 Curator + 自主 Skill 沉淀 + Heartbeat 主动沟通通知</span><span class="badge-count">待开发</span></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 视图 4：小助手 & 灵魂（Phase 2） -->
+      <section class="ai-view" data-view="agents" data-active="false">
+        <div class="ai-card">
+          <h2 class="ai-card-title">小助手与灵魂配置（Phase 2 即将上线）</h2>
+          <p class="text-muted text-xs">每个小助手独立管理 SOUL.md、专属 9 大模型槽位覆盖、MCP/工具/Skill 白名单与授权工作区目录。</p>
+        </div>
+      </section>
+
+      <!-- 视图 5：MCP & 工具（Phase 2） -->
+      <section class="ai-view" data-view="mcp" data-active="false">
+        <div class="ai-card">
+          <h2 class="ai-card-title">MCP 与统一工具总线（Phase 2 即将上线）</h2>
+          <p class="text-muted text-xs">基于官方 MCP SDK，支持 stdio / Streamable HTTP / SSE 接入、自定义 HTTP/脚本工具以及 1.0 个人数据只读联动工具。</p>
+        </div>
+      </section>
+
+      <!-- 视图 6：记忆 & Skill（USER.md 现已可编辑） -->
+      <section class="ai-view" data-view="memory" data-active="false">
+        <div class="ai-card">
+          <div class="ai-card-header">
+            <div>
+              <h2 class="ai-card-title">全局用户画像（data/ai/USER.md）</h2>
+              <div class="ai-card-sub">File-First 认知核心文件之一，所有对话与小助手启动时均会自动参考，支持纯文本直接编辑与落盘。</div>
+            </div>
+            <button type="button" class="btn btn-primary btn-xs" id="btn-save-user-md">保存 USER.md</button>
+          </div>
+          <textarea id="user-md-editor" class="ai-md-editor" placeholder="加载中..."></textarea>
+        </div>
+      </section>
+    </main>
+
+    <!-- 右栏：运行态检视器 -->
+    <aside class="ai-right-pane">
+      <div class="ai-pane-header">
+        <span>运行时检视器</span>
+        <button type="button" class="btn btn-outline btn-xs" id="btn-refresh-status">刷新</button>
+      </div>
+      <div class="ai-pane-body">
+        <div class="ai-stat-grid" id="inspector-stats">
+          <div class="ai-stat-box"><div class="ai-stat-val" id="stat-node">-</div><div class="ai-stat-lbl">Node 运行时</div></div>
+          <div class="ai-stat-box"><div class="ai-stat-val" id="stat-fts5">-</div><div class="ai-stat-lbl">SQLite FTS5</div></div>
+          <div class="ai-stat-box"><div class="ai-stat-val" id="stat-models">-</div><div class="ai-stat-lbl">1.0 可用模型</div></div>
+          <div class="ai-stat-box"><div class="ai-stat-val" id="stat-runs">-</div><div class="ai-stat-lbl">累计 Runs</div></div>
+        </div>
+
+        <div class="ai-stat-box">
+          <div style="font-weight:600; font-size:12px; margin-bottom:6px;">加密金库与代理</div>
+          <div class="text-xs text-muted" id="inspector-vault-proxy">加载中...</div>
+        </div>
+
+        <div>
+          <div style="font-weight:600; font-size:12px; margin-bottom:6px;">SSE 实时事件流</div>
+          <div class="ai-event-log mono" id="inspector-event-log">
+            <div class="text-muted">等待事件...</div>
+          </div>
+        </div>
+      </div>
+    </aside>
+  </div>
+
+  <!-- ==================== 内置 1.0 加密金库解锁弹窗 ==================== -->
+  <div id="ai-vault-modal" class="ai-modal-backdrop hidden">
+    <div class="ai-modal-card">
+      <div class="ai-card-header" style="margin-bottom:8px;">
+        <div>
+          <h3 class="ai-card-title">🔐 解锁 OmniDesk 加密金库</h3>
+          <div class="ai-card-sub" id="ai-vault-modal-reason">输入 1.0 加密金库主密码，解锁后 2.0 即可解密调用真实模型 API Key。</div>
+        </div>
+      </div>
+      <input id="ai-vault-pwd" type="password" placeholder="请输入金库主密码..." autocomplete="current-password" style="width:100%; margin-bottom:8px;" />
+      <div id="ai-vault-err" class="text-xs hidden" style="color:var(--error); margin-bottom:8px;"></div>
+      <div class="row" style="justify-content:flex-end; gap:8px;">
+        <button type="button" class="btn btn-outline btn-xs" id="btn-vault-cancel">取消</button>
+        <button type="button" class="btn btn-primary btn-xs" id="btn-vault-confirm">验证并解锁</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="ai-toast" id="ai-toast"></div>
+  <script type="module" src="/ai/app.js"></script>
+</body>
+</html>
