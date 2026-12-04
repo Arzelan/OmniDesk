@@ -16,7 +16,7 @@
       <a href="/" class="btn btn-outline btn-xs" title="返回 OmniDesk 1.0 资产工作台" style="text-decoration:none;">← 1.0 工作台</a>
       <img src="/favicon.svg" alt="OmniDesk" width="26" height="26" style="border-radius:7px;" />
       <span class="ai-brand-title">OmniDesk AI 工作台</span>
-      <span class="ai-version-pill">v2.0 · Phase 1</span>
+      <span class="ai-version-pill">v2.0 · Phase 2</span>
     </div>
 
     <nav class="ai-nav-tabs" id="ai-nav-tabs" aria-label="AI 工作台视图切换">
@@ -65,9 +65,10 @@
       <!-- ==================== 视图 1：多模态对话工作台 ==================== -->
       <section class="ai-view ai-view-chat" data-view="chat" data-active="true">
         <div class="chat-header-bar">
-          <div class="row" style="gap:10px; min-width:0;">
-            <strong id="chat-session-title" class="truncate" style="font-size:15px;">新对话</strong>
-            <select id="chat-model-select" style="width:auto; max-width:240px; font-size:12px; padding:4px 8px;"></select>
+          <div class="row" style="gap:8px; min-width:0; flex-wrap:wrap;">
+            <strong id="chat-session-title" class="truncate" style="font-size:15px; max-width:200px;">新对话</strong>
+            <select id="chat-agent-select" style="width:auto; max-width:190px; font-size:12px; padding:4px 8px;" title="选择当前会话使用的小助手与灵魂"></select>
+            <select id="chat-model-select" style="width:auto; max-width:210px; font-size:12px; padding:4px 8px;" title="覆盖当前会话的对话模型"></select>
             <label class="row text-xs text-muted" style="cursor:pointer; gap:4px; white-space:nowrap;">
               <input id="chat-thinking-toggle" type="checkbox" checked /> 思考过程
             </label>
@@ -211,27 +212,111 @@
           <div class="col" style="gap:8px;">
             <div class="ai-roadmap-item"><span><strong>Phase 0</strong> · 工程底座（SSE 总线 / Node 22 SQLite FTS5 / 模型槽位 / 三栏骨架）</span><span class="badge-count" style="background:var(--success); color:#fff;">已完成</span></div>
             <div class="ai-roadmap-item"><span><strong>Phase 1</strong> · 统一多模态 LLM 对话（流式/图/视频/TTS/STT）+ 分支会话 + 提示词库</span><span class="badge-count" style="background:var(--success); color:#fff;">已完成</span></div>
-            <div class="ai-roadmap-item"><span><strong>Phase 2</strong> · 小助手配置 &amp; SOUL.md + MCP Host + 统一工具总线 + 1.0 数据联动</span><span class="badge-count">下一阶段</span></div>
-            <div class="ai-roadmap-item"><span><strong>Phase 3</strong> · 本地目录工作区引擎（类 Claude Code / Codex + Diff 审批与快照回滚）</span><span class="badge-count">待开发</span></div>
+            <div class="ai-roadmap-item"><span><strong>Phase 2</strong> · 小助手配置 &amp; SOUL.md + MCP Host + 统一工具总线 + 1.0 数据联动</span><span class="badge-count" style="background:var(--success); color:#fff;">已完成</span></div>
+            <div class="ai-roadmap-item"><span><strong>Phase 3</strong> · 本地目录工作区引擎（类 Claude Code / Codex + Diff 审批与快照回滚）</span><span class="badge-count">下一阶段</span></div>
             <div class="ai-roadmap-item"><span><strong>Phase 4</strong> · File-First 双轨记忆（MEMORY.md + FTS5/向量）+ Skill 渐进加载</span><span class="badge-count">待开发</span></div>
             <div class="ai-roadmap-item"><span><strong>Phase 5</strong> · 后台反思 Curator + 自主 Skill 沉淀 + Heartbeat 主动沟通通知</span><span class="badge-count">待开发</span></div>
           </div>
         </div>
       </section>
 
-      <!-- 视图 4：小助手 & 灵魂（Phase 2） -->
+      <!-- ==================== 视图 4：小助手 & 灵魂配置 ==================== -->
       <section class="ai-view" data-view="agents" data-active="false">
-        <div class="ai-card">
-          <h2 class="ai-card-title">小助手与灵魂配置（Phase 2 即将上线）</h2>
-          <p class="text-muted text-xs">每个小助手独立管理 SOUL.md、专属 9 大模型槽位覆盖、MCP/工具/Skill 白名单与授权工作区目录。</p>
+        <div class="agents-layout">
+          <div class="ai-card" style="padding:14px;">
+            <div class="row-between" style="margin-bottom:10px;">
+              <strong style="font-size:14px;">小助手列表</strong>
+              <button type="button" class="btn btn-primary btn-xs" id="btn-new-agent">+ 新建</button>
+            </div>
+            <div id="agents-list" class="col" style="gap:6px;"></div>
+          </div>
+          <div class="ai-card" id="agent-editor-wrap" style="padding:18px;">
+            <div class="text-muted text-xs">正在加载小助手配置...</div>
+          </div>
         </div>
       </section>
 
-      <!-- 视图 5：MCP & 工具（Phase 2） -->
+      <!-- ==================== 视图 5：MCP & 统一工具总线 ==================== -->
       <section class="ai-view" data-view="mcp" data-active="false">
         <div class="ai-card">
-          <h2 class="ai-card-title">MCP 与统一工具总线（Phase 2 即将上线）</h2>
-          <p class="text-muted text-xs">基于官方 MCP SDK，支持 stdio / Streamable HTTP / SSE 接入、自定义 HTTP/脚本工具以及 1.0 个人数据只读联动工具。</p>
+          <div class="ai-card-header">
+            <div>
+              <h2 class="ai-card-title">MCP 服务管理（官方 @modelcontextprotocol/sdk）</h2>
+              <div class="ai-card-sub">支持本地 stdio 子进程、Streamable HTTP 与 SSE；兼容一键导入 Claude Desktop / Cursor 的标准 mcpServers JSON。</div>
+            </div>
+            <div class="row" style="gap:6px;">
+              <button type="button" class="btn btn-outline btn-xs" id="btn-toggle-mcp-import">📋 导入 JSON</button>
+              <button type="button" class="btn btn-primary btn-xs" id="btn-toggle-mcp-form">+ 新增 MCP</button>
+            </div>
+          </div>
+
+          <div id="mcp-add-form" class="slot-item hidden" style="margin-bottom:12px; gap:8px;">
+            <div class="form-grid-2" style="gap:8px;">
+              <input id="mcp-f-name" type="text" placeholder="服务名称 *（如 filesystem / github）" />
+              <select id="mcp-f-transport">
+                <option value="stdio">stdio（本地子进程命令）</option>
+                <option value="streamable_http">Streamable HTTP（远程）</option>
+                <option value="sse">SSE（远程）</option>
+              </select>
+            </div>
+            <div id="mcp-f-stdio-row" class="form-grid-2" style="gap:8px;">
+              <input id="mcp-f-cmd" type="text" class="mono" placeholder="启动命令 *（如 npx / node / uvx）" />
+              <input id="mcp-f-args" type="text" class="mono" placeholder="命令参数（空格分隔，如 -y @modelcontextprotocol/server-memory）" />
+            </div>
+            <div id="mcp-f-http-row" class="hidden">
+              <input id="mcp-f-url" type="text" class="mono" placeholder="远程 MCP 服务 URL *（如 https://.../mcp）" style="width:100%;" />
+            </div>
+            <div class="row" style="gap:8px;">
+              <input id="mcp-f-desc" type="text" placeholder="简介（可选）" style="flex:1;" />
+              <button type="button" class="btn btn-primary btn-xs" id="btn-mcp-save">保存配置</button>
+            </div>
+          </div>
+
+          <div id="mcp-import-box" class="slot-item hidden" style="margin-bottom:12px; gap:8px;">
+            <textarea id="mcp-import-json" class="ai-md-editor" style="min-height:110px;" placeholder='粘贴标准 JSON，例如：{"mcpServers": {"memory": {"command": "npx", "args": ["-y", "@modelcontextprotocol/server-memory"]}}}'></textarea>
+            <div class="row" style="justify-content:flex-end;">
+              <button type="button" class="btn btn-primary btn-xs" id="btn-mcp-import-run">一键导入</button>
+            </div>
+          </div>
+
+          <div id="mcp-servers-list" class="col" style="gap:8px;"></div>
+        </div>
+
+        <div class="ai-card">
+          <div class="ai-card-header">
+            <div>
+              <h2 class="ai-card-title">统一工具总线（1.0 联动工具 + 自定义工具 + MCP 工具）</h2>
+              <div class="ai-card-sub">内置 1.0 随手记/提醒/物品/订阅只读联动工具；支持注册自定义 HTTP API 或本地脚本工具，均可直接在线试跑。</div>
+            </div>
+            <button type="button" class="btn btn-primary btn-xs" id="btn-toggle-custom-tool-form">+ 新增自定义工具</button>
+          </div>
+
+          <div id="custom-tool-form" class="slot-item hidden" style="margin-bottom:12px; gap:8px;">
+            <div class="form-grid-2" style="gap:8px;">
+              <input id="ct-name" type="text" class="mono" placeholder="工具名 *（英文字母/下划线，如 query_weather）" />
+              <select id="ct-kind">
+                <option value="http">HTTP / Webhook 请求工具</option>
+                <option value="script">本地命令行脚本工具</option>
+              </select>
+            </div>
+            <input id="ct-desc" type="text" placeholder="给 AI 看的工具用途说明 *" />
+            <div id="ct-http-fields" class="col" style="gap:6px;">
+              <div class="row" style="gap:8px;">
+                <select id="ct-method" style="width:96px;"><option>GET</option><option>POST</option><option>PUT</option></select>
+                <input id="ct-url" type="text" class="mono" placeholder="URL 模板（支持 {{param}} 变量）" style="flex:1;" />
+              </div>
+              <input id="ct-body" type="text" class="mono" placeholder="请求体模板（可选，JSON 字符串）" />
+            </div>
+            <div id="ct-script-fields" class="hidden">
+              <input id="ct-cmd" type="text" class="mono" placeholder="命令模板（如 powershell -Command Get-Date）" style="width:100%;" />
+            </div>
+            <div class="row" style="justify-content:flex-end;">
+              <button type="button" class="btn btn-primary btn-xs" id="btn-ct-save">注册工具</button>
+            </div>
+          </div>
+
+          <pre id="tool-test-output" class="prompt-preview mono hidden" style="margin-bottom:12px; max-height:200px;"></pre>
+          <div id="tools-registry-list" class="slot-grid"></div>
         </div>
       </section>
 

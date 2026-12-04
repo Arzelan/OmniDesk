@@ -1,0 +1,455 @@
+/**
+ * OmniDesk 2.0 统一工具总线（Tool Registry）
+ * 统一汇聚三类工具并归一化为标准 OpenAI Function Calling Schema：
+ * 1. 内置 1.0 个人资产只读联动工具（随手记、提醒、物品、订阅、当前时间）
+ * 2. 用户自定义工具（HTTP/Webhook 工具 & 本地脚本工具，存放在 data/ai/custom-tools.json）
+ * 3. 已连接的 MCP Server 工具（经由 mcpManager 动态发现与路由）
+ */
+
+const crypto = require('crypto');
+const { exec } = require('child_process');
+const { AI_PATHS, ensureAiDirs, readJsonSafe, writeJsonAtomic } = require('../core/paths');
+const { renderTemplate, nodeTypeRegistry } = require('../core/runnable');
+const { mcpManager } = require('../mcp/manager');
+
+/* ==================== 1. 内置工具定义（含 1.0 个人数据只读联动） ==================== */
+function createBuiltinTools(bridge) {
+  return [
+    {
+      name: 'omnidesk_current_time',
+      source: 'builtin',
+      category: '系统基础',
+      permissionLevel: 'L0',
+      description: '获取用户电脑当前的精确本地日期、星期与时间',
+      inputSchema: { type: 'object', properties: {} },
+      async execute() {
+        const now = new Date();
+        const weeks = ['星期日', '星期一', '星期二', '星期三', '星期四', '星期五', '星期六'];
+        const pad = (n) => String(n).padStart(2, '0');
+        return {
+          localDate: `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`,
+          localTime: `${pad(now.getHours())}:${pad(now.getMinutes())}:${pad(now.getSeconds())}`,
+          weekday: weeks[now.getDay()],
+          iso: now.toISOString()
+        };
+      }
+    },
+    {
+      name: 'omnidesk_search_memos',
+      source: 'builtin',
+      category: '1.0 数据联动',
+      permissionLevel: 'L0',
+      description: '只读检索 OmniDesk 1.0 随手记（Memos），支持按关键词、#标签或日期筛选最近记录',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          query: { type: 'string', description: '搜索关键词（可选）' },
+          tag: { type: 'string', description: '按标签筛选，如 工作（可选）' },
+          limit: { type: 'number', description: '返回最大条数，默认 10' }
+        }
+      },
+      async execute(args = {}) {
+        const snap = bridge?.getLegacyDataSnapshot?.() || {};
+        let list = Array.isArray(snap.memos) ? snap.memos : [];
+        const q = String(args.query || '').trim().toLowerCase();
+        const tag = String(args.tag || '').replace(/^#/, '').trim().toLowerCase();
+        if (q) {
+          list = list.filter((m) =>
+            String(m.content || '').toLowerCase().includes(q) ||
+            (Array.isArray(m.tags) && m.tags.some((t) => String(t).toLowerCase().includes(q)))
+          );
+        }
+        if (tag) {
+          list = list.filter((m) => Array.isArray(m.tags) && m.tags.some((t) => String(t).toLowerCase().includes(tag)));
+        }
+        const limit = Math.max(1, Math.min(30, Number(args.limit) || 10));
+        return {
+          totalMatched: list.length,
+          items: list.slice(0, limit).map((m) => ({
+            id: m.id,
+            date: m.date,
+            pinned: !!m.pinned,
+            tags: m.tags || [],
+            content: String(m.content || '').slice(0, 600),
+            attachmentsCount: Array.isArray(m.attachments) ? m.attachments.length : 0
+          }))
+        };
+      }
+    },
+    {
+      name: 'omnidesk_list_reminders',
+      source: 'builtin',
+      category: '1.0 数据联动',
+      permissionLevel: 'L0',
+      description: '只读查询 OmniDesk 1.0 定时提醒任务列表，默认返回待提醒（pending）任务',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          status: { type: 'string', enum: ['pending', 'all', 'done'], description: '筛选状态，默认 pending' },
+          limit: { type: 'number', description: '最大条数，默认 20' }
+        }
+      },
+      async execute(args = {}) {
+        const snap = bridge?.getLegacyDataSnapshot?.() || {};
+        let list = Array.isArray(snap.reminders) ? snap.reminders : [];
+        const st = String(args.status || 'pending');
+        if (st === 'pending') list = list.filter((r) => r.status === 'pending' || r.status === 'paused');
+        else if (st === 'done') list = list.filter((r) => r.status === 'done' || r.status === 'triggered');
+        list.sort((a, b) => (a.remindAtMs || 0) - (b.remindAtMs || 0));
+        const limit = Math.max(1, Math.min(50, Number(args.limit) || 20));
+        return {
+          totalMatched: list.length,
+          items: list.slice(0, limit).map((r) => ({
+            id: r.id,
+            title: r.title,
+            remindAt: r.remindAt,
+            repeat: r.repeat || 'none',
+            status: r.status,
+            content: r.content || ''
+          }))
+        };
+      }
+    },
+    {
+      name: 'omnidesk_list_assets',
+      source: 'builtin',
+      category: '1.0 数据联动',
+      permissionLevel: 'L0',
+      description: '只读查询 OmniDesk 1.0 物品购买展台记录（名称、分类、价格、购买日期、专属待办）',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          query: { type: 'string', description: '按物品名称或分类筛选（可选）' }
+        }
+      },
+      async execute(args = {}) {
+        const snap = bridge?.getLegacyDataSnapshot?.() || {};
+        let list = Array.isArray(snap.assets) ? snap.assets : [];
+        const q = String(args.query || '').trim().toLowerCase();
+        if (q) {
+          list = list.filter((a) =>
+            String(a.name || '').toLowerCase().includes(q) ||
+            String(a.category || '').toLowerCase().includes(q)
+          );
+        }
+        return {
+          total: list.length,
+          items: list.slice(0, 30).map((a) => ({
+            id: a.id,
+            name: a.name,
+            category: a.category || '',
+            price: a.price,
+            purchaseDate: a.purchaseDate || '',
+            location: a.location || '',
+            todos: a.todos || []
+          }))
+        };
+      }
+    },
+    {
+      name: 'omnidesk_list_subscriptions',
+      source: 'builtin',
+      category: '1.0 数据联动',
+      permissionLevel: 'L0',
+      description: '只读查询 OmniDesk 1.0 软件订阅与 VPN 订阅到期概况（已严格脱敏账号密码）',
+      inputSchema: { type: 'object', properties: {} },
+      async execute() {
+        const snap = bridge?.getLegacyDataSnapshot?.() || {};
+        const software = (Array.isArray(snap.softwareSubs) ? snap.softwareSubs : []).map((s) => ({
+          name: s.name,
+          billingType: s.billingType,
+          price: s.price,
+          currency: s.currency || 'CNY',
+          expireDate: s.expireDate || '',
+          autoRenew: !!s.autoRenew
+        }));
+        const vpn = (Array.isArray(snap.vpnSubs) ? snap.vpnSubs : []).map((v) => ({
+          airport: v.airportName || v.name,
+          plan: v.planName || '',
+          price: v.price,
+          expireDate: v.expireDate || ''
+        }));
+        return { softwareCount: software.length, vpnCount: vpn.length, software, vpn };
+      }
+    }
+  ];
+}
+
+/* ==================== 2. 用户自定义工具 CRUD ==================== */
+function listCustomTools() {
+  ensureAiDirs();
+  const list = readJsonSafe(AI_PATHS.customToolsFile, []);
+  return Array.isArray(list) ? list : [];
+}
+
+function saveCustomTools(list) {
+  ensureAiDirs();
+  writeJsonAtomic(AI_PATHS.customToolsFile, Array.isArray(list) ? list : []);
+}
+
+function sanitizeToolName(name) {
+  return String(name || '')
+    .trim()
+    .replace(/[^a-zA-Z0-9_-]/g, '_')
+    .slice(0, 64);
+}
+
+function createCustomTool(payload = {}) {
+  const name = sanitizeToolName(payload.name);
+  if (!name) throw new Error('工具标识名 (name) 不能为空，仅支持字母/数字/下划线');
+  const kind = payload.kind === 'script' ? 'script' : 'http';
+
+  const list = listCustomTools();
+  if (list.some((t) => t.name === name)) {
+    throw new Error(`已存在同名自定义工具: ${name}`);
+  }
+
+  let inputSchema = { type: 'object', properties: {} };
+  if (payload.inputSchema) {
+    inputSchema = typeof payload.inputSchema === 'string'
+      ? JSON.parse(payload.inputSchema)
+      : payload.inputSchema;
+  }
+
+  const now = Date.now();
+  const item = {
+    id: 'tool-' + now.toString(36) + '-' + crypto.randomBytes(2).toString('hex'),
+    name,
+    displayName: String(payload.displayName || name).trim(),
+    description: String(payload.description || '').trim() || `自定义 ${kind} 工具`,
+    kind, // 'http' | 'script'
+    permissionLevel: kind === 'script' ? 'L2' : 'L1',
+    enabled: payload.enabled !== false,
+    inputSchema,
+    // HTTP 配置
+    method: String(payload.method || 'GET').toUpperCase(),
+    urlTemplate: String(payload.urlTemplate || '').trim(),
+    headers: payload.headers && typeof payload.headers === 'object' ? payload.headers : {},
+    bodyTemplate: String(payload.bodyTemplate || ''),
+    // Script 配置
+    commandTemplate: String(payload.commandTemplate || '').trim(),
+    timeoutMs: Math.max(1000, Math.min(60000, Number(payload.timeoutMs) || 15000)),
+    createdAt: now,
+    updatedAt: now
+  };
+
+  list.push(item);
+  saveCustomTools(list);
+  return item;
+}
+
+function updateCustomTool(id, patch = {}) {
+  const list = listCustomTools();
+  const idx = list.findIndex((t) => t.id === id);
+  if (idx < 0) return null;
+  const cur = list[idx];
+
+  let nextSchema = cur.inputSchema;
+  if (patch.inputSchema !== undefined) {
+    nextSchema = typeof patch.inputSchema === 'string' ? JSON.parse(patch.inputSchema) : patch.inputSchema;
+  }
+
+  const updated = {
+    ...cur,
+    displayName: patch.displayName !== undefined ? String(patch.displayName).trim() : cur.displayName,
+    description: patch.description !== undefined ? String(patch.description).trim() : cur.description,
+    enabled: patch.enabled !== undefined ? Boolean(patch.enabled) : cur.enabled,
+    inputSchema: nextSchema,
+    method: patch.method !== undefined ? String(patch.method).toUpperCase() : cur.method,
+    urlTemplate: patch.urlTemplate !== undefined ? String(patch.urlTemplate).trim() : cur.urlTemplate,
+    headers: patch.headers !== undefined && typeof patch.headers === 'object' ? patch.headers : cur.headers,
+    bodyTemplate: patch.bodyTemplate !== undefined ? String(patch.bodyTemplate) : cur.bodyTemplate,
+    commandTemplate: patch.commandTemplate !== undefined ? String(patch.commandTemplate).trim() : cur.commandTemplate,
+    timeoutMs: patch.timeoutMs !== undefined ? Math.max(1000, Math.min(60000, Number(patch.timeoutMs) || 15000)) : cur.timeoutMs,
+    updatedAt: Date.now()
+  };
+  list[idx] = updated;
+  saveCustomTools(list);
+  return updated;
+}
+
+function deleteCustomTool(id) {
+  const list = listCustomTools();
+  const next = list.filter((t) => t.id !== id);
+  if (next.length === list.length) return false;
+  saveCustomTools(next);
+  return true;
+}
+
+async function executeCustomTool(tool, args = {}) {
+  if (tool.kind === 'http') {
+    const targetUrl = renderTemplate(tool.urlTemplate, args);
+    if (!targetUrl || !/^https?:\/\//i.test(targetUrl)) {
+      throw new Error(`无效的 HTTP 工具地址: ${targetUrl}`);
+    }
+    const method = tool.method || 'GET';
+    const headers = {};
+    for (const [k, v] of Object.entries(tool.headers || {})) {
+      headers[k] = renderTemplate(String(v), args);
+    }
+    const fetchOpts = { method, headers };
+    if (method !== 'GET' && method !== 'HEAD' && tool.bodyTemplate) {
+      fetchOpts.body = renderTemplate(tool.bodyTemplate, args);
+      if (!headers['Content-Type'] && !headers['content-type']) {
+        headers['Content-Type'] = 'application/json';
+      }
+    }
+    const ac = new AbortController();
+    const timer = setTimeout(() => ac.abort(), tool.timeoutMs || 15000);
+    try {
+      const resp = await fetch(targetUrl, { ...fetchOpts, signal: ac.signal });
+      const text = await resp.text();
+      return {
+        status: resp.status,
+        ok: resp.ok,
+        body: text.length > 6000 ? text.slice(0, 6000) + '\n...(已截断)' : text
+      };
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  // Script 工具执行
+  const cmd = renderTemplate(tool.commandTemplate, args);
+  if (!cmd) throw new Error('脚本命令为空');
+  return new Promise((resolve, reject) => {
+    exec(cmd, { timeout: tool.timeoutMs || 15000, maxBuffer: 2 * 1024 * 1024 }, (err, stdout, stderr) => {
+      if (err && err.killed) {
+        return reject(new Error(`脚本执行超时 (${tool.timeoutMs || 15000}ms)`));
+      }
+      resolve({
+        exitCode: err ? (err.code || 1) : 0,
+        stdout: String(stdout || '').slice(0, 6000),
+        stderr: String(stderr || '').slice(0, 2000)
+      });
+    });
+  });
+}
+
+/* ==================== 3. 统一工具总线查询与执行 ==================== */
+function listAllTools(bridge, filter = {}) {
+  const builtins = createBuiltinTools(bridge).map((t) => ({
+    name: t.name,
+    displayName: t.name,
+    source: 'builtin',
+    category: t.category,
+    permissionLevel: t.permissionLevel,
+    description: t.description,
+    inputSchema: t.inputSchema,
+    enabled: true
+  }));
+
+  const customs = listCustomTools().map((t) => ({
+    id: t.id,
+    name: t.name,
+    displayName: t.displayName || t.name,
+    source: 'custom',
+    kind: t.kind,
+    category: t.kind === 'script' ? '自定义脚本' : '自定义 HTTP',
+    permissionLevel: t.permissionLevel,
+    description: t.description,
+    inputSchema: t.inputSchema,
+    enabled: t.enabled !== false,
+    rawConfig: t
+  }));
+
+  const mcpTools = mcpManager.getActiveMcpTools(filter.enabledMcpServers || null).map((t) => ({
+    name: t.fullName,
+    displayName: `${t.serverName} / ${t.toolName}`,
+    source: 'mcp',
+    serverId: t.serverId,
+    serverName: t.serverName,
+    mcpToolName: t.toolName,
+    category: `MCP · ${t.serverName}`,
+    permissionLevel: 'L1',
+    description: t.description,
+    inputSchema: t.inputSchema,
+    enabled: true
+  }));
+
+  let all = [...builtins, ...customs, ...mcpTools];
+
+  if (filter.onlyEnabled) {
+    all = all.filter((t) => t.enabled);
+  }
+  if (Array.isArray(filter.enabledTools) && !filter.enabledTools.includes('*')) {
+    const allowSet = new Set(filter.enabledTools);
+    all = all.filter((t) => t.source === 'mcp' || allowSet.has(t.name));
+  }
+  return all;
+}
+
+/**
+ * 转换为 OpenAI Function Calling 的 tools 数组
+ */
+function toOpenAiTools(toolList) {
+  return toolList.map((t) => ({
+    type: 'function',
+    function: {
+      name: t.name,
+      description: t.description || t.name,
+      parameters: t.inputSchema && typeof t.inputSchema === 'object'
+        ? t.inputSchema
+        : { type: 'object', properties: {} }
+    }
+  }));
+}
+
+/**
+ * 执行任意已注册工具（内置 / 自定义 / MCP）
+ */
+async function executeToolByName(toolName, args, bridge) {
+  const builtins = createBuiltinTools(bridge);
+  const builtin = builtins.find((b) => b.name === toolName);
+  if (builtin) {
+    return builtin.execute(args || {});
+  }
+
+  const custom = listCustomTools().find((c) => c.name === toolName);
+  if (custom) {
+    if (custom.enabled === false) throw new Error(`工具 [${toolName}] 已被禁用`);
+    return executeCustomTool(custom, args || {});
+  }
+
+  const mcpTools = mcpManager.getActiveMcpTools(null);
+  const mcpTool = mcpTools.find((m) => m.fullName === toolName);
+  if (mcpTool) {
+    return mcpManager.callTool(mcpTool.serverId, mcpTool.toolName, args || {});
+  }
+
+  throw new Error(`未找到可执行的工具: ${toolName}`);
+}
+
+// 注册为标准 RunnableNode，供 3.0 画布工作流直接编排任意工具调用
+nodeTypeRegistry.register({
+  type: 'tool.call',
+  category: 'tools',
+  name: '工具 / MCP 调用',
+  description: '调用统一工具总线中的任意内置工具、自定义工具或 MCP 工具',
+  inputSchema: {
+    type: 'object',
+    properties: {
+      toolName: { type: 'string' },
+      arguments: { type: 'object' }
+    },
+    required: ['toolName']
+  },
+  outputSchema: {
+    type: 'object',
+    properties: { result: {} }
+  },
+  async execute(input, ctx) {
+    const result = await executeToolByName(input.toolName, input.arguments || {}, ctx.bridge);
+    return { output: result };
+  }
+});
+
+module.exports = {
+  listCustomTools,
+  createCustomTool,
+  updateCustomTool,
+  deleteCustomTool,
+  listAllTools,
+  toOpenAiTools,
+  executeToolByName
+};

@@ -11,5 +11,7 @@
     "start": "node server.js",
     "daemon": "node server.js --daemon"
   },
-  "dependencies": {}
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2"
+  }
 }

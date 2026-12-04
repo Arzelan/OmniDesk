@@ -9,7 +9,7 @@
 import { $, $$, escapeHtml, fetchJson, showToast, fileToDataUrl } from './api.js';
 import { renderMarkdown } from './markdown.js';
 
-export function createChatModule({ getModels, getPrompts, onSwitchToChat, onRunsChanged, onRequestVaultUnlock }) {
+export function createChatModule({ getModels, getPrompts, getAgents, onSwitchToChat, onRunsChanged, onRequestVaultUnlock }) {
   const state = {
     sessions: [],
     currentSessionId: '',
@@ -63,10 +63,11 @@ export function createChatModule({ getModels, getPrompts, onSwitchToChat, onRuns
       .join('');
   }
 
-  async function createNewSession() {
+  async function createNewSession(agentId = '') {
+    const chosenAgentId = agentId || $('#chat-agent-select')?.value || 'default';
     const res = await fetchJson('/api/ai/sessions', {
       method: 'POST',
-      body: JSON.stringify({ title: '新对话' })
+      body: JSON.stringify({ title: '新对话', agentId: chosenAgentId })
     });
     await loadSessions(false);
     await selectSession(res.session.id);
@@ -79,8 +80,21 @@ export function createChatModule({ getModels, getPrompts, onSwitchToChat, onRuns
     const detail = await fetchJson(`/api/ai/sessions/${encodeURIComponent(sessionId)}`);
     state.currentDetail = detail;
     $('#chat-session-title').textContent = detail.meta?.title || '新对话';
+    syncChatAgentSelect();
     syncChatModelSelect();
     renderMessages();
+  }
+
+  function syncChatAgentSelect() {
+    const sel = $('#chat-agent-select');
+    if (!sel) return;
+    const agents = typeof getAgents === 'function' ? getAgents() : [];
+    const curAgentId = state.currentDetail?.meta?.agentId || 'default';
+    sel.innerHTML = agents.length
+      ? agents
+          .map((a) => `<option value="${escapeHtml(a.id)}"${a.id === curAgentId ? ' selected' : ''}>${escapeHtml(a.avatar || '🤖')} ${escapeHtml(a.name)}</option>`)
+          .join('')
+      : '<option value="default">✨ 默认全能助手</option>';
   }
 
   function syncChatModelSelect() {
@@ -151,6 +165,22 @@ export function createChatModule({ getModels, getPrompts, onSwitchToChat, onRuns
               </span>`
             : '';
 
+        const toolCalls = Array.isArray(m.meta?.toolCalls) ? m.meta.toolCalls : [];
+        const toolsHtml = toolCalls.length
+          ? `<div class="msg-tools-wrap">${toolCalls
+              .map(
+                (tc) => `
+              <details class="msg-tool-card">
+                <summary>🔧 工具调用：<code>${escapeHtml(tc.toolName)}</code> · ${tc.status === 'failed' ? '❌ 失败' : `✅ ${tc.durationMs || 0}ms`}</summary>
+                <div class="text-xs text-muted" style="margin-top:4px;">参数：</div>
+                <pre class="msg-tool-pre mono">${escapeHtml(JSON.stringify(tc.arguments || {}, null, 2))}</pre>
+                <div class="text-xs text-muted" style="margin-top:4px;">结果：</div>
+                <pre class="msg-tool-pre mono">${escapeHtml(tc.error || tc.resultPreview || '')}</pre>
+              </details>`
+              )
+              .join('')}</div>`
+          : '';
+
         const reasoningHtml = m.reasoning
           ? `<details class="msg-thinking"><summary>💭 思考过程（${m.reasoning.length} 字）</summary><div class="msg-thinking-body">${escapeHtml(m.reasoning)}</div></details>`
           : '';
@@ -178,6 +208,7 @@ export function createChatModule({ getModels, getPrompts, onSwitchToChat, onRuns
               ${usageHtml}
             </div>
             ${reasoningHtml}
+            ${toolsHtml}
             ${contentHtml}
             ${renderAssetsHtml(m.assets)}
             <div class="msg-actions">${actionsHtml}</div>
@@ -231,6 +262,7 @@ export function createChatModule({ getModels, getPrompts, onSwitchToChat, onRuns
     streamBubble.innerHTML = `
       <div class="msg-head"><span class="msg-role" id="stream-model-name">AI 思考中...</span></div>
       <details class="msg-thinking hidden" open id="stream-thinking-wrap"><summary>💭 思考过程</summary><div class="msg-thinking-body" id="stream-thinking-body"></div></details>
+      <div class="msg-tools-wrap hidden" id="stream-tools-wrap"></div>
       <div class="msg-md" id="stream-content-body"><span class="text-muted text-xs">正在等待模型首字响应...</span></div>
     `;
     box.appendChild(streamBubble);
@@ -238,6 +270,8 @@ export function createChatModule({ getModels, getPrompts, onSwitchToChat, onRuns
 
     let accReasoning = '';
     let accContent = '';
+    let createdUserNodeId = regenerateFromNodeId || '';
+    let shouldAutoRetryAfterUnlock = false;
     const fetchAbort = new AbortController();
     state.activeFetchAbort = fetchAbort;
 
@@ -246,6 +280,7 @@ export function createChatModule({ getModels, getPrompts, onSwitchToChat, onRuns
         content,
         assets,
         regenerateFromNodeId: regenerateFromNodeId || undefined,
+        agentId: $('#chat-agent-select')?.value || 'default',
         modelId: $('#chat-model-select')?.value || '',
         enableThinking: !!$('#chat-thinking-toggle')?.checked
       };
@@ -285,8 +320,26 @@ export function createChatModule({ getModels, getPrompts, onSwitchToChat, onRuns
 
             if (currentEvent === 'meta') {
               state.activeRunId = parsed.runId || '';
+              if (parsed.userNode?.id) createdUserNodeId = parsed.userNode.id;
               const nm = streamBubble.querySelector('#stream-model-name');
-              if (nm && parsed.modelName) nm.textContent = parsed.modelName;
+              if (nm && (parsed.agentName || parsed.modelName)) nm.textContent = parsed.agentName || parsed.modelName;
+            } else if (currentEvent === 'tool.start' || currentEvent === 'tool.end') {
+              const tw = streamBubble.querySelector('#stream-tools-wrap');
+              tw?.classList.remove('hidden');
+              if (tw) {
+                const cid = `tc-${escapeHtml(parsed.callId || parsed.toolName)}`;
+                let el = tw.querySelector(`[data-cid="${cid}"]`);
+                if (!el) {
+                  el = document.createElement('details');
+                  el.className = 'msg-tool-card';
+                  el.dataset.cid = cid;
+                  tw.appendChild(el);
+                }
+                const stText = currentEvent === 'tool.start' ? '⏳ 执行中...' : (parsed.status === 'failed' ? '❌ 失败' : `✅ ${parsed.durationMs || 0}ms`);
+                el.innerHTML = `<summary>🔧 工具调用：<code>${escapeHtml(parsed.toolName)}</code> · ${stText}</summary>
+                  <pre class="msg-tool-pre mono">${escapeHtml(parsed.error || parsed.resultPreview || JSON.stringify(parsed.arguments || {}, null, 2))}</pre>`;
+              }
+              box.scrollTop = box.scrollHeight;
             } else if (currentEvent === 'delta') {
               if (parsed.type === 'reasoning') {
                 accReasoning += parsed.text || '';
@@ -318,18 +371,28 @@ export function createChatModule({ getModels, getPrompts, onSwitchToChat, onRuns
       } else if (err.code === 'VAULT_LOCKED') {
         const cb = streamBubble.querySelector('#stream-content-body');
         if (cb) cb.innerHTML = `<div style="color:var(--warning);">🔒 ${escapeHtml(err.message)}</div>`;
-        onRequestVaultUnlock?.('当前所选模型受 1.0 加密金库保护，请输入主密码解锁后再重试发送。');
+        const unlocked = await onRequestVaultUnlock?.('当前所选模型受 1.0 加密金库保护，请输入主密码解锁后将自动继续刚才的对话。');
+        if (unlocked && createdUserNodeId) {
+          streamBubble.remove();
+          shouldAutoRetryAfterUnlock = true;
+        }
       } else {
         const cb = streamBubble.querySelector('#stream-content-body');
         if (cb) cb.innerHTML = `<div style="color:var(--error);">❌ ${escapeHtml(err.message)}</div>`;
         showToast(err.message);
       }
-      await loadSessions(false);
+      if (!shouldAutoRetryAfterUnlock) {
+        await loadSessions(false);
+      }
     } finally {
       state.streaming = false;
       state.activeRunId = '';
       state.activeFetchAbort = null;
       updateSendButtonState();
+      if (shouldAutoRetryAfterUnlock && createdUserNodeId) {
+        // 解锁成功后自动基于刚保存的用户消息节点续发，不重复插入用户气泡
+        sendChat({ regenerateFromNodeId: createdUserNodeId });
+      }
     }
   }
 
@@ -625,6 +688,15 @@ export function createChatModule({ getModels, getPrompts, onSwitchToChat, onRuns
       }
     });
 
+    $('#chat-agent-select')?.addEventListener('change', async (e) => {
+      if (!state.currentSessionId) return;
+      await fetchJson(`/api/ai/sessions/${encodeURIComponent(state.currentSessionId)}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ agentId: e.target.value })
+      });
+      showToast('已切换当前会话小助手与灵魂');
+    });
+
     $('#chat-model-select')?.addEventListener('change', async (e) => {
       if (!state.currentSessionId) return;
       await fetchJson(`/api/ai/sessions/${encodeURIComponent(state.currentSessionId)}`, {
@@ -754,6 +826,8 @@ export function createChatModule({ getModels, getPrompts, onSwitchToChat, onRuns
 
   return {
     loadSessions,
+    createNewSession,
+    syncChatAgentSelect,
     syncChatModelSelect,
     applyPromptToInput,
     loadMediaJobs

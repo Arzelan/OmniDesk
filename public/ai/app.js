@@ -5,6 +5,8 @@
 import { $, $$, escapeHtml, fetchJson, showToast } from './api.js';
 import { createPromptsModule } from './prompts.js';
 import { createChatModule } from './chat.js';
+import { createAgentsModule } from './agents.js';
+import { createMcpToolsModule } from './mcp-tools.js';
 
 const state = {
   status: null,
@@ -36,6 +38,8 @@ function switchView(target) {
   });
   if (target === 'memory') loadUserMd();
   if (target === 'prompts') promptsMod.loadPrompts();
+  if (target === 'agents') agentsMod.loadAgents();
+  if (target === 'mcp') mcpToolsMod.loadAll();
 }
 
 function initNavigation() {
@@ -346,9 +350,21 @@ const promptsMod = createPromptsModule({
   onUseInChat: (prompt) => chatMod.applyPromptToInput(prompt)
 });
 
+const agentsMod = createAgentsModule({
+  getModels: () => state.models,
+  getSlotDefs: () => state.slotDefs,
+  onAgentsChanged: () => chatMod.syncChatAgentSelect(),
+  onStartChatWithAgent: (agent) => chatMod.createNewSession(agent.id)
+});
+
+const mcpToolsMod = createMcpToolsModule({
+  onChanged: () => loadStatusAndModels()
+});
+
 const chatMod = createChatModule({
   getModels: () => state.models,
   getPrompts: () => promptsMod.getCachedPrompts(),
+  getAgents: () => agentsMod.getCachedAgents(),
   onSwitchToChat: () => switchView('chat'),
   onRunsChanged: () => loadStatusAndModels(),
   onRequestVaultUnlock: (reason) => openVaultUnlockModal(reason)
@@ -379,6 +395,6 @@ initNavigation();
 connectSse();
 (async () => {
   await loadStatusAndModels();
-  await promptsMod.loadPrompts();
+  await Promise.all([promptsMod.loadPrompts(), agentsMod.loadAgents()]);
   await chatMod.loadSessions(true);
 })();

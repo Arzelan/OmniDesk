@@ -1,10 +1,13 @@
 /**
  * OmniDesk 2.0 统一 API 路由分发器（挂载在 /api/ai/*）
- * Phase 0 + Phase 1：
+ * Phase 0 + Phase 1 + Phase 2：
  * - 运行状态、SSE 事件流、全局模型槽位、1.0 模型库、USER.md、Runs
  * - 提示词管理 CRUD + 版本历史 + 模板渲染
  * - 多模态资产上传/分发 + 生图/TTS/STT/异步生视频任务
- * - JSONL 分支会话管理 + SSE 流式多模态对话（经由 RunContext + RunnableNode）
+ * - 小助手配置 & SOUL.md CRUD（独立 9 大模型槽位覆盖、工具/MCP 白名单）
+ * - MCP Host 管理（官方 SDK：stdio / Streamable HTTP / SSE + 标准 JSON 导入 + 连接/断开）
+ * - 统一工具总线（内置 1.0 联动工具 + 自定义 HTTP/脚本工具 + MCP 工具 + 在线试跑）
+ * - JSONL 分支会话 + 多步 Agent Loop 流式对话（含工具调用实时轨迹）
  */
 
 const fs = require('fs');
@@ -17,13 +20,17 @@ const { saveAssetFromBase64, serveAssetStream, listMediaJobs } = require('../cor
 const sessionStore = require('../sessions/store');
 const promptStore = require('../prompts/store');
 const llmClient = require('../llm/client');
+const agentStore = require('../agent/store');
+const { runAgentLoop } = require('../agent/loop');
+const { mcpManager } = require('../mcp/manager');
+const toolRegistry = require('../tools/registry');
 
-// 正在进行的流式对话 AbortController 映射，支持前端主动中止生成
 const activeRunControllers = new Map();
 
 function createAiRouter(bridge) {
   ensureAiDirs();
   promptStore.ensureStarterPromptsIfBrandNew();
+  agentStore.ensureDefaultAgents();
 
   return async function handleAiRoute(req, res, pathname, urlObj) {
     if (!pathname.startsWith('/api/ai')) return false;
@@ -38,10 +45,11 @@ function createAiRouter(bridge) {
         const types = Array.isArray(m.modelTypes) && m.modelTypes.length ? m.modelTypes : [m.modelType || 'chat'];
         for (const t of types) countsByType[t] = (countsByType[t] || 0) + 1;
       }
+      const mcpServers = mcpManager.listServersWithStatus();
       return sendJson(res, 200, {
         ok: true,
-        version: '2.0.0-alpha.1',
-        phase: 'Phase 1 · 多模态对话与提示词就绪',
+        version: '2.0.0-alpha.2',
+        phase: 'Phase 2 · 小助手 / MCP / 工具总线与 Agent 循环就绪',
         nodeVersion: process.version,
         vault: bridge.getVaultStatus(),
         runtimeCache: bridge.getRuntimeCacheStatus ? bridge.getRuntimeCacheStatus() : { cachedCount: 0, ready: true },
@@ -50,6 +58,9 @@ function createAiRouter(bridge) {
         db: getDbStatus(),
         modelsTotal: models.length,
         modelsByType: countsByType,
+        agentsCount: agentStore.listAgents().length,
+        mcpConnectedCount: mcpServers.filter((s) => s.status === 'connected').length,
+        toolsTotal: toolRegistry.listAllTools(bridge, { onlyEnabled: true }).length,
         slotDefs: MODEL_SLOT_DEFS,
         settings: readAiSettings(),
         registeredNodeTypes: nodeTypeRegistry.listSpecs()
@@ -57,9 +68,7 @@ function createAiRouter(bridge) {
     }
 
     if (req.method === 'POST' && pathname === '/api/ai/runtime-cache/clear') {
-      if (typeof bridge.clearRuntimeCache === 'function') {
-        bridge.clearRuntimeCache();
-      }
+      if (typeof bridge.clearRuntimeCache === 'function') bridge.clearRuntimeCache();
       bridge.writeAppLog('INFO', 'VAULT', '已清空 2.0 内存运行态模型缓存并锁定金库');
       return sendJson(res, 200, {
         ok: true,
@@ -130,7 +139,6 @@ function createAiRouter(bridge) {
       return sendJson(res, 200, { runs: listRecentRuns(limit) }), true;
     }
 
-    // 主动中止某个运行中的 Run
     const abortMatch = pathname.match(/^\/api\/ai\/runs\/([^/]+)\/abort$/);
     if (req.method === 'POST' && abortMatch) {
       const runId = decodeURIComponent(abortMatch[1]);
@@ -143,7 +151,143 @@ function createAiRouter(bridge) {
       return sendJson(res, 200, { ok: true, aborted: false }), true;
     }
 
-    /* ==================== 2. 提示词管理 CRUD ==================== */
+    /* ==================== 2. 小助手与灵魂（SOUL.md）管理 ==================== */
+    if (req.method === 'GET' && pathname === '/api/ai/agents') {
+      return sendJson(res, 200, { agents: agentStore.listAgents(), slotDefs: MODEL_SLOT_DEFS }), true;
+    }
+
+    if (req.method === 'POST' && pathname === '/api/ai/agents') {
+      const body = await readJsonBody(req);
+      const created = agentStore.createAgent(body || {});
+      bridge.writeAppLog('INFO', 'AI_AGENT', `新建小助手: ${created.name}`, { id: created.id });
+      return sendJson(res, 201, { ok: true, agent: created }), true;
+    }
+
+    const agentIdMatch = pathname.match(/^\/api\/ai\/agents\/([^/]+)$/);
+    if (agentIdMatch) {
+      const id = decodeURIComponent(agentIdMatch[1]);
+      if (req.method === 'GET') {
+        const agent = agentStore.getAgentById(id);
+        if (!agent) return sendJson(res, 404, { error: '小助手不存在' }), true;
+        return sendJson(res, 200, { agent }), true;
+      }
+      if (req.method === 'PUT' || req.method === 'PATCH') {
+        const body = await readJsonBody(req);
+        const updated = agentStore.updateAgent(id, body || {});
+        if (!updated) return sendJson(res, 404, { error: '小助手不存在' }), true;
+        bridge.writeAppLog('INFO', 'AI_AGENT', `更新小助手配置与灵魂: ${updated.name}`, { id: updated.id });
+        return sendJson(res, 200, { ok: true, agent: updated }), true;
+      }
+      if (req.method === 'DELETE') {
+        try {
+          const ok = agentStore.deleteAgent(id);
+          if (!ok) return sendJson(res, 404, { error: '小助手不存在' }), true;
+          bridge.writeAppLog('INFO', 'AI_AGENT', `删除小助手`, { id });
+          return sendJson(res, 200, { ok: true }), true;
+        } catch (err) {
+          return sendJson(res, 400, { error: err.message }), true;
+        }
+      }
+    }
+
+    /* ==================== 3. MCP Host 管理（官方 SDK） ==================== */
+    if (req.method === 'GET' && pathname === '/api/ai/mcp/servers') {
+      return sendJson(res, 200, { servers: mcpManager.listServersWithStatus() }), true;
+    }
+
+    if (req.method === 'POST' && pathname === '/api/ai/mcp/servers') {
+      const body = await readJsonBody(req);
+      const created = mcpManager.createServer(body || {});
+      bridge.writeAppLog('INFO', 'AI_MCP', `新增 MCP 服务配置: ${created.name}`, { id: created.id, transport: created.transport });
+      return sendJson(res, 201, { ok: true, server: created }), true;
+    }
+
+    if (req.method === 'POST' && pathname === '/api/ai/mcp/import') {
+      const body = await readJsonBody(req);
+      const rawJson = typeof body?.jsonText === 'string' ? JSON.parse(body.jsonText) : body;
+      const imported = mcpManager.importStandardJson(rawJson);
+      bridge.writeAppLog('INFO', 'AI_MCP', `批量导入标准 MCP 配置 (${imported.length} 个)`);
+      return sendJson(res, 201, { ok: true, imported }), true;
+    }
+
+    const mcpConnectMatch = pathname.match(/^\/api\/ai\/mcp\/servers\/([^/]+)\/(connect|disconnect)$/);
+    if (req.method === 'POST' && mcpConnectMatch) {
+      const id = decodeURIComponent(mcpConnectMatch[1]);
+      const action = mcpConnectMatch[2];
+      try {
+        if (action === 'connect') {
+          const server = await mcpManager.connectServer(id);
+          bridge.writeAppLog('INFO', 'AI_MCP', `MCP 连接成功: ${server.name}`, { id, toolsCount: server.tools?.length || 0 });
+          return sendJson(res, 200, { ok: true, server }), true;
+        } else {
+          await mcpManager.disconnectServer(id);
+          return sendJson(res, 200, { ok: true }), true;
+        }
+      } catch (err) {
+        bridge.writeAppLog('ERROR', 'AI_MCP', err.message, { id, action });
+        return sendJson(res, 502, { error: err.message }), true;
+      }
+    }
+
+    const mcpIdMatch = pathname.match(/^\/api\/ai\/mcp\/servers\/([^/]+)$/);
+    if (mcpIdMatch) {
+      const id = decodeURIComponent(mcpIdMatch[1]);
+      if (req.method === 'PUT' || req.method === 'PATCH') {
+        const body = await readJsonBody(req);
+        const updated = mcpManager.updateServer(id, body || {});
+        if (!updated) return sendJson(res, 404, { error: 'MCP 配置不存在' }), true;
+        return sendJson(res, 200, { ok: true, server: updated }), true;
+      }
+      if (req.method === 'DELETE') {
+        const ok = await mcpManager.deleteServer(id);
+        if (!ok) return sendJson(res, 404, { error: 'MCP 配置不存在' }), true;
+        return sendJson(res, 200, { ok: true }), true;
+      }
+    }
+
+    /* ==================== 4. 统一工具总线（内置 / 自定义 / MCP） ==================== */
+    if (req.method === 'GET' && pathname === '/api/ai/tools') {
+      const tools = toolRegistry.listAllTools(bridge, {});
+      return sendJson(res, 200, { tools }), true;
+    }
+
+    if (req.method === 'POST' && pathname === '/api/ai/tools/custom') {
+      const body = await readJsonBody(req);
+      const created = toolRegistry.createCustomTool(body || {});
+      bridge.writeAppLog('INFO', 'AI_TOOL', `新增自定义工具: ${created.name}`, { kind: created.kind });
+      return sendJson(res, 201, { ok: true, tool: created }), true;
+    }
+
+    if (req.method === 'POST' && pathname === '/api/ai/tools/execute') {
+      const body = await readJsonBody(req);
+      const toolName = String(body?.toolName || '').trim();
+      if (!toolName) return sendJson(res, 400, { error: '缺少 toolName' }), true;
+      try {
+        const startedAt = Date.now();
+        const result = await toolRegistry.executeToolByName(toolName, body?.arguments || {}, bridge);
+        return sendJson(res, 200, { ok: true, toolName, durationMs: Date.now() - startedAt, result }), true;
+      } catch (err) {
+        return sendJson(res, 400, { error: err.message }), true;
+      }
+    }
+
+    const customToolIdMatch = pathname.match(/^\/api\/ai\/tools\/custom\/([^/]+)$/);
+    if (customToolIdMatch) {
+      const id = decodeURIComponent(customToolIdMatch[1]);
+      if (req.method === 'PUT' || req.method === 'PATCH') {
+        const body = await readJsonBody(req);
+        const updated = toolRegistry.updateCustomTool(id, body || {});
+        if (!updated) return sendJson(res, 404, { error: '自定义工具不存在' }), true;
+        return sendJson(res, 200, { ok: true, tool: updated }), true;
+      }
+      if (req.method === 'DELETE') {
+        const ok = toolRegistry.deleteCustomTool(id);
+        if (!ok) return sendJson(res, 404, { error: '自定义工具不存在' }), true;
+        return sendJson(res, 200, { ok: true }), true;
+      }
+    }
+
+    /* ==================== 5. 提示词管理 CRUD ==================== */
     if (req.method === 'GET' && pathname === '/api/ai/prompts') {
       const category = urlObj.searchParams.get('category') || '';
       const search = urlObj.searchParams.get('search') || '';
@@ -182,7 +326,7 @@ function createAiRouter(bridge) {
       }
     }
 
-    /* ==================== 3. 多模态媒体资产与生成接口 ==================== */
+    /* ==================== 6. 多模态媒体资产与生成接口 ==================== */
     if (req.method === 'POST' && pathname === '/api/ai/media/upload') {
       const body = await readJsonBody(req);
       if (!body || !body.dataUrl) {
@@ -198,20 +342,17 @@ function createAiRouter(bridge) {
 
     if (req.method === 'POST' && pathname === '/api/ai/media/image') {
       const body = await readJsonBody(req);
+      const agent = body?.agentId ? agentStore.getAgentById(body.agentId) : null;
       const model = body?.modelId
         ? bridge.getModelById(body.modelId, { includeSecrets: true })
-        : resolveModelSlot('image', {}, bridge, { includeSecrets: true }).model;
-      const ctx = new RunContext({ triggerType: 'chat', sessionId: body?.sessionId || '', bridge });
+        : resolveModelSlot('image', agent?.modelSlots || {}, bridge, { includeSecrets: true }).model;
+      const ctx = new RunContext({ triggerType: 'chat', sessionId: body?.sessionId || '', agentId: agent?.id || '', bridge });
       ctx.start(`生图: ${String(body?.prompt || '').slice(0, 24)}`, { prompt: body?.prompt });
       try {
         const node = nodeTypeRegistry.get('llm.image');
         const resNode = await ctx.executeNode(node, { ...body, modelOverride: model }, 'image_gen');
-        // 若指定了会话，自动将生成的图片追加为助手消息
         if (body?.sessionId && sessionStore.getSessionMeta(body.sessionId)) {
-          sessionStore.appendMessage(body.sessionId, {
-            role: 'user',
-            content: `[生图请求] ${body.prompt}`
-          });
+          sessionStore.appendMessage(body.sessionId, { role: 'user', content: `[生图请求] ${body.prompt}` });
           sessionStore.appendMessage(body.sessionId, {
             role: 'assistant',
             content: resNode.output.revisedPrompt ? `已生成图片（优化提示词：${resNode.output.revisedPrompt}）` : '已生成图片：',
@@ -232,9 +373,10 @@ function createAiRouter(bridge) {
     if (req.method === 'POST' && pathname === '/api/ai/media/tts') {
       try {
         const body = await readJsonBody(req);
+        const agent = body?.agentId ? agentStore.getAgentById(body.agentId) : null;
         const model = body?.modelId
           ? bridge.getModelById(body.modelId, { includeSecrets: true })
-          : resolveModelSlot('tts', {}, bridge, { includeSecrets: true }).model;
+          : resolveModelSlot('tts', agent?.modelSlots || {}, bridge, { includeSecrets: true }).model;
         const result = await llmClient.generateSpeech(model, body || {}, bridge);
         return sendJson(res, 200, { ok: true, ...result }), true;
       } catch (err) {
@@ -245,9 +387,10 @@ function createAiRouter(bridge) {
     if (req.method === 'POST' && pathname === '/api/ai/media/stt') {
       try {
         const body = await readJsonBody(req);
+        const agent = body?.agentId ? agentStore.getAgentById(body.agentId) : null;
         const model = body?.modelId
           ? bridge.getModelById(body.modelId, { includeSecrets: true })
-          : resolveModelSlot('stt', {}, bridge, { includeSecrets: true }).model;
+          : resolveModelSlot('stt', agent?.modelSlots || {}, bridge, { includeSecrets: true }).model;
         let assetId = body?.assetId || '';
         if (!assetId && body?.dataUrl) {
           const saved = saveAssetFromBase64(body.dataUrl, {
@@ -267,9 +410,10 @@ function createAiRouter(bridge) {
     if (req.method === 'POST' && pathname === '/api/ai/media/video') {
       try {
         const body = await readJsonBody(req);
+        const agent = body?.agentId ? agentStore.getAgentById(body.agentId) : null;
         const model = body?.modelId
           ? bridge.getModelById(body.modelId, { includeSecrets: true })
-          : resolveModelSlot('video', {}, bridge, { includeSecrets: true }).model;
+          : resolveModelSlot('video', agent?.modelSlots || {}, bridge, { includeSecrets: true }).model;
         const job = await llmClient.submitVideoJob(model, body || {}, bridge);
         return sendJson(res, 200, { ok: true, job }), true;
       } catch (err) {
@@ -296,7 +440,7 @@ function createAiRouter(bridge) {
       return true;
     }
 
-    /* ==================== 4. JSONL 分支会话与流式对话 ==================== */
+    /* ==================== 7. JSONL 分支会话与多步 Agent 流式对话 ==================== */
     if (req.method === 'GET' && pathname === '/api/ai/sessions') {
       const search = urlObj.searchParams.get('search') || '';
       const agentId = urlObj.searchParams.get('agentId') || '';
@@ -324,7 +468,6 @@ function createAiRouter(bridge) {
         return sendJson(res, 400, { error: '消息内容和附件不能同时为空' }), true;
       }
 
-      // 切换回 SSE 流式响应，实时吐出思考过程与正文片段
       res.writeHead(200, {
         'Content-Type': 'text/event-stream; charset=utf-8',
         'Cache-Control': 'no-cache, no-transform',
@@ -343,10 +486,14 @@ function createAiRouter(bridge) {
         if (!res.writableEnded) abortController.abort();
       });
 
+      const effAgentId = String(body?.agentId || meta.agentId || 'default').trim();
+      const agent = agentStore.getAgentById(effAgentId);
+
       const ctx = new RunContext({
         triggerType: 'chat',
-        agentId: meta.agentId || 'default',
+        agentId: agent?.id || 'default',
         sessionId,
+        agentModelSlots: agent?.modelSlots || {},
         bridge,
         abortController
       });
@@ -357,10 +504,8 @@ function createAiRouter(bridge) {
         let parentForAssistant = '';
 
         if (regenerateFromNodeId) {
-          // 重新生成：直接在指定用户消息节点下创建新的助手分支
           parentForAssistant = regenerateFromNodeId;
         } else {
-          // 正常发送或从历史某节点分叉发送
           const parentId = body?.parentId !== undefined ? String(body.parentId || '') : meta.activeLeafId;
           userNode = sessionStore.appendMessage(sessionId, {
             parentId,
@@ -372,65 +517,46 @@ function createAiRouter(bridge) {
           parentForAssistant = userNode.id;
         }
 
-        // 获取截至 parentForAssistant 的上下文链路
         sessionStore.switchBranch(sessionId, parentForAssistant);
         const detail = sessionStore.getSessionDetail(sessionId);
         const historyMessages = detail.activePath;
 
-        // 解析模型：请求单次指定 > 会话绑定 > 全局默认 chat 槽位 > 首个可用演示/对话模型兜底
-        const requestedModelId = String(body?.modelId || meta.modelId || '').trim();
-        let targetModel = requestedModelId
-          ? bridge.getModelById(requestedModelId, { includeSecrets: true })
-          : resolveModelSlot('chat', {}, bridge, { includeSecrets: true }).model;
-
-        if (!targetModel) {
-          const allModels = bridge.getModels({ includeSecrets: true });
-          targetModel = allModels.find((m) => (m.modelTypes || [m.modelType]).includes('chat')) || allModels[0] || null;
-        }
-
-        // 拼接基础系统提示词（包含 USER.md 轻量注入）
-        const userMd = fs.existsSync(AI_PATHS.userMdFile) ? fs.readFileSync(AI_PATHS.userMdFile, 'utf8').trim() : '';
-        const baseSys = [meta.systemPrompt || '你是 OmniDesk 本地个人全能 AI 助手，请使用清晰、准确、简洁的中文回答。'];
-        if (userMd) {
-          baseSys.push(`以下是用户维护的个人画像（USER.md）：\n${userMd.slice(0, 2000)}`);
-        }
-        const systemPrompt = baseSys.join('\n\n');
-
-        ctx.start(content ? content.slice(0, 40) : '重新生成回复', { sessionId, modelId: targetModel?.id || '' });
+        ctx.start(content ? content.slice(0, 40) : '重新生成回复', { sessionId, agentId: agent?.id || 'default' });
         writeSse('meta', {
           runId: ctx.runId,
           sessionId,
           userNode,
-          modelId: targetModel?.id || '',
-          modelName: targetModel?.displayName || targetModel?.modelName || ''
+          agentId: agent?.id || 'default',
+          agentName: agent?.name || 'AI 助手'
         });
 
-        const chatNode = nodeTypeRegistry.get('llm.chat');
-        const execResult = await ctx.executeNode(
-          chatNode,
+        const loopRes = await runAgentLoop(
           {
-            messages: historyMessages,
-            systemPrompt,
-            temperature: body?.temperature ?? 0.7,
-            enableThinking: !!body?.enableThinking,
-            modelOverride: targetModel,
-            onDelta: (delta) => writeSse('delta', delta)
+            agent,
+            historyMessages,
+            sessionSystemPrompt: meta.systemPrompt || '',
+            modelIdOverride: String(body?.modelId || meta.modelId || '').trim(),
+            enableThinking: body?.enableThinking !== undefined ? !!body.enableThinking : !!agent?.enableThinking,
+            temperature: body?.temperature,
+            onDelta: (delta) => writeSse('delta', delta),
+            onToolEvent: (evType, traceItem) => writeSse(evType, traceItem)
           },
-          'chat_reply'
+          ctx
         );
 
         const assistantNode = sessionStore.appendMessage(sessionId, {
           parentId: parentForAssistant,
           role: 'assistant',
-          content: execResult.output.content || '',
-          reasoning: execResult.output.reasoning || '',
-          modelId: targetModel?.id || '',
-          modelName: execResult.output.modelName || targetModel?.displayName || '',
-          usage: execResult.output.usage || null,
-          runId: ctx.runId
+          content: loopRes.content || '',
+          reasoning: loopRes.reasoning || '',
+          modelId: loopRes.modelId || '',
+          modelName: `${agent?.avatar || '🤖'} ${agent?.name || 'AI'} · ${loopRes.modelName || ''}`,
+          usage: loopRes.usage || null,
+          runId: ctx.runId,
+          meta: loopRes.toolCalls?.length ? { toolCalls: loopRes.toolCalls } : null
         });
 
-        ctx.finish({ assistantNodeId: assistantNode.id }, execResult.output.usage || {});
+        ctx.finish({ assistantNodeId: assistantNode.id, toolCallsCount: loopRes.toolCalls?.length || 0 }, loopRes.usage || {});
         const updatedDetail = sessionStore.getSessionDetail(sessionId);
         writeSse('done', {
           runId: ctx.runId,
@@ -489,7 +615,7 @@ function createAiRouter(bridge) {
       }
     }
 
-    // 未匹配的 /api/ai/* 路径返回 false，交回 1.0 server.js 继续处理既有路由（如 /api/ai/detect-reminder、/api/ai/optimize-memo 等）
+    // 未匹配的 /api/ai/* 路径返回 false，交回 1.0 server.js 继续处理既有路由
     return false;
   };
 }

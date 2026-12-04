@@ -144,6 +144,19 @@ function buildApiMessages(historyMessages, systemPrompt = '') {
         }
       }
       out.push({ role: 'user', content: parts });
+    } else if (m.role === 'assistant' && Array.isArray(m.tool_calls) && m.tool_calls.length > 0) {
+      out.push({
+        role: 'assistant',
+        content: m.content || null,
+        tool_calls: m.tool_calls
+      });
+    } else if (m.role === 'tool') {
+      out.push({
+        role: 'tool',
+        tool_call_id: m.tool_call_id,
+        name: m.name || undefined,
+        content: typeof m.content === 'string' ? m.content : JSON.stringify(m.content || '')
+      });
     } else {
       out.push({ role: m.role, content: m.content || '' });
     }
@@ -162,11 +175,12 @@ async function chatStream(model, options, bridge) {
     temperature = 0.7,
     maxTokens = undefined,
     enableThinking = false,
+    tools = [],
     signal = undefined,
     onDelta = () => {}
   } = options || {};
 
-  // 内置演示模型模拟流式输出，方便零配置直接体验 Phase 1
+  // 内置演示模型模拟流式输出，方便零配置直接体验
   if (model.isDemo) {
     return runDemoChatStream(model, messages, { enableThinking, signal, onDelta });
   }
@@ -181,6 +195,10 @@ async function chatStream(model, options, bridge) {
   if (maxTokens) payload.max_tokens = Number(maxTokens);
   if (enableThinking) {
     payload.enable_thinking = true;
+  }
+  if (Array.isArray(tools) && tools.length > 0) {
+    payload.tools = tools;
+    payload.tool_choice = 'auto';
   }
 
   const resp = await upstreamRequest(
@@ -208,11 +226,13 @@ async function chatStream(model, options, bridge) {
     const msg = rawJson?.choices?.[0]?.message || {};
     const reasoning = msg.reasoning_content || '';
     const content = msg.content || '';
+    const toolCalls = Array.isArray(msg.tool_calls) ? msg.tool_calls : [];
     if (reasoning) onDelta({ type: 'reasoning', text: reasoning });
     if (content) onDelta({ type: 'content', text: content });
     return {
       content,
       reasoning,
+      toolCalls,
       usage: rawJson.usage || null,
       modelName: model.displayName || model.modelName
     };
@@ -223,6 +243,8 @@ async function chatStream(model, options, bridge) {
   let usage = null;
   let buffer = '';
   let inThinkTag = false;
+  // 聚合流式分片下发的 tool_calls（按 index 拼接 function.name 与 arguments）
+  const toolCallsByIndex = new Map();
   const decoder = new TextDecoder('utf-8');
 
   const emitSplitText = (chunkText) => {
@@ -284,13 +306,35 @@ async function chatStream(model, options, bridge) {
         if (delta.content) {
           emitSplitText(delta.content);
         }
+        if (Array.isArray(delta.tool_calls)) {
+          for (const tc of delta.tool_calls) {
+            const idx = Number.isInteger(tc.index) ? tc.index : toolCallsByIndex.size;
+            if (!toolCallsByIndex.has(idx)) {
+              toolCallsByIndex.set(idx, {
+                id: tc.id || `call_${Date.now().toString(36)}_${idx}`,
+                type: 'function',
+                function: { name: '', arguments: '' }
+              });
+            }
+            const entry = toolCallsByIndex.get(idx);
+            if (tc.id) entry.id = tc.id;
+            if (tc.function?.name) entry.function.name += tc.function.name;
+            if (tc.function?.arguments) entry.function.arguments += tc.function.arguments;
+          }
+        }
       } catch (_) {}
     }
   }
 
+  const toolCalls = Array.from(toolCallsByIndex.entries())
+    .sort((a, b) => a[0] - b[0])
+    .map(([, v]) => v)
+    .filter((v) => v.function.name);
+
   return {
     content: fullContent,
     reasoning: fullReasoning,
+    toolCalls,
     usage,
     modelName: model.displayName || model.modelName
   };
@@ -679,6 +723,7 @@ function registerLlmNodes() {
           systemPrompt: input.systemPrompt || '',
           temperature: input.temperature ?? 0.7,
           enableThinking: !!input.enableThinking,
+          tools: Array.isArray(input.tools) ? input.tools : [],
           signal: ctx.abortSignal,
           onDelta: (delta) => {
             ctx.emit('node.delta', delta);
