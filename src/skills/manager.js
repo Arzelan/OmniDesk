@@ -1,0 +1,323 @@
+/**
+ * OmniDesk 2.0 Skill 管理系统（借鉴 Hermes Agent `agentskills.io` 规范）
+ * - 标准存储结构：data/ai/skills/<slug>/SKILL.md（YAML Frontmatter + Markdown SOP 正文）
+ * - 渐进式披露（Progressive Disclosure）：System Prompt 仅列 Skill 名称与一句话简介，模型按需通过 skill_view 加载全文
+ * - 审计账本与一键回滚：所有创建/编辑/Patch 均记录到 data/ai/skills/.curator_ledger.jsonl
+ */
+
+const fs = require('fs');
+const path = require('path');
+const crypto = require('crypto');
+const { AI_PATHS, ensureAiDirs } = require('../core/paths');
+const { readAiSettings } = require('../core/ai-settings');
+
+const LEDGER_FILE = path.join(AI_PATHS.skillsDir, '.curator_ledger.jsonl');
+
+const STARTER_SKILLS = [
+  {
+    slug: 'code-review-sop',
+    name: '生产级代码审查 SOP',
+    description: '对本地代码库或代码片段进行安全性、边界条件、性能与可维护性系统化审查的标准流程',
+    scope: 'global',
+    status: 'active',
+    body: `# 生产级代码审查标准流程
+
+## 适用场景
+当用户要求审查本地目录代码、PR 改动或重构某个模块时使用。
+
+## 执行步骤
+1. 若已绑定工作区，先使用 \`ws_list\` 与 \`ws_read\` 了解相关模块上下文，切忌脱离上下文盲评。
+2. 按以下 4 个维度逐一核查：
+   - **安全与权限边界**：路径穿越、注入风险、敏感密钥泄露、异常处理；
+   - **正确性与并发**：空值/边界值、异步竞态、资源释放；
+   - **架构可维护性**：职责是否单一、是否存在超大单文件堆砌；
+   - **性能与可观测性**：关键路径日志是否完整、是否存在无界循环或内存增长。
+3. 输出中文审查报告：按「严重问题 / 改进建议 / 参考代码」三段呈现。
+`
+  },
+  {
+    slug: 'daily-briefing-sop',
+    name: '个人每日简报与待办梳理',
+    description: '联动 OmniDesk 1.0 随手记、定时提醒与订阅账单，生成简洁清晰的今日行动简报',
+    scope: 'global',
+    status: 'active',
+    body: `# 个人每日简报 SOP
+
+## 适用场景
+当用户询问“今天有什么安排”、“帮我梳理近期待办”或进行每日复盘时使用。
+
+## 执行步骤
+1. 依次调用 \`omnidesk_current_time\`、\`omnidesk_list_reminders\`、\`omnidesk_search_memos\` 与 \`omnidesk_list_subscriptions\` 获取最新真实数据。
+2. 过滤出今天及未来 3 天内即将触发的提醒与临期订阅。
+3. 从近期随手记中提取未勾选的 \`- [ ]\` 待办事项。
+4. 以「今日必做 / 临期提醒 / 随手记待办跟进」三个清晰板块输出中文简报。
+`
+  }
+];
+
+function sanitizeSlug(raw) {
+  return String(raw || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 64);
+}
+
+/**
+ * 轻量解析 SKILL.md 的 YAML frontmatter 与正文
+ */
+function parseSkillMd(rawText, fallbackSlug = '') {
+  const text = String(rawText || '');
+  const meta = {
+    slug: fallbackSlug,
+    name: fallbackSlug,
+    description: '',
+    scope: 'global',
+    status: 'active'
+  };
+  let body = text;
+
+  const fmMatch = text.match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n?([\s\S]*)$/);
+  if (fmMatch) {
+    const yamlBlock = fmMatch[1];
+    body = fmMatch[2].trim();
+    for (const line of yamlBlock.split(/\r?\n/)) {
+      const idx = line.indexOf(':');
+      if (idx <= 0) continue;
+      const k = line.slice(0, idx).trim();
+      const v = line.slice(idx + 1).trim().replace(/^["']|["']$/g, '');
+      if (k in meta) meta[k] = v;
+    }
+  }
+  if (!meta.name) meta.name = fallbackSlug;
+  return { ...meta, body, raw: text };
+}
+
+function buildSkillMd({ name, description, scope = 'global', status = 'active', body = '' }) {
+  return [
+    '---',
+    `name: ${String(name || '').replace(/\r?\n/g, ' ').trim()}`,
+    `description: ${String(description || '').replace(/\r?\n/g, ' ').trim()}`,
+    `scope: ${scope || 'global'}`,
+    `status: ${status || 'active'}`,
+    '---',
+    '',
+    String(body || '').trim(),
+    ''
+  ].join('\n');
+}
+
+function appendLedger(entry) {
+  ensureAiDirs();
+  const record = {
+    entryId: 'led-' + Date.now().toString(36) + '-' + crypto.randomBytes(2).toString('hex'),
+    ts: Date.now(),
+    ...entry
+  };
+  fs.appendFileSync(LEDGER_FILE, JSON.stringify(record) + '\n', 'utf8');
+  return record;
+}
+
+function listLedger(slug = '', limit = 30) {
+  if (!fs.existsSync(LEDGER_FILE)) return [];
+  const lines = fs.readFileSync(LEDGER_FILE, 'utf8').split('\n').filter((l) => l.trim());
+  const out = [];
+  for (let i = lines.length - 1; i >= 0 && out.length < limit; i--) {
+    try {
+      const rec = JSON.parse(lines[i]);
+      if (slug && rec.slug !== slug) continue;
+      out.push(rec);
+    } catch (_) {}
+  }
+  return out;
+}
+
+function ensureStarterSkills() {
+  ensureAiDirs();
+  const dirs = fs.readdirSync(AI_PATHS.skillsDir, { withFileTypes: true }).filter((d) => d.isDirectory());
+  if (dirs.length === 0) {
+    for (const s of STARTER_SKILLS) {
+      const dir = path.join(AI_PATHS.skillsDir, s.slug);
+      fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(path.join(dir, 'SKILL.md'), buildSkillMd(s), 'utf8');
+    }
+  }
+}
+
+function listSkills({ status = '', scope = '' } = {}) {
+  ensureStarterSkills();
+  const dirs = fs.readdirSync(AI_PATHS.skillsDir, { withFileTypes: true }).filter((d) => d.isDirectory());
+  const list = [];
+  for (const d of dirs) {
+    const file = path.join(AI_PATHS.skillsDir, d.name, 'SKILL.md');
+    if (!fs.existsSync(file)) continue;
+    const raw = fs.readFileSync(file, 'utf8');
+    const stat = fs.statSync(file);
+    const parsed = parseSkillMd(raw, d.name);
+    if (status && parsed.status !== status) continue;
+    if (scope && parsed.scope !== scope) continue;
+    list.push({
+      ...parsed,
+      updatedAt: stat.mtimeMs
+    });
+  }
+  return list.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+}
+
+function getSkillBySlug(slug) {
+  ensureStarterSkills();
+  const safe = sanitizeSlug(slug);
+  if (!safe) return null;
+  const file = path.join(AI_PATHS.skillsDir, safe, 'SKILL.md');
+  if (!fs.existsSync(file)) return null;
+  const raw = fs.readFileSync(file, 'utf8');
+  const stat = fs.statSync(file);
+  return { ...parseSkillMd(raw, safe), updatedAt: stat.mtimeMs };
+}
+
+function saveSkill(payload = {}, options = {}) {
+  ensureStarterSkills();
+  const slug = sanitizeSlug(payload.slug || payload.name);
+  if (!slug) throw new Error('Skill 标识 (slug) 不能为空，建议使用英文短横线命名如 deploy-guide');
+  const dir = path.join(AI_PATHS.skillsDir, slug);
+  const file = path.join(dir, 'SKILL.md');
+  const existed = fs.existsSync(file);
+  const prevContent = existed ? fs.readFileSync(file, 'utf8') : '';
+
+  const nextContent = typeof payload.raw === 'string' && payload.raw.trim().startsWith('---')
+    ? payload.raw
+    : buildSkillMd({
+        name: payload.name || slug,
+        description: payload.description || '',
+        scope: payload.scope || 'global',
+        status: payload.status || 'active',
+        body: payload.body !== undefined ? payload.body : (payload.content || '')
+      });
+
+  if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(file, nextContent, 'utf8');
+
+  appendLedger({
+    slug,
+    action: existed ? (options.action || 'update') : 'create',
+    reason: options.reason || '用户编辑',
+    source: options.source || 'user',
+    prevContent,
+    newContent: nextContent
+  });
+
+  return getSkillBySlug(slug);
+}
+
+/**
+ * 供 AI 助手或后台反思提炼经验沉淀为 Skill（遵循半自动草案审核流）
+ */
+function proposeSkill(payload = {}, reason = '', source = 'agent') {
+  const settings = readAiSettings();
+  const mode = settings.skills?.approvalMode || 'draft';
+  const status = mode === 'auto' ? 'active' : 'draft';
+  const saved = saveSkill(
+    {
+      slug: payload.slug || payload.name,
+      name: payload.name || payload.slug,
+      description: payload.description || '由 AI 经验总结生成的 Skill',
+      scope: payload.scope || 'global',
+      status,
+      body: payload.body || payload.content || ''
+    },
+    { action: 'propose', reason: reason || 'AI 自主经验总结', source }
+  );
+  return {
+    skill: saved,
+    status,
+    message: status === 'active'
+      ? `Skill [${saved.slug}] 已自动生效并记录审计账本`
+      : `Skill 草案 [${saved.slug}] 已生成，待用户在「记忆 & Skill」中一键批准生效`
+  };
+}
+
+function approveSkillDraft(slug) {
+  const cur = getSkillBySlug(slug);
+  if (!cur) throw new Error('Skill 不存在');
+  return saveSkill(
+    {
+      slug: cur.slug,
+      name: cur.name,
+      description: cur.description,
+      scope: cur.scope,
+      status: 'active',
+      body: cur.body
+    },
+    { action: 'approve', reason: '用户批准草案生效', source: 'user' }
+  );
+}
+
+function rollbackSkillByLedgerEntry(entryId) {
+  const entries = listLedger('', 200);
+  const target = entries.find((e) => e.entryId === entryId);
+  if (!target) throw new Error('未找到对应的审计日志记录');
+  if (!target.prevContent) throw new Error('该记录为首次创建，无更早版本可回滚');
+
+  const dir = path.join(AI_PATHS.skillsDir, target.slug);
+  if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+  const file = path.join(dir, 'SKILL.md');
+  const current = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '';
+  fs.writeFileSync(file, target.prevContent, 'utf8');
+
+  appendLedger({
+    slug: target.slug,
+    action: 'rollback',
+    reason: `回滚至审计记录 ${entryId} 之前的版本`,
+    source: 'user',
+    prevContent: current,
+    newContent: target.prevContent
+  });
+  return getSkillBySlug(target.slug);
+}
+
+function deleteSkill(slug) {
+  const safe = sanitizeSlug(slug);
+  const dir = path.join(AI_PATHS.skillsDir, safe);
+  if (!fs.existsSync(dir)) return false;
+  const file = path.join(dir, 'SKILL.md');
+  const prevContent = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '';
+  fs.rmSync(dir, { recursive: true, force: true });
+  appendLedger({ slug: safe, action: 'delete', reason: '删除 Skill', source: 'user', prevContent, newContent: '' });
+  return true;
+}
+
+/**
+ * 渐进式披露索引：仅将 active Skill 的 slug 与一句话简介注入 System Prompt
+ */
+function buildSkillIndexPrompt(agentId = '', enabledSkills = ['*']) {
+  const active = listSkills({ status: 'active' }).filter((s) => {
+    const scopeOk = s.scope === 'global' || s.scope === `agent:${agentId}`;
+    if (!scopeOk) return false;
+    if (Array.isArray(enabledSkills) && !enabledSkills.includes('*')) {
+      return enabledSkills.includes(s.slug);
+    }
+    return true;
+  });
+  if (!active.length) return '';
+
+  const lines = active.map((s) => `- \`${s.slug}\`（${s.name}）：${s.description}`);
+  return [
+    '=== 可用技能库索引（Skills · 渐进式按需加载）===',
+    '遇到以下匹配场景时，请先调用 `skill_view(slug)` 加载完整 SOP 正文后再执行；若在复杂任务中总结出可复用经验，也可调用 `skill_propose` 沉淀为新 Skill：',
+    ...lines
+  ].join('\n');
+}
+
+module.exports = {
+  ensureStarterSkills,
+  listSkills,
+  getSkillBySlug,
+  saveSkill,
+  proposeSkill,
+  approveSkillDraft,
+  rollbackSkillByLedgerEntry,
+  deleteSkill,
+  listLedger,
+  buildSkillIndexPrompt
+};

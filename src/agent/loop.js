@@ -10,6 +10,8 @@ const { AI_PATHS } = require('../core/paths');
 const { nodeTypeRegistry } = require('../core/runnable');
 const { listAllTools, toOpenAiTools } = require('../tools/registry');
 const { resolveModelSlot } = require('../core/ai-settings');
+const memoryManager = require('../memory/manager');
+const skillManager = require('../skills/manager');
 
 /**
  * 按确定性层次拼装小助手的 System Prompt（静态层在前利于 Prompt Caching，动态层在后）
@@ -34,12 +36,50 @@ function buildAgentSystemPrompt(agent, sessionSystemPrompt = '', workspaceDir = 
     sections.push(`=== 用户个人画像 (USER.md) ===\n${userMd.slice(0, 2500)}`);
   }
 
+  // 注入小助手长期记忆（MEMORY.md）与最近 2 天每日日志
+  const memBlock = memoryManager.buildAgentMemoryPrompt(agent?.id || 'default');
+  if (memBlock) {
+    sections.push(memBlock);
+  }
+
+  // 注入 Skill 渐进式披露目录（仅名称与一句话简介，模型按需通过 skill_view 加载全文）
+  const skillIndexBlock = skillManager.buildSkillIndexPrompt(agent?.id || 'default', agent?.enabledSkills || ['*']);
+  if (skillIndexBlock) {
+    sections.push(skillIndexBlock);
+  }
+
   const now = new Date();
   const wsHint = workspaceDir
     ? `\n当前已授权本地工作区目录：${workspaceDir}。你可以使用 ws_list / ws_read / ws_grep / ws_write / ws_edit / ws_exec 工具在该目录内开展文件分析、代码修改与命令执行工作（修改文件前请先用 ws_read 查看上下文，保持改动精准可控）。`
     : '';
   sections.push(`=== 运行环境上下文 ===\n当前本地时间：${now.toLocaleString('zh-CN')}；操作系统：Windows；你可以按需调用已授权工具来查询真实信息。${wsHint}`);
   return sections.join('\n\n');
+}
+
+/**
+ * 上下文自动压缩（Context Compaction，借鉴 Pi Agent）：
+ * 当历史消息超过 24 条或总字符超过 28,000 时，保留最近 10 条完整消息，将早期消息压缩为精简摘要
+ */
+function compactHistoryIfNeeded(messages) {
+  if (!Array.isArray(messages) || messages.length <= 12) return messages;
+  const totalChars = messages.reduce((acc, m) => acc + String(m.content || '').length, 0);
+  if (messages.length <= 24 && totalChars <= 28000) return messages;
+
+  const keepCount = 10;
+  const older = messages.slice(0, messages.length - keepCount);
+  const recent = messages.slice(-keepCount);
+
+  const summaryLines = older.map((m) => {
+    const role = m.role === 'user' ? '用户' : m.role === 'assistant' ? '助手' : m.role;
+    const snippet = String(m.content || '').replace(/\s+/g, ' ').trim().slice(0, 160);
+    return `- ${role}: ${snippet}${String(m.content || '').length > 160 ? '…' : ''}`;
+  });
+
+  const compactedNotice = {
+    role: 'system',
+    content: `【早期对话上下文自动压缩摘要（共折叠 ${older.length} 条历史消息以节省 Token）】\n${summaryLines.join('\n').slice(0, 3500)}`
+  };
+  return [compactedNotice, ...recent];
 }
 
 /**
@@ -95,7 +135,7 @@ async function runAgentLoop(options, ctx) {
   const maxSteps = Math.max(1, Math.min(20, Number(agent?.maxToolSteps) || 8));
   const effTemp = temperature !== undefined ? temperature : (agent?.temperature ?? 0.7);
 
-  const loopMessages = historyMessages.map((m) => ({ ...m }));
+  const loopMessages = compactHistoryIfNeeded(historyMessages.map((m) => ({ ...m })));
   const chatNode = nodeTypeRegistry.get('llm.chat');
   const toolNode = nodeTypeRegistry.get('tool.call');
 
@@ -173,6 +213,7 @@ async function runAgentLoop(options, ctx) {
           {
             toolName: fnName,
             arguments: parsedArgs,
+            agentId: agent?.id || 'default',
             workspaceDir,
             trustWriteInSession: currentTrustWrite,
             onApprovalEmit: (evType, payload) => onToolEvent(evType, payload),

@@ -7,6 +7,7 @@ import { createPromptsModule } from './prompts.js';
 import { createChatModule } from './chat.js';
 import { createAgentsModule } from './agents.js';
 import { createMcpToolsModule } from './mcp-tools.js';
+import { createMemorySkillsModule } from './memory-skills.js';
 
 const state = {
   status: null,
@@ -36,7 +37,7 @@ function switchView(target) {
   $$('.ai-view').forEach((v) => {
     v.dataset.active = String(v.dataset.view === target);
   });
-  if (target === 'memory') loadUserMd();
+  if (target === 'memory') memorySkillsMod.loadAll();
   if (target === 'prompts') promptsMod.loadPrompts();
   if (target === 'agents') agentsMod.loadAgents();
   if (target === 'mcp') mcpToolsMod.loadAll();
@@ -359,6 +360,10 @@ const agentsMod = createAgentsModule({
 
 const mcpToolsMod = createMcpToolsModule({
   onChanged: () => loadStatusAndModels()
+});
+
+const memorySkillsMod = createMemorySkillsModule({
+  getAgents: () => agentsMod.getCachedAgents()
 });
 
 const chatMod = createChatModule({

@@ -28,6 +28,8 @@ const { mcpManager } = require('../mcp/manager');
 const toolRegistry = require('../tools/registry');
 const { approvalGateway } = require('../core/approval');
 const workspace = require('../tools/workspace');
+const memoryManager = require('../memory/manager');
+const skillManager = require('../skills/manager');
 
 const activeRunControllers = new Map();
 
@@ -35,6 +37,8 @@ function createAiRouter(bridge) {
   ensureAiDirs();
   promptStore.ensureStarterPromptsIfBrandNew();
   agentStore.ensureDefaultAgents();
+  skillManager.ensureStarterSkills();
+  try { memoryManager.rebuildMemoryIndex(); } catch (_) {}
 
   return async function handleAiRoute(req, res, pathname, urlObj) {
     if (!pathname.startsWith('/api/ai')) return false;
@@ -52,8 +56,8 @@ function createAiRouter(bridge) {
       const mcpServers = mcpManager.listServersWithStatus();
       return sendJson(res, 200, {
         ok: true,
-        version: '2.0.0-alpha.3',
-        phase: 'Phase 3 · 本地目录工作区沙箱、Diff 审批与快照回滚就绪',
+        version: '2.0.0-alpha.4',
+        phase: 'Phase 4 · 双轨记忆（Markdown + FTS5）与 Skill 渐进加载就绪',
         nodeVersion: process.version,
         vault: bridge.getVaultStatus(),
         runtimeCache: bridge.getRuntimeCacheStatus ? bridge.getRuntimeCacheStatus() : { cachedCount: 0, ready: true },
@@ -134,8 +138,123 @@ function createAiRouter(bridge) {
       const content = typeof body?.content === 'string' ? body.content : '';
       ensureAiDirs();
       fs.writeFileSync(AI_PATHS.userMdFile, content, 'utf8');
-      bridge.writeAppLog('INFO', 'AI_MEMORY', '更新全局用户画像 USER.md', { length: content.length });
+      memoryManager.indexMemoryDoc({
+        docId: 'global:USER.md',
+        agentId: 'global',
+        sourceType: 'user_profile',
+        sourceRef: 'data/ai/USER.md',
+        title: '全局用户画像 (USER.md)',
+        content,
+        tags: 'user,profile'
+      });
+      bridge.writeAppLog('INFO', 'AI_MEMORY', '更新全局用户画像 USER.md 并同步 FTS5 索引', { length: content.length });
       return sendJson(res, 200, { ok: true, length: content.length }), true;
+    }
+
+    /* ==================== 1.5 双轨记忆管理（MEMORY.md / 每日日志 / 草案审核 / FTS5） ==================== */
+    if (req.method === 'GET' && pathname === '/api/ai/memory/search') {
+      const q = urlObj.searchParams.get('q') || '';
+      const agentId = urlObj.searchParams.get('agentId') || '';
+      const limit = Number(urlObj.searchParams.get('limit') || 12);
+      const items = memoryManager.searchMemory({ query: q, agentId, limit });
+      return sendJson(res, 200, { items }), true;
+    }
+
+    if (req.method === 'POST' && pathname === '/api/ai/memory/reindex') {
+      const resIdx = memoryManager.rebuildMemoryIndex();
+      return sendJson(res, 200, { ok: true, ...resIdx }), true;
+    }
+
+    const memLongTermMatch = pathname.match(/^\/api\/ai\/memory\/([^/]+)\/long-term$/);
+    if (req.method === 'PUT' && memLongTermMatch) {
+      const aid = decodeURIComponent(memLongTermMatch[1]);
+      const body = await readJsonBody(req);
+      const out = memoryManager.writeLongTermMemory(aid, body?.content || '');
+      bridge.writeAppLog('INFO', 'AI_MEMORY', `更新小助手长期记忆 MEMORY.md`, { agentId: aid, length: out.length });
+      return sendJson(res, 200, out), true;
+    }
+
+    const memDailyMatch = pathname.match(/^\/api\/ai\/memory\/([^/]+)\/daily$/);
+    if (req.method === 'POST' && memDailyMatch) {
+      const aid = decodeURIComponent(memDailyMatch[1]);
+      const body = await readJsonBody(req);
+      const out = memoryManager.appendDailyLog(aid, body?.content || '');
+      return sendJson(res, 201, out), true;
+    }
+
+    const memDraftApproveMatch = pathname.match(/^\/api\/ai\/memory\/([^/]+)\/drafts\/([^/]+)\/approve$/);
+    if (req.method === 'POST' && memDraftApproveMatch) {
+      const aid = decodeURIComponent(memDraftApproveMatch[1]);
+      const did = decodeURIComponent(memDraftApproveMatch[2]);
+      const out = memoryManager.approveMemoryDraft(aid, did);
+      return sendJson(res, 200, out), true;
+    }
+
+    const memDraftDelMatch = pathname.match(/^\/api\/ai\/memory\/([^/]+)\/drafts\/([^/]+)$/);
+    if (req.method === 'DELETE' && memDraftDelMatch) {
+      const aid = decodeURIComponent(memDraftDelMatch[1]);
+      const did = decodeURIComponent(memDraftDelMatch[2]);
+      const ok = memoryManager.rejectMemoryDraft(aid, did);
+      return sendJson(res, 200, { ok }), true;
+    }
+
+    const memAgentGetMatch = pathname.match(/^\/api\/ai\/memory\/([^/]+)$/);
+    if (req.method === 'GET' && memAgentGetMatch) {
+      const aid = decodeURIComponent(memAgentGetMatch[1]);
+      return sendJson(res, 200, {
+        agentId: aid,
+        longTermMd: memoryManager.readLongTermMemory(aid),
+        dailyLogs: memoryManager.listDailyLogs(aid, 14),
+        drafts: memoryManager.listMemoryDrafts(aid)
+      }), true;
+    }
+
+    /* ==================== 1.6 Skill 管理（SKILL.md / 草案批准 / 审计回滚） ==================== */
+    if (req.method === 'GET' && pathname === '/api/ai/skills') {
+      const status = urlObj.searchParams.get('status') || '';
+      return sendJson(res, 200, { skills: skillManager.listSkills({ status }) }), true;
+    }
+
+    if (req.method === 'POST' && pathname === '/api/ai/skills') {
+      const body = await readJsonBody(req);
+      const saved = skillManager.saveSkill(body || {}, { reason: body?.reason || '网页端保存' });
+      bridge.writeAppLog('INFO', 'AI_SKILL', `保存 Skill: ${saved.slug}`, { status: saved.status });
+      return sendJson(res, 200, { ok: true, skill: saved }), true;
+    }
+
+    if (req.method === 'GET' && pathname === '/api/ai/skills/ledger') {
+      const slug = urlObj.searchParams.get('slug') || '';
+      return sendJson(res, 200, { ledger: skillManager.listLedger(slug, 30) }), true;
+    }
+
+    const skillRollbackMatch = pathname.match(/^\/api\/ai\/skills\/rollback\/([^/]+)$/);
+    if (req.method === 'POST' && skillRollbackMatch) {
+      const entryId = decodeURIComponent(skillRollbackMatch[1]);
+      const restored = skillManager.rollbackSkillByLedgerEntry(entryId);
+      bridge.writeAppLog('INFO', 'AI_SKILL', `回滚 Skill: ${restored.slug}`, { entryId });
+      return sendJson(res, 200, { ok: true, skill: restored }), true;
+    }
+
+    const skillApproveMatch = pathname.match(/^\/api\/ai\/skills\/([^/]+)\/approve$/);
+    if (req.method === 'POST' && skillApproveMatch) {
+      const slug = decodeURIComponent(skillApproveMatch[1]);
+      const approved = skillManager.approveSkillDraft(slug);
+      return sendJson(res, 200, { ok: true, skill: approved }), true;
+    }
+
+    const skillSlugMatch = pathname.match(/^\/api\/ai\/skills\/([^/]+)$/);
+    if (skillSlugMatch) {
+      const slug = decodeURIComponent(skillSlugMatch[1]);
+      if (req.method === 'GET') {
+        const skill = skillManager.getSkillBySlug(slug);
+        if (!skill) return sendJson(res, 404, { error: 'Skill 不存在' }), true;
+        return sendJson(res, 200, { skill }), true;
+      }
+      if (req.method === 'DELETE') {
+        const ok = skillManager.deleteSkill(slug);
+        if (!ok) return sendJson(res, 404, { error: 'Skill 不存在' }), true;
+        return sendJson(res, 200, { ok: true }), true;
+      }
     }
 
     if (req.method === 'GET' && pathname === '/api/ai/runs') {

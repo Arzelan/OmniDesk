@@ -13,6 +13,8 @@ const { renderTemplate, nodeTypeRegistry } = require('../core/runnable');
 const { mcpManager } = require('../mcp/manager');
 const { approvalGateway } = require('../core/approval');
 const workspace = require('./workspace');
+const memoryManager = require('../memory/manager');
+const skillManager = require('../skills/manager');
 
 /* ==================== 1. 内置工具定义（含 1.0 个人数据只读联动） ==================== */
 function createBuiltinTools(bridge) {
@@ -172,6 +174,102 @@ function createBuiltinTools(bridge) {
           expireDate: v.expireDate || ''
         }));
         return { softwareCount: software.length, vpnCount: vpn.length, software, vpn };
+      }
+    },
+    {
+      name: 'memory_search',
+      source: 'builtin',
+      category: '记忆与技能',
+      permissionLevel: 'L0',
+      description: '跨会话检索当前小助手的长期记忆、每日工作日志与全局用户画像（SQLite FTS5）',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          query: { type: 'string', description: '检索关键词或主题' },
+          limit: { type: 'number', description: '返回条数，默认 6' }
+        },
+        required: ['query']
+      },
+      async execute(args = {}, execCtx = {}) {
+        const items = memoryManager.searchMemory({
+          query: args.query || '',
+          agentId: execCtx.agentId || 'default',
+          limit: args.limit || 6
+        });
+        return { count: items.length, items };
+      }
+    },
+    {
+      name: 'memory_write',
+      source: 'builtin',
+      category: '记忆与技能',
+      permissionLevel: 'L1',
+      description: '将值得记住的事实、用户偏好或工作进展写入每日日志（daily）或提议写入长期记忆 MEMORY.md（long_term）',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          content: { type: 'string', description: '要记住的简洁事实或进展' },
+          target: { type: 'string', enum: ['daily', 'long_term'], description: 'daily（今日日志）或 long_term（长期记忆）' },
+          reason: { type: 'string', description: '记录原因（可选）' }
+        },
+        required: ['content']
+      },
+      async execute(args = {}, execCtx = {}) {
+        const agentId = execCtx.agentId || 'default';
+        if (args.target === 'long_term') {
+          return memoryManager.proposeLongTermMemory(agentId, args.content, args.reason || '对话中提炼', 'agent');
+        }
+        return memoryManager.appendDailyLog(agentId, args.content);
+      }
+    },
+    {
+      name: 'skill_view',
+      source: 'builtin',
+      category: '记忆与技能',
+      permissionLevel: 'L0',
+      description: '渐进式按需加载指定 Skill 的完整 SKILL.md SOP 操作指南',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          slug: { type: 'string', description: '技能标识 slug（来自 System Prompt 技能索引）' }
+        },
+        required: ['slug']
+      },
+      async execute(args = {}) {
+        const skill = skillManager.getSkillBySlug(args.slug);
+        if (!skill) return { found: false, error: `未找到 Skill: ${args.slug}` };
+        return { found: true, slug: skill.slug, name: skill.name, description: skill.description, body: skill.body };
+      }
+    },
+    {
+      name: 'skill_propose',
+      source: 'builtin',
+      category: '记忆与技能',
+      permissionLevel: 'L1',
+      description: '将本次任务总结出的可复用方法论或 SOP 沉淀为新 Skill（或更新已有 Skill 草案）',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          slug: { type: 'string', description: '英文短横线标识，如 deploy-node-app' },
+          name: { type: 'string', description: 'Skill 中文名称' },
+          description: { type: 'string', description: '一句话适用场景说明' },
+          body: { type: 'string', description: '完整的 Markdown 操作步骤 SOP' },
+          reason: { type: 'string', description: '沉淀或更新原因' }
+        },
+        required: ['slug', 'name', 'description', 'body']
+      },
+      async execute(args = {}, execCtx = {}) {
+        return skillManager.proposeSkill(
+          {
+            slug: args.slug,
+            name: args.name,
+            description: args.description,
+            scope: 'global',
+            body: args.body
+          },
+          args.reason || `由小助手 ${execCtx.agentId || 'default'} 在任务中总结提炼`,
+          `agent:${execCtx.agentId || 'default'}`
+        );
       }
     }
   ];
@@ -507,7 +605,7 @@ async function executeToolByName(toolName, args, bridge, execCtx = {}) {
   const builtins = createBuiltinTools(bridge);
   const builtin = builtins.find((b) => b.name === toolName);
   if (builtin) {
-    return builtin.execute(args || {});
+    return builtin.execute(args || {}, execCtx);
   }
 
   const custom = listCustomTools().find((c) => c.name === toolName);
@@ -545,6 +643,7 @@ nodeTypeRegistry.register({
   },
   async execute(input, ctx) {
     const result = await executeToolByName(input.toolName, input.arguments || {}, ctx.bridge, {
+      agentId: input.agentId || ctx.agentId || 'default',
       workspaceDir: input.workspaceDir || ctx.workspaceDir || '',
       trustWriteInSession: Boolean(input.trustWriteInSession),
       sessionId: ctx.sessionId || '',

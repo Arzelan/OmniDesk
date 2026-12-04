@@ -15,9 +15,8 @@ export function createChatModule({ getModels, getPrompts, getAgents, onSwitchToC
     currentSessionId: '',
     currentDetail: null,
     pendingAssets: [], // 待随本轮消息发送的 AssetRef 列表
-    streaming: false,
-    activeRunId: '',
-    activeFetchAbort: null,
+    /** @type {Map<string, { sessionId: string, runId: string, agentName: string, pendingUserContent: string, pendingUserAssets: any[], regenerateFromNodeId: string, reasoning: string, content: string, toolCalls: any[], approvals: any[], errorText: string, abortController: AbortController }>} */
+    activeStreams: new Map(),
     mediaRecorder: null,
     recordingChunks: [],
     mediaJobs: []
@@ -50,11 +49,12 @@ export function createChatModule({ getModels, getPrompts, getAgents, onSwitchToC
     listEl.innerHTML = state.sessions
       .map((s) => {
         const active = s.id === state.currentSessionId ? 'true' : 'false';
+        const isStreaming = state.activeStreams.has(s.id);
         return `
           <div class="session-item" data-id="${escapeHtml(s.id)}" data-active="${active}">
             <div class="session-item-title truncate" title="${escapeHtml(s.title)}">${escapeHtml(s.title || '新对话')}</div>
             <div class="session-item-meta">
-              <span>${s.messageCount || 0} 条</span>
+              <span>${isStreaming ? '<span class="session-streaming-tag">⏳ 生成中</span>' : `${s.messageCount || 0} 条`}</span>
               <button type="button" class="session-del-btn" data-del-session="${escapeHtml(s.id)}" title="删除会话">✕</button>
             </div>
           </div>
@@ -83,6 +83,7 @@ export function createChatModule({ getModels, getPrompts, getAgents, onSwitchToC
     syncChatAgentSelect();
     syncChatModelSelect();
     syncWorkspaceUi();
+    updateSendButtonState();
     renderMessages();
     refreshWorkspaceInspector();
   }
@@ -279,18 +280,96 @@ export function createChatModule({ getModels, getPrompts, getAgents, onSwitchToC
       .join('')}</div>`;
   }
 
+  function buildLiveStreamHtml(stream) {
+    const thinkingHtml = stream.reasoning
+      ? `<details class="msg-thinking" open><summary>💭 思考过程（${stream.reasoning.length} 字）</summary><div class="msg-thinking-body">${escapeHtml(stream.reasoning)}</div></details>`
+      : '';
+    const toolsHtml = stream.toolCalls.length
+      ? stream.toolCalls
+          .map((tc) => {
+            const stText = tc.status === 'running' ? '⏳ 执行中...' : (tc.status === 'failed' ? '❌ 失败' : `✅ ${tc.durationMs || 0}ms`);
+            return `<details class="msg-tool-card">
+              <summary>🔧 工具调用：<code>${escapeHtml(tc.toolName)}</code> · ${stText}</summary>
+              <pre class="msg-tool-pre mono">${escapeHtml(tc.error || tc.resultPreview || JSON.stringify(tc.arguments || {}, null, 2))}</pre>
+            </details>`;
+          })
+          .join('')
+      : '';
+    const approvalsHtml = stream.approvals.length
+      ? stream.approvals
+          .map((ap) => {
+            const bodyHtml = ap.diff
+              ? `<div class="diff-pre mono">${renderColoredDiffHtml(ap.diff)}</div>`
+              : ap.command
+                ? `<pre class="msg-tool-pre mono">$ ${escapeHtml(ap.command)}</pre>`
+                : '';
+            const trustBtn = ap.level === 'L1'
+              ? `<button type="button" class="btn btn-secondary btn-xs" data-apr-dec="trust_session" data-apr-id="${escapeHtml(ap.approvalId)}">⚡ 本会话信任写入</button>`
+              : '';
+            const actionsHtml = ap.decidedLabel
+              ? `<span class="text-xs fw-600">${escapeHtml(ap.decidedLabel)}</span>`
+              : `<button type="button" class="btn btn-primary btn-xs" data-apr-dec="approve" data-apr-id="${escapeHtml(ap.approvalId)}">✅ 允许本次</button>
+                 ${trustBtn}
+                 <button type="button" class="btn btn-outline btn-xs" data-apr-dec="reject" data-apr-id="${escapeHtml(ap.approvalId)}" style="color:var(--error);">❌ 拒绝</button>`;
+            return `<div class="approval-card ${ap.highRisk ? 'is-high-risk' : ''} ${ap.decidedLabel ? 'is-decided' : ''}" data-approval-id="${escapeHtml(ap.approvalId)}">
+              <div class="row-between" style="margin-bottom:4px;">
+                <strong>🔐 ${escapeHtml(ap.title || '操作审批')}</strong>
+                <span class="slot-key mono">${escapeHtml(ap.level || 'L1')}</span>
+              </div>
+              <div class="text-xs text-muted">${escapeHtml(ap.summary || '')}</div>
+              ${bodyHtml}
+              <div class="row" style="gap:6px; margin-top:8px;" data-apr-actions>${actionsHtml}</div>
+            </div>`;
+          })
+          .join('')
+      : '';
+
+    const contentHtml = stream.errorText
+      ? `<div style="color:var(--error);">❌ ${escapeHtml(stream.errorText)}</div>`
+      : stream.content
+        ? renderMarkdown(stream.content)
+        : '<span class="text-muted text-xs">⏳ 正在生成回复...</span>';
+
+    return `
+      <div class="msg-head"><span class="msg-role">${escapeHtml(stream.agentName || 'AI 思考中...')}</span><span class="session-streaming-tag">⏳ 生成中</span></div>
+      ${thinkingHtml}
+      ${(toolsHtml || approvalsHtml) ? `<div class="msg-tools-wrap">${toolsHtml}${approvalsHtml}</div>` : ''}
+      <div class="msg-md">${contentHtml}</div>
+    `;
+  }
+
+  function syncLiveStreamDom(targetSessionId) {
+    if (state.currentSessionId !== targetSessionId) return;
+    const box = $('#chat-messages');
+    const stream = state.activeStreams.get(targetSessionId);
+    if (!box || !stream) return;
+
+    let bubble = box.querySelector('#live-stream-bubble');
+    if (!bubble) {
+      const emptyEl = box.querySelector('.chat-empty-state');
+      if (emptyEl) emptyEl.remove();
+      bubble = document.createElement('article');
+      bubble.id = 'live-stream-bubble';
+      bubble.className = 'chat-msg msg-assistant';
+      box.appendChild(bubble);
+    }
+    bubble.innerHTML = buildLiveStreamHtml(stream);
+    box.scrollTop = box.scrollHeight;
+  }
+
   function renderMessages() {
     const box = $('#chat-messages');
     if (!box) return;
     const path = state.currentDetail?.activePath || [];
+    const activeStream = state.activeStreams.get(state.currentSessionId);
 
-    if (!path.length) {
+    if (!path.length && !activeStream) {
       box.innerHTML = `
         <div class="chat-empty-state">
           <div style="font-size:28px; margin-bottom:8px;">✨</div>
           <div style="font-weight:700; font-size:16px; margin-bottom:6px;">开始一段多模态对话</div>
           <div class="text-xs text-muted" style="max-width:460px; line-height:1.7;">
-            支持流式思考过程折叠、<code>Ctrl+V</code> 直接粘贴图片读图、🎙 语音转文字、🔊 语音朗读、🎨 生图、🎬 异步生视频，以及输入 <code>/</code> 快捷呼出提示词模板。
+            支持流式思考过程折叠、Markdown 表格渲染、<code>Ctrl+V</code> 直接粘贴图片读图、🎙 语音转文字、🔊 语音朗读、🎨 生图、🎬 异步生视频，以及输入 <code>/</code> 快捷呼出提示词模板。
           </div>
         </div>
       `;
@@ -362,14 +441,35 @@ export function createChatModule({ getModels, getPrompts, getAgents, onSwitchToC
       })
       .join('');
 
+    // 若当前会话存在进行中的后台流，立即重新挂载实时气泡（切走再切回无缝续看！）
+    if (activeStream) {
+      const lastSaved = path[path.length - 1];
+      if (!activeStream.regenerateFromNodeId && activeStream.pendingUserContent && (!lastSaved || lastSaved.role !== 'user' || lastSaved.content !== activeStream.pendingUserContent)) {
+        const uBubble = document.createElement('article');
+        uBubble.className = 'chat-msg msg-user';
+        uBubble.innerHTML = `<div class="msg-head"><span class="msg-role">你</span></div><div class="msg-user-text">${escapeHtml(activeStream.pendingUserContent)}</div>${renderAssetsHtml(activeStream.pendingUserAssets)}`;
+        box.appendChild(uBubble);
+      }
+      const liveBubble = document.createElement('article');
+      liveBubble.id = 'live-stream-bubble';
+      liveBubble.className = 'chat-msg msg-assistant';
+      liveBubble.innerHTML = buildLiveStreamHtml(activeStream);
+      box.appendChild(liveBubble);
+    }
+
     box.scrollTop = box.scrollHeight;
   }
 
-  /* ==================== 流式发送与中止 ==================== */
-  async function sendChat({ regenerateFromNodeId = '' } = {}) {
-    if (state.streaming) return;
-    if (!state.currentSessionId) {
+  /* ==================== 流式发送与中止（支持多会话并发与切换无损恢复） ==================== */
+  async function sendChat({ regenerateFromNodeId = '', sessionIdOverride = '' } = {}) {
+    let targetSessionId = sessionIdOverride || state.currentSessionId;
+    if (!targetSessionId) {
       await createNewSession();
+      targetSessionId = state.currentSessionId;
+    }
+    if (state.activeStreams.has(targetSessionId)) {
+      showToast('当前会话正在生成中，请稍候或先停止生成');
+      return;
     }
 
     const inputEl = $('#chat-input');
@@ -387,38 +487,30 @@ export function createChatModule({ getModels, getPrompts, getAgents, onSwitchToC
       renderPendingAssets();
     }
 
-    state.streaming = true;
+    const fetchAbort = new AbortController();
+    const streamState = {
+      sessionId: targetSessionId,
+      runId: '',
+      agentName: 'AI 思考中...',
+      pendingUserContent: content,
+      pendingUserAssets: assets,
+      regenerateFromNodeId,
+      reasoning: '',
+      content: '',
+      toolCalls: [],
+      approvals: [],
+      errorText: '',
+      abortController: fetchAbort
+    };
+    state.activeStreams.set(targetSessionId, streamState);
     updateSendButtonState();
-
-    const box = $('#chat-messages');
-    // 乐观渲染用户气泡 + 流式助手占位气泡
-    const emptyEl = box.querySelector('.chat-empty-state');
-    if (emptyEl) emptyEl.remove();
-
-    if (!regenerateFromNodeId) {
-      const userBubble = document.createElement('article');
-      userBubble.className = 'chat-msg msg-user';
-      userBubble.innerHTML = `<div class="msg-head"><span class="msg-role">你</span></div><div class="msg-user-text">${escapeHtml(content)}</div>${renderAssetsHtml(assets)}`;
-      box.appendChild(userBubble);
+    renderSessionList();
+    if (state.currentSessionId === targetSessionId) {
+      renderMessages();
     }
 
-    const streamBubble = document.createElement('article');
-    streamBubble.className = 'chat-msg msg-assistant';
-    streamBubble.innerHTML = `
-      <div class="msg-head"><span class="msg-role" id="stream-model-name">AI 思考中...</span></div>
-      <details class="msg-thinking hidden" open id="stream-thinking-wrap"><summary>💭 思考过程</summary><div class="msg-thinking-body" id="stream-thinking-body"></div></details>
-      <div class="msg-tools-wrap hidden" id="stream-tools-wrap"></div>
-      <div class="msg-md" id="stream-content-body"><span class="text-muted text-xs">正在等待模型首字响应...</span></div>
-    `;
-    box.appendChild(streamBubble);
-    box.scrollTop = box.scrollHeight;
-
-    let accReasoning = '';
-    let accContent = '';
     let createdUserNodeId = regenerateFromNodeId || '';
     let shouldAutoRetryAfterUnlock = false;
-    const fetchAbort = new AbortController();
-    state.activeFetchAbort = fetchAbort;
 
     try {
       const payload = {
@@ -430,7 +522,7 @@ export function createChatModule({ getModels, getPrompts, getAgents, onSwitchToC
         enableThinking: !!$('#chat-thinking-toggle')?.checked
       };
 
-      const resp = await fetch(`/api/ai/sessions/${encodeURIComponent(state.currentSessionId)}/chat`, {
+      const resp = await fetch(`/api/ai/sessions/${encodeURIComponent(targetSessionId)}/chat`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
@@ -464,74 +556,30 @@ export function createChatModule({ getModels, getPrompts, getAgents, onSwitchToC
             try { parsed = JSON.parse(raw); } catch (_) { continue; }
 
             if (currentEvent === 'meta') {
-              state.activeRunId = parsed.runId || '';
+              streamState.runId = parsed.runId || '';
               if (parsed.userNode?.id) createdUserNodeId = parsed.userNode.id;
-              const nm = streamBubble.querySelector('#stream-model-name');
-              if (nm && (parsed.agentName || parsed.modelName)) nm.textContent = parsed.agentName || parsed.modelName;
+              if (parsed.agentName || parsed.modelName) streamState.agentName = parsed.agentName || parsed.modelName;
+              syncLiveStreamDom(targetSessionId);
             } else if (currentEvent === 'tool.start' || currentEvent === 'tool.end') {
-              const tw = streamBubble.querySelector('#stream-tools-wrap');
-              tw?.classList.remove('hidden');
-              if (tw) {
-                const cid = `tc-${escapeHtml(parsed.callId || parsed.toolName)}`;
-                let el = tw.querySelector(`[data-cid="${cid}"]`);
-                if (!el) {
-                  el = document.createElement('details');
-                  el.className = 'msg-tool-card';
-                  el.dataset.cid = cid;
-                  tw.appendChild(el);
-                }
-                const stText = currentEvent === 'tool.start' ? '⏳ 执行中...' : (parsed.status === 'failed' ? '❌ 失败' : `✅ ${parsed.durationMs || 0}ms`);
-                el.innerHTML = `<summary>🔧 工具调用：<code>${escapeHtml(parsed.toolName)}</code> · ${stText}</summary>
-                  <pre class="msg-tool-pre mono">${escapeHtml(parsed.error || parsed.resultPreview || JSON.stringify(parsed.arguments || {}, null, 2))}</pre>`;
-              }
-              if (currentEvent === 'tool.end' && String(parsed.toolName || '').startsWith('ws_')) {
+              const cid = parsed.callId || parsed.toolName;
+              const idx = streamState.toolCalls.findIndex((t) => (t.callId || t.toolName) === cid);
+              const nextTc = { ...parsed, status: currentEvent === 'tool.start' ? 'running' : (parsed.status || 'completed') };
+              if (idx >= 0) streamState.toolCalls[idx] = nextTc;
+              else streamState.toolCalls.push(nextTc);
+              syncLiveStreamDom(targetSessionId);
+              if (currentEvent === 'tool.end' && String(parsed.toolName || '').startsWith('ws_') && state.currentSessionId === targetSessionId) {
                 refreshWorkspaceInspector();
               }
-              box.scrollTop = box.scrollHeight;
             } else if (currentEvent === 'approval.required') {
-              const tw = streamBubble.querySelector('#stream-tools-wrap');
-              tw?.classList.remove('hidden');
-              if (tw) {
-                const card = document.createElement('div');
-                card.className = `approval-card ${parsed.highRisk ? 'is-high-risk' : ''}`;
-                card.dataset.approvalId = parsed.approvalId;
-                const bodyHtml = parsed.diff
-                  ? `<div class="diff-pre mono">${renderColoredDiffHtml(parsed.diff)}</div>`
-                  : parsed.command
-                    ? `<pre class="msg-tool-pre mono">$ ${escapeHtml(parsed.command)}</pre>`
-                    : '';
-                const trustBtn = parsed.level === 'L1'
-                  ? `<button type="button" class="btn btn-secondary btn-xs" data-apr-dec="trust_session" data-apr-id="${escapeHtml(parsed.approvalId)}">⚡ 本会话信任写入</button>`
-                  : '';
-                card.innerHTML = `
-                  <div class="row-between" style="margin-bottom:4px;">
-                    <strong>🔐 ${escapeHtml(parsed.title || '操作审批')}</strong>
-                    <span class="slot-key mono">${escapeHtml(parsed.level || 'L1')}</span>
-                  </div>
-                  <div class="text-xs text-muted">${escapeHtml(parsed.summary || '')}</div>
-                  ${bodyHtml}
-                  <div class="row" style="gap:6px; margin-top:8px;" data-apr-actions>
-                    <button type="button" class="btn btn-primary btn-xs" data-apr-dec="approve" data-apr-id="${escapeHtml(parsed.approvalId)}">✅ 允许本次</button>
-                    ${trustBtn}
-                    <button type="button" class="btn btn-outline btn-xs" data-apr-dec="reject" data-apr-id="${escapeHtml(parsed.approvalId)}" style="color:var(--error);">❌ 拒绝</button>
-                  </div>
-                `;
-                tw.appendChild(card);
-                box.scrollTop = box.scrollHeight;
-              }
+              streamState.approvals.push({ ...parsed, decidedLabel: '' });
+              syncLiveStreamDom(targetSessionId);
             } else if (currentEvent === 'delta') {
               if (parsed.type === 'reasoning') {
-                accReasoning += parsed.text || '';
-                const wrap = streamBubble.querySelector('#stream-thinking-wrap');
-                const tb = streamBubble.querySelector('#stream-thinking-body');
-                wrap?.classList.remove('hidden');
-                if (tb) tb.textContent = accReasoning;
+                streamState.reasoning += parsed.text || '';
               } else if (parsed.type === 'content') {
-                accContent += parsed.text || '';
-                const cb = streamBubble.querySelector('#stream-content-body');
-                if (cb) cb.innerHTML = renderMarkdown(accContent);
+                streamState.content += parsed.text || '';
               }
-              box.scrollTop = box.scrollHeight;
+              syncLiveStreamDom(targetSessionId);
             } else if (currentEvent === 'error') {
               const e = new Error(parsed.error || '生成异常');
               e.code = parsed.code || '';
@@ -541,52 +589,56 @@ export function createChatModule({ getModels, getPrompts, getAgents, onSwitchToC
         }
       }
 
+      state.activeStreams.delete(targetSessionId);
       await loadSessions(false);
-      await selectSession(state.currentSessionId);
+      if (state.currentSessionId === targetSessionId) {
+        await selectSession(targetSessionId);
+      }
       onRunsChanged?.();
     } catch (err) {
       if (err.name === 'AbortError') {
         showToast('已停止生成');
       } else if (err.code === 'VAULT_LOCKED') {
-        const cb = streamBubble.querySelector('#stream-content-body');
-        if (cb) cb.innerHTML = `<div style="color:var(--warning);">🔒 ${escapeHtml(err.message)}</div>`;
+        streamState.errorText = err.message;
+        syncLiveStreamDom(targetSessionId);
         const unlocked = await onRequestVaultUnlock?.('当前所选模型受 1.0 加密金库保护，请输入主密码解锁后将自动继续刚才的对话。');
         if (unlocked && createdUserNodeId) {
-          streamBubble.remove();
           shouldAutoRetryAfterUnlock = true;
         }
       } else {
-        const cb = streamBubble.querySelector('#stream-content-body');
-        if (cb) cb.innerHTML = `<div style="color:var(--error);">❌ ${escapeHtml(err.message)}</div>`;
+        streamState.errorText = err.message;
+        syncLiveStreamDom(targetSessionId);
         showToast(err.message);
       }
+      state.activeStreams.delete(targetSessionId);
       if (!shouldAutoRetryAfterUnlock) {
         await loadSessions(false);
       }
     } finally {
-      state.streaming = false;
-      state.activeRunId = '';
-      state.activeFetchAbort = null;
+      state.activeStreams.delete(targetSessionId);
       updateSendButtonState();
+      renderSessionList();
       if (shouldAutoRetryAfterUnlock && createdUserNodeId) {
-        // 解锁成功后自动基于刚保存的用户消息节点续发，不重复插入用户气泡
-        sendChat({ regenerateFromNodeId: createdUserNodeId });
+        sendChat({ regenerateFromNodeId: createdUserNodeId, sessionIdOverride: targetSessionId });
       }
     }
   }
 
   async function abortChat() {
-    if (state.activeRunId) {
-      fetchJson(`/api/ai/runs/${encodeURIComponent(state.activeRunId)}/abort`, { method: 'POST' }).catch(() => {});
+    const stream = state.activeStreams.get(state.currentSessionId);
+    if (!stream) return;
+    if (stream.runId) {
+      fetchJson(`/api/ai/runs/${encodeURIComponent(stream.runId)}/abort`, { method: 'POST' }).catch(() => {});
     }
-    state.activeFetchAbort?.abort();
+    stream.abortController?.abort();
   }
 
   function updateSendButtonState() {
+    const isStreaming = state.activeStreams.has(state.currentSessionId);
     const sendBtn = $('#btn-chat-send');
     const stopBtn = $('#btn-chat-stop');
-    if (sendBtn) sendBtn.classList.toggle('hidden', state.streaming);
-    if (stopBtn) stopBtn.classList.toggle('hidden', !state.streaming);
+    if (sendBtn) sendBtn.classList.toggle('hidden', isStreaming);
+    if (stopBtn) stopBtn.classList.toggle('hidden', !isStreaming);
   }
 
   /* ==================== 附件上传与剪贴板粘贴 ==================== */
@@ -1062,10 +1114,11 @@ export function createChatModule({ getModels, getPrompts, getAgents, onSwitchToC
           if (card) {
             card.classList.add('is-decided');
             const actWrap = card.querySelector('[data-apr-actions]');
-            if (actWrap) {
-              const label = dec === 'approve' ? '✅ 已允许执行' : dec === 'trust_session' ? '⚡ 已批准并信任本会话写入' : '❌ 已拒绝执行';
-              actWrap.innerHTML = `<span class="text-xs fw-600">${label}</span>`;
-            }
+            const label = dec === 'approve' ? '✅ 已允许执行' : dec === 'trust_session' ? '⚡ 已批准并信任本会话写入' : '❌ 已拒绝执行';
+            if (actWrap) actWrap.innerHTML = `<span class="text-xs fw-600">${label}</span>`;
+            const st = state.activeStreams.get(state.currentSessionId);
+            const ap = st?.approvals?.find((x) => x.approvalId === aprId);
+            if (ap) ap.decidedLabel = label;
           }
           if (dec === 'trust_session' && state.currentDetail?.meta) {
             state.currentDetail.meta.trustWriteInSession = true;

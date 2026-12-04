@@ -16,7 +16,7 @@
       <a href="/" class="btn btn-outline btn-xs" title="返回 OmniDesk 1.0 资产工作台" style="text-decoration:none;">← 1.0 工作台</a>
       <img src="/favicon.svg" alt="OmniDesk" width="26" height="26" style="border-radius:7px;" />
       <span class="ai-brand-title">OmniDesk AI 工作台</span>
-      <span class="ai-version-pill">v2.0 · Phase 3</span>
+      <span class="ai-version-pill">v2.0 · Phase 4</span>
     </div>
 
     <nav class="ai-nav-tabs" id="ai-nav-tabs" aria-label="AI 工作台视图切换">
@@ -215,8 +215,8 @@
             <div class="ai-roadmap-item"><span><strong>Phase 1</strong> · 统一多模态 LLM 对话（流式/图/视频/TTS/STT）+ 分支会话 + 提示词库</span><span class="badge-count" style="background:var(--success); color:#fff;">已完成</span></div>
             <div class="ai-roadmap-item"><span><strong>Phase 2</strong> · 小助手配置 &amp; SOUL.md + MCP Host + 统一工具总线 + 1.0 数据联动</span><span class="badge-count" style="background:var(--success); color:#fff;">已完成</span></div>
             <div class="ai-roadmap-item"><span><strong>Phase 3</strong> · 本地目录工作区引擎（类 Claude Code / Codex + Diff 审批与快照回滚）</span><span class="badge-count" style="background:var(--success); color:#fff;">已完成</span></div>
-            <div class="ai-roadmap-item"><span><strong>Phase 4</strong> · File-First 双轨记忆（MEMORY.md + FTS5/向量）+ Skill 渐进加载</span><span class="badge-count">下一阶段</span></div>
-            <div class="ai-roadmap-item"><span><strong>Phase 5</strong> · 后台反思 Curator + 自主 Skill 沉淀 + Heartbeat 主动沟通通知</span><span class="badge-count">待开发</span></div>
+            <div class="ai-roadmap-item"><span><strong>Phase 4</strong> · File-First 双轨记忆（MEMORY.md + FTS5）+ Skill 渐进加载 + 自动压缩</span><span class="badge-count" style="background:var(--success); color:#fff;">已完成</span></div>
+            <div class="ai-roadmap-item"><span><strong>Phase 5</strong> · 后台反思 Curator + 自主 Skill 沉淀 + Heartbeat 主动沟通通知</span><span class="badge-count">下一阶段</span></div>
           </div>
         </div>
       </section>
@@ -321,17 +321,91 @@
         </div>
       </section>
 
-      <!-- 视图 6：记忆 & Skill（USER.md 现已可编辑） -->
+      <!-- ==================== 视图 6：双轨记忆 & Skill 技能库 ==================== -->
       <section class="ai-view" data-view="memory" data-active="false">
+        <!-- 1. 双轨记忆检索与小助手记忆管理 -->
         <div class="ai-card">
           <div class="ai-card-header">
             <div>
-              <h2 class="ai-card-title">全局用户画像（data/ai/USER.md）</h2>
-              <div class="ai-card-sub">File-First 认知核心文件之一，所有对话与小助手启动时均会自动参考，支持纯文本直接编辑与落盘。</div>
+              <h2 class="ai-card-title">小助手双轨记忆管理（File-First Markdown + SQLite FTS5）</h2>
+              <div class="ai-card-sub">小助手启动时自动加载 MEMORY.md 与近 2 日日志；跨会话长历史通过 SQLite FTS5 毫秒级召回。</div>
             </div>
-            <button type="button" class="btn btn-primary btn-xs" id="btn-save-user-md">保存 USER.md</button>
+            <div class="row" style="gap:6px;">
+              <select id="mem-agent-select" style="width:auto; font-size:12px;"></select>
+              <button type="button" class="btn btn-outline btn-xs" id="btn-mem-reindex">🔄 重建 FTS5 索引</button>
+            </div>
           </div>
-          <textarea id="user-md-editor" class="ai-md-editor" placeholder="加载中..."></textarea>
+
+          <div class="row" style="gap:8px; margin-bottom:12px;">
+            <input id="mem-search-input" type="text" placeholder="全文检索跨会话记忆、长期事实或每日日志..." style="flex:1;" />
+            <button type="button" class="btn btn-secondary btn-xs" id="btn-mem-search">🔍 检索记忆</button>
+          </div>
+          <div id="mem-search-results" class="col hidden" style="gap:6px; margin-bottom:12px;"></div>
+
+          <div id="mem-drafts-box" class="hidden" style="margin-bottom:12px; padding:12px; border-radius:10px; border:1px solid var(--warning); background:rgba(217,119,6,0.08);">
+            <div class="text-xs fw-600" style="margin-bottom:8px; color:var(--warning);">✨ 待审核的长期记忆草案（由 AI 提炼，批准后合并入 MEMORY.md）</div>
+            <div id="mem-drafts-list" class="col" style="gap:8px;"></div>
+          </div>
+
+          <div class="form-grid-2" style="gap:12px;">
+            <div>
+              <div class="row-between" style="margin-bottom:6px;">
+                <strong style="font-size:13px;">小助手长期记忆（MEMORY.md）</strong>
+                <button type="button" class="btn btn-primary btn-xs" id="btn-save-agent-memory">保存 MEMORY.md</button>
+              </div>
+              <textarea id="agent-memory-md-editor" class="ai-md-editor" style="min-height:210px;"></textarea>
+            </div>
+            <div>
+              <div class="row-between" style="margin-bottom:6px;">
+                <strong style="font-size:13px;">全局用户画像（data/ai/USER.md）</strong>
+                <button type="button" class="btn btn-primary btn-xs" id="btn-save-user-md">保存 USER.md</button>
+              </div>
+              <textarea id="user-md-editor" class="ai-md-editor" style="min-height:210px;"></textarea>
+            </div>
+          </div>
+
+          <div style="margin-top:12px;">
+            <div class="row-between" style="margin-bottom:6px;">
+              <strong style="font-size:13px;">近期每日工作日志（memory/YYYY-MM-DD.md）</strong>
+              <button type="button" class="btn btn-outline btn-xs" id="btn-append-daily">+ 追加今日日志</button>
+            </div>
+            <div id="mem-daily-list" class="col" style="gap:6px;"></div>
+          </div>
+        </div>
+
+        <!-- 2. Skill 技能库管理与审计回滚 -->
+        <div class="ai-card">
+          <div class="ai-card-header">
+            <div>
+              <h2 class="ai-card-title">Skill 技能库（渐进式披露 · SKILL.md）</h2>
+              <div class="ai-card-sub">System Prompt 仅注入 Skill 简介，小助手按需调用 <code>skill_view</code> 加载全文，亦可通过 <code>skill_propose</code> 沉淀经验。</div>
+            </div>
+            <button type="button" class="btn btn-primary btn-xs" id="btn-new-skill">+ 新建 Skill</button>
+          </div>
+
+          <div id="skill-editor-card" class="slot-item hidden" style="margin-bottom:12px; gap:8px;">
+            <div class="slot-item-head">
+              <strong>编辑 / 新建 Skill (SKILL.md)</strong>
+              <button type="button" class="btn btn-outline btn-xs" id="btn-cancel-skill">取消</button>
+            </div>
+            <div class="form-grid-2" style="gap:8px;">
+              <input id="sk-f-slug" type="text" class="mono" placeholder="英文标识 slug *（如 deploy-guide）" />
+              <input id="sk-f-name" type="text" placeholder="Skill 中文名称 *" />
+              <input id="sk-f-desc" type="text" placeholder="一句话适用场景简介 *" />
+              <input id="sk-f-scope" type="text" class="mono" value="global" placeholder="作用范围（global 或 agent:default）" />
+            </div>
+            <textarea id="sk-f-body" class="ai-md-editor" style="min-height:150px;" placeholder="编写标准 Markdown SOP 操作步骤..."></textarea>
+            <div class="row" style="justify-content:flex-end;">
+              <button type="button" class="btn btn-primary btn-xs" id="btn-save-skill">保存 Skill</button>
+            </div>
+          </div>
+
+          <div id="skills-grid" class="prompts-grid" style="margin-bottom:14px;"></div>
+
+          <details>
+            <summary class="text-xs fw-600 text-muted" style="cursor:pointer;">📜 Skill 变更审计账本（.curator_ledger.jsonl · 支持一键回滚）</summary>
+            <div id="skills-ledger-list" class="col" style="gap:6px; margin-top:8px;"></div>
+          </details>
         </div>
       </section>
     </main>

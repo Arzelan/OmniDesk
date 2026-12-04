@@ -751,6 +751,25 @@ body.ai-body {
 .md-code-head { display: flex; align-items: center; justify-content: space-between; padding: 5px 10px; font-size: 11px; color: var(--muted); border-bottom: 1px solid var(--border); }
 .btn-copy-code { border: 1px solid var(--border); background: var(--surface-solid); color: var(--text); font-size: 11px; padding: 2px 8px; border-radius: 6px; cursor: pointer; }
 .md-pre { margin: 0; padding: 10px 12px; overflow-x: auto; font-size: 12px; line-height: 1.5; }
+.md-hr { border: none; border-top: 1px solid var(--border); margin: 12px 0; }
+.md-task-list { list-style: none; padding-left: 6px; }
+.md-task-item { margin: 3px 0; }
+.md-table-wrap { margin: 10px 0; overflow-x: auto; border-radius: 10px; border: 1px solid var(--border); }
+.md-table { width: 100%; border-collapse: collapse; font-size: 12.5px; line-height: 1.5; }
+.md-table th, .md-table td { padding: 7px 11px; border-bottom: 1px solid var(--border); border-right: 1px solid var(--border); }
+.md-table th:last-child, .md-table td:last-child { border-right: none; }
+.md-table tr:last-child td { border-bottom: none; }
+.md-table thead th { background: var(--surface-2); font-weight: 700; color: var(--text); white-space: nowrap; }
+.md-table tbody tr:nth-child(even) { background: rgba(148, 163, 184, 0.05); }
+
+.session-streaming-tag {
+  font-size: 10px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(37, 99, 235, 0.16);
+  color: var(--primary);
+  font-weight: 600;
+}
 
 /* Prompts */
 .prompts-grid {
