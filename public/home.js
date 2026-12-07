@@ -1052,29 +1052,53 @@
       }
     });
 
-    // 聚合搜索栏（切换引擎 + 回车直达）
+    // 聚合搜索栏（切换引擎 + 回车直达 + 一键清空）
+    const searchInput = $('#home-search-input');
+    const searchClearBtn = $('#btn-home-search-clear');
+    const syncSearchClearBtn = () => {
+      if (!searchClearBtn || !searchInput) return;
+      searchClearBtn.classList.toggle('hidden', !searchInput.value);
+    };
     const syncSearchEngines = () => {
       $$('#home-search-engines .home-eng-btn').forEach(btn => {
         btn.dataset.active = String(btn.dataset.eng === hState.searchEngine);
       });
       const eng = SEARCH_ENGINES[hState.searchEngine] || SEARCH_ENGINES.google;
-      if ($('#home-search-input')) $('#home-search-input').placeholder = `使用 ${eng.label} 搜索，回车直达...`;
+      if (searchInput) searchInput.placeholder = `使用 ${eng.label} 搜索，回车直达...`;
     };
     syncSearchEngines();
+    syncSearchClearBtn();
+
+    searchInput?.addEventListener('input', syncSearchClearBtn);
+    searchInput?.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && searchInput.value) {
+        e.preventDefault();
+        searchInput.value = '';
+        syncSearchClearBtn();
+      }
+    });
+    searchClearBtn?.addEventListener('click', () => {
+      if (!searchInput) return;
+      searchInput.value = '';
+      syncSearchClearBtn();
+      searchInput.focus();
+    });
+
     $('#home-search-engines')?.addEventListener('click', (e) => {
       const btn = e.target.closest('button[data-eng]');
       if (!btn) return;
       hState.searchEngine = btn.dataset.eng;
       localStorage.setItem(LS_SEARCH_ENG, hState.searchEngine);
       syncSearchEngines();
-      $('#home-search-input')?.focus();
+      searchInput?.focus();
     });
-    $('#home-widget-searchBar')?.addEventListener('submit', (e) => {
+    $('#home-search-form')?.addEventListener('submit', (e) => {
       e.preventDefault();
-      const q = ($('#home-search-input')?.value || '').trim();
+      const q = (searchInput?.value || '').trim();
       if (!q) return;
       const eng = SEARCH_ENGINES[hState.searchEngine] || SEARCH_ENGINES.google;
       window.open(eng.url(q), '_blank', 'noopener,noreferrer');
+      syncSearchClearBtn();
     });
 
     // 番茄钟事件

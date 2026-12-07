@@ -1942,7 +1942,12 @@ const WEBDAV_JSON_FILES = [
   'reminders.json',
   'bookmarks.json',
   'examples.json',
-  'settings.json'
+  'settings.json',
+  'translations.json',
+  'vocab.json',
+  'learning-meta.json',
+  'learning-arch.json',
+  'learning-photo.json'
 ];
 const WEBDAV_ATTACHMENT_DIRS = ['uploads', 'memo-files'];
 
@@ -3597,10 +3602,124 @@ function clearAiRuntimeModelCache() {
 // ==================== OmniDesk 2.0 模块化 AI 路由桥接 ====================
 const { createAiRouter } = require('./src/routes/ai-router');
 const { createReminderScheduler } = require('./src/scheduler/reminders');
+const { createLearningManager } = require('./src/learning/manager');
+const { createLearningStudio } = require('./src/learning/studio');
 
 const reminderScheduler = createReminderScheduler({
   readReminders: () => readJsonArrayFile(REMINDERS_FILE),
   writeReminders: (list) => writeJsonArrayFile(REMINDERS_FILE, list),
+  writeAppLog
+});
+
+/**
+ * 通用结构化 JSON 大模型调用（供快速翻译、英语生词包生成、AI 口语陪练复用）
+ */
+async function callAssistantJson({ actionLabel = 'AI 分析', systemPrompt, userText, overrideModelId = '', temperature = 0.3 }) {
+  const model = resolveAssistantModelOrThrow(actionLabel, overrideModelId);
+  const upstreamUrl = buildUpstreamUrl(model.baseUrl, '/chat/completions', {
+    protocol: model.protocol,
+    endpoints: model.endpoints
+  });
+  const startMs = Date.now();
+  const resp = await httpRequestBuffer(upstreamUrl, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${model.apiKey}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      model: model.modelName,
+      messages: [
+        { role: 'system', content: systemPrompt },
+        { role: 'user', content: userText }
+      ],
+      temperature,
+      stream: false
+    }),
+    useProxy: Boolean(model.useProxy),
+    timeoutMs: 45000
+  });
+  const text = resp.buffer.toString('utf8');
+  if (resp.status < 200 || resp.status >= 300) {
+    throw new Error(`AI 接口返回 HTTP ${resp.status}: ${text.slice(0, 200)}`);
+  }
+  const data = JSON.parse(text);
+  let content = String(data?.choices?.[0]?.message?.content || '').trim();
+  content = content.replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
+  const parsed = extractJsonObjectFromText(content);
+  return {
+    parsed,
+    modelName: model.displayName || model.modelName,
+    ms: Date.now() - startMs
+  };
+}
+
+const learningManager = createLearningManager({
+  dataDir: DATA_DIR,
+  readJsonArrayFile,
+  writeJsonArrayFile,
+  callAssistantJson,
+  writeAppLog
+});
+
+/**
+ * 多模态视觉结构化 JSON 调用（供 AI 摄影拉片与个人评片室使用）
+ * 优先使用 2.0 视觉槽位 / 支持 vision 的助手模型 / 模型库首个可用视觉模型
+ */
+async function callVisionJson({ actionLabel = 'AI 视觉分析', systemPrompt, userText, imageDataUrl, temperature = 0.4 }) {
+  const baseModel = resolveAssistantModelOrThrow(actionLabel);
+  const resolved = resolveMemoModelForMultimodal(baseModel, true);
+  if (!resolved.canVision) {
+    const err = new Error(resolved.reason || '未检测到可用的视觉模型，请先在模型库配置并启用支持 Vision 的模型');
+    if (resolved.needsVaultUnlock) err.statusCode = 423;
+    throw err;
+  }
+  const model = resolved.model;
+  const upstreamUrl = buildUpstreamUrl(model.baseUrl, '/chat/completions', {
+    protocol: model.protocol,
+    endpoints: model.endpoints
+  });
+  const startMs = Date.now();
+  const resp = await httpRequestBuffer(upstreamUrl, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${model.apiKey}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      model: model.modelName,
+      messages: [
+        { role: 'system', content: systemPrompt },
+        {
+          role: 'user',
+          content: [
+            { type: 'text', text: userText },
+            { type: 'image_url', image_url: { url: imageDataUrl } }
+          ]
+        }
+      ],
+      temperature,
+      stream: false
+    }),
+    useProxy: Boolean(model.useProxy),
+    timeoutMs: 60000
+  });
+  const text = resp.buffer.toString('utf8');
+  if (resp.status < 200 || resp.status >= 300) {
+    throw new Error(`视觉模型返回 HTTP ${resp.status}: ${text.slice(0, 220)}`);
+  }
+  const data = JSON.parse(text);
+  let content = String(data?.choices?.[0]?.message?.content || '').trim();
+  content = content.replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
+  const parsed = extractJsonObjectFromText(content);
+  return {
+    parsed,
+    usedVision: true,
+    modelName: model.displayName || model.modelName,
+    ms: Date.now() - startMs
+  };
+}
+
+const learningStudio = createLearningStudio({
+  dataDir: DATA_DIR,
+  callAssistantJson,
+  callVisionJson,
+  httpRequestBuffer,
+  getSystemProxyUrl,
   writeAppLog
 });
 
@@ -4851,6 +4970,221 @@ const server = http.createServer(async (req, res) => {
         writeJsonArrayFile(BOOKMARKS_FILE, list);
         return sendJson(res, 200, { ok: true, id, items: list });
       }
+    }
+
+    // ==================== 快速翻译 & 学习中心 API ====================
+    if (req.method === 'GET' && pathname === '/api/learning/summary') {
+      return sendJson(res, 200, learningManager.getSummary());
+    }
+    if (req.method === 'POST' && pathname === '/api/learning/translate') {
+      const body = await readJsonBody(req);
+      try {
+        const record = await learningManager.translateText({
+          text: body.text,
+          targetLang: body.targetLang || 'auto',
+          overrideModelId: body.modelId || ''
+        });
+        return sendJson(res, 200, { ok: true, record, summary: learningManager.getSummary() });
+      } catch (err) {
+        writeAppLog('ERROR', 'LEARNING', `快速翻译失败: ${err.message}`);
+        return sendJson(res, err.statusCode || 400, { error: err.message });
+      }
+    }
+    if (req.method === 'GET' && pathname === '/api/learning/translations') {
+      return sendJson(res, 200, { items: learningManager.listTranslations() });
+    }
+    if (req.method === 'POST' && pathname === '/api/learning/translations/clear') {
+      learningManager.clearTranslations();
+      return sendJson(res, 200, { ok: true, items: [] });
+    }
+    const trMatch = pathname.match(/^\/api\/learning\/translations\/([^/]+)$/);
+    if (trMatch && req.method === 'DELETE') {
+      const id = decodeURIComponent(trMatch[1]);
+      const items = learningManager.deleteTranslation(id);
+      return sendJson(res, 200, { ok: true, id, items });
+    }
+    if (req.method === 'GET' && pathname === '/api/learning/vocab') {
+      return sendJson(res, 200, { items: learningManager.listVocab(), summary: learningManager.getSummary() });
+    }
+    if (req.method === 'POST' && pathname === '/api/learning/vocab/ai-generate') {
+      const body = await readJsonBody(req);
+      try {
+        const out = await learningManager.aiGenerateVocabPack({
+          topic: body.topic,
+          count: body.count,
+          level: body.level,
+          overrideModelId: body.modelId || ''
+        });
+        return sendJson(res, 200, { ok: true, ...out, summary: learningManager.getSummary() });
+      } catch (err) {
+        writeAppLog('ERROR', 'LEARNING', `AI 生成词包失败: ${err.message}`);
+        return sendJson(res, err.statusCode || 400, { error: err.message });
+      }
+    }
+    if (req.method === 'POST' && pathname === '/api/learning/vocab') {
+      const body = await readJsonBody(req);
+      try {
+        const out = learningManager.addVocab(body || {});
+        return sendJson(res, out.duplicated ? 200 : 201, { ok: true, ...out, summary: learningManager.getSummary() });
+      } catch (err) {
+        return sendJson(res, 400, { error: err.message });
+      }
+    }
+    const vocabReviewMatch = pathname.match(/^\/api\/learning\/vocab\/([^/]+)\/review$/);
+    if (vocabReviewMatch && req.method === 'POST') {
+      const id = decodeURIComponent(vocabReviewMatch[1]);
+      const body = await readJsonBody(req);
+      try {
+        const out = learningManager.reviewVocab(id, body?.rating);
+        return sendJson(res, 200, { ok: true, ...out, summary: learningManager.getSummary() });
+      } catch (err) {
+        return sendJson(res, 400, { error: err.message });
+      }
+    }
+    const vocabMatch = pathname.match(/^\/api\/learning\/vocab\/([^/]+)$/);
+    if (vocabMatch) {
+      const id = decodeURIComponent(vocabMatch[1]);
+      if (req.method === 'PUT' || req.method === 'PATCH') {
+        const body = await readJsonBody(req);
+        try {
+          const out = learningManager.updateVocab(id, body || {});
+          return sendJson(res, 200, { ok: true, ...out, summary: learningManager.getSummary() });
+        } catch (err) {
+          return sendJson(res, 404, { error: err.message });
+        }
+      }
+      if (req.method === 'DELETE') {
+        const out = learningManager.deleteVocab(id);
+        return sendJson(res, 200, { ok: true, id, ...out, summary: learningManager.getSummary() });
+      }
+    }
+    if (req.method === 'POST' && pathname === '/api/learning/speaking/chat') {
+      const body = await readJsonBody(req);
+      try {
+        const out = await learningManager.speakingChat({
+          scenario: body.scenario,
+          level: body.level,
+          history: body.history,
+          userMessage: body.userMessage,
+          overrideModelId: body.modelId || ''
+        });
+        return sendJson(res, 200, { ok: true, ...out, summary: learningManager.getSummary() });
+      } catch (err) {
+        writeAppLog('ERROR', 'LEARNING', `AI 口语陪练失败: ${err.message}`);
+        return sendJson(res, err.statusCode || 400, { error: err.message });
+      }
+    }
+
+    // ==================== 架构师知识图谱 & 系统设计评审室 API ====================
+    if (req.method === 'GET' && pathname === '/api/learning/arch/overview') {
+      return sendJson(res, 200, learningStudio.getArchOverview());
+    }
+    if (req.method === 'POST' && pathname === '/api/learning/arch/progress') {
+      const body = await readJsonBody(req);
+      try {
+        return sendJson(res, 200, { ok: true, ...learningStudio.setArchProgress(body.topicId, body.status) });
+      } catch (err) {
+        return sendJson(res, 400, { error: err.message });
+      }
+    }
+    if (req.method === 'POST' && pathname === '/api/learning/arch/explain') {
+      const body = await readJsonBody(req);
+      try {
+        const out = await learningStudio.explainArchTopic(body.topicId, { force: Boolean(body.force) });
+        return sendJson(res, 200, { ok: true, ...out, overview: learningStudio.getArchOverview() });
+      } catch (err) {
+        writeAppLog('ERROR', 'LEARNING', `架构师精讲失败: ${err.message}`);
+        return sendJson(res, err.statusCode || 400, { error: err.message });
+      }
+    }
+    if (req.method === 'POST' && pathname === '/api/learning/arch/design-review') {
+      const body = await readJsonBody(req);
+      try {
+        const out = await learningStudio.reviewSystemDesign({
+          caseTitle: body.caseTitle,
+          userAnswer: body.userAnswer,
+          history: body.history,
+          wantReference: Boolean(body.wantReference)
+        });
+        return sendJson(res, 200, { ok: true, ...out });
+      } catch (err) {
+        writeAppLog('ERROR', 'LEARNING', `系统设计评审失败: ${err.message}`);
+        return sendJson(res, err.statusCode || 400, { error: err.message });
+      }
+    }
+
+    // ==================== 摄影知识库 & 自动抓图 AI 拉片 + 评片室 API ====================
+    if (req.method === 'GET' && pathname === '/api/learning/photo/overview') {
+      return sendJson(res, 200, learningStudio.getPhotoOverview());
+    }
+    if (req.method === 'POST' && pathname === '/api/learning/photo/progress') {
+      const body = await readJsonBody(req);
+      try {
+        return sendJson(res, 200, { ok: true, ...learningStudio.setPhotoProgress(body.topicId, body.status) });
+      } catch (err) {
+        return sendJson(res, 400, { error: err.message });
+      }
+    }
+    if (req.method === 'POST' && pathname === '/api/learning/photo/explain') {
+      const body = await readJsonBody(req);
+      try {
+        const out = await learningStudio.explainPhotoTopic(body.topicId, { force: Boolean(body.force) });
+        return sendJson(res, 200, { ok: true, ...out, overview: learningStudio.getPhotoOverview() });
+      } catch (err) {
+        writeAppLog('ERROR', 'LEARNING', `摄影知识精讲失败: ${err.message}`);
+        return sendJson(res, err.statusCode || 400, { error: err.message });
+      }
+    }
+    if (req.method === 'POST' && pathname === '/api/learning/photo/params') {
+      const body = await readJsonBody(req);
+      try {
+        const out = await learningStudio.suggestShootingParams({ scene: body.scene, gear: body.gear });
+        return sendJson(res, 200, { ok: true, ...out });
+      } catch (err) {
+        return sendJson(res, err.statusCode || 400, { error: err.message });
+      }
+    }
+    if (req.method === 'POST' && pathname === '/api/learning/photo/discover') {
+      const body = await readJsonBody(req);
+      try {
+        const out = await learningStudio.discoverAndAnalyzePhoto({ theme: body.theme || 'featured' });
+        return sendJson(res, 200, { ok: true, ...out });
+      } catch (err) {
+        writeAppLog('ERROR', 'LEARNING', `自动抓图拉片失败: ${err.message}`);
+        return sendJson(res, err.statusCode || 400, { error: err.message });
+      }
+    }
+    if (req.method === 'POST' && pathname === '/api/learning/photo/inspirations') {
+      const body = await readJsonBody(req);
+      try {
+        const out = learningStudio.savePhotoInspiration(body || {});
+        return sendJson(res, 200, { ok: true, ...out });
+      } catch (err) {
+        return sendJson(res, 400, { error: err.message });
+      }
+    }
+    const photoInspMatch = pathname.match(/^\/api\/learning\/photo\/inspirations\/([^/]+)$/);
+    if (photoInspMatch && req.method === 'DELETE') {
+      const id = decodeURIComponent(photoInspMatch[1]);
+      return sendJson(res, 200, { ok: true, ...learningStudio.deletePhotoInspiration(id) });
+    }
+    if (req.method === 'POST' && pathname === '/api/learning/photo/critique') {
+      const body = await readJsonBody(req);
+      try {
+        const out = await learningStudio.critiqueUserPhoto({
+          imageDataUrl: body.imageDataUrl,
+          title: body.title
+        });
+        return sendJson(res, 200, { ok: true, ...out });
+      } catch (err) {
+        writeAppLog('ERROR', 'LEARNING', `AI 摄影评片失败: ${err.message}`);
+        return sendJson(res, err.statusCode || 400, { error: err.message });
+      }
+    }
+    const photoCritMatch = pathname.match(/^\/api\/learning\/photo\/critique\/([^/]+)$/);
+    if (photoCritMatch && req.method === 'DELETE') {
+      const id = decodeURIComponent(photoCritMatch[1]);
+      return sendJson(res, 200, { ok: true, ...learningStudio.deleteUserCritique(id) });
     }
 
     // ==================== 定时提醒任务 CRUD 与后端推送 ====================

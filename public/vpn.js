@@ -72,6 +72,7 @@
     assets: 'data/assets.json',
     memos: 'data/memos.json',
     reminders: 'data/reminders.json',
+    learning: 'data/vocab.json',
     settings: 'data/settings.json'
   };
 
@@ -94,6 +95,7 @@
     $('#assets-topbar-title')?.classList.toggle('hidden', mod !== 'assets');
     $('#memos-topbar-title')?.classList.toggle('hidden', mod !== 'memos');
     $('#reminders-topbar-title')?.classList.toggle('hidden', mod !== 'reminders');
+    $('#learning-topbar-title')?.classList.toggle('hidden', mod !== 'learning');
     $('#settings-topbar-title')?.classList.toggle('hidden', mod !== 'settings');
 
     $('#view-home')?.classList.toggle('hidden', mod !== 'home');
@@ -102,6 +104,7 @@
     $('#view-assets')?.classList.toggle('hidden', mod !== 'assets');
     $('#view-memos')?.classList.toggle('hidden', mod !== 'memos');
     $('#view-reminders')?.classList.toggle('hidden', mod !== 'reminders');
+    $('#view-learning')?.classList.toggle('hidden', mod !== 'learning');
     $('#view-settings')?.classList.toggle('hidden', mod !== 'settings');
 
     ['models', 'parser', 'playground', 'compare', 'benchmark'].forEach(t => {

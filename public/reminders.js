@@ -2,10 +2,12 @@
 // OmniDesk - 定时提醒任务模块（Chrome 系统桌面通知 + 循环调度 + AI 自动创建）
 // =========================================================================
 (function initRemindersModule() {
+  const LS_REM_VIEW = 'omnidesk_reminders_view_mode';
   const nowInit = new Date();
   const rState = {
     items: [],
     filter: 'pending', // pending | all | done
+    viewMode: localStorage.getItem(LS_REM_VIEW) === 'calendar' ? 'calendar' : 'list', // list | calendar
     search: '',
     filterDate: '',    // YYYY-MM-DD（点击日历日期筛选）
     calYear: nowInit.getFullYear(),
@@ -364,13 +366,136 @@
     grid.innerHTML = cells.join('');
   }
 
+  // ==================== 视图切换 & Google Calendar 风格大月历 ====================
+  function syncReminderViewMode() {
+    const isCal = rState.viewMode === 'calendar';
+    $('#rem-list-layout')?.classList.toggle('hidden', isCal);
+    $('#rem-bigcal-wrap')?.classList.toggle('hidden', !isCal);
+    $('#btn-rem-select-all')?.classList.toggle('hidden', isCal);
+    if (isCal) {
+      $('#btn-rem-batch-delete')?.classList.add('hidden');
+    }
+    $$('.rem-view-btn').forEach((btn) => {
+      btn.dataset.active = String(btn.dataset.remView === rState.viewMode);
+    });
+  }
+
+  function renderBigCalendar() {
+    const grid = $('#rem-bigcal-grid');
+    const titleEl = $('#rem-bigcal-title');
+    const countEl = $('#rem-bigcal-month-count');
+    if (!grid || !titleEl) return;
+
+    const y = rState.calYear;
+    const m = rState.calMonth;
+    titleEl.textContent = `${y} 年 ${m + 1} 月`;
+
+    // 按当前状态过滤与关键词搜索聚合所有匹配提醒到日期桶
+    const q = rState.search.trim().toLowerCase();
+    const dayMap = new Map();
+    const monthPrefix = `${y}-${pad2(m + 1)}-`;
+    let monthTotal = 0;
+
+    for (const item of rState.items) {
+      if (rState.filter === 'pending' && item.status !== 'pending' && item.status !== 'paused') continue;
+      if (rState.filter === 'done' && item.status !== 'done' && item.status !== 'triggered') continue;
+      if (q) {
+        const hay = `${item.title} ${item.content || ''} ${item.remindAt || ''}`.toLowerCase();
+        if (!hay.includes(q)) continue;
+      }
+      const dk = getDateKeyFromMs(item.remindAtMs);
+      if (!dayMap.has(dk)) dayMap.set(dk, []);
+      dayMap.get(dk).push(item);
+      if (dk.startsWith(monthPrefix)) monthTotal++;
+    }
+
+    // 每日内按时间升序排列
+    for (const list of dayMap.values()) {
+      list.sort((a, b) => (a.remindAtMs || 0) - (b.remindAtMs || 0));
+    }
+
+    if (countEl) countEl.textContent = `本月 ${monthTotal} 条`;
+
+    // 计算完整月历矩阵（含上月尾与下月头，共 35 或 42 格）
+    const firstDayOfWeek = new Date(y, m, 1).getDay(); // 0=周日
+    const daysInMonth = new Date(y, m + 1, 0).getDate();
+    const totalCells = Math.ceil((firstDayOfWeek + daysInMonth) / 7) * 7;
+    const startDate = new Date(y, m, 1 - firstDayOfWeek);
+    const todayKey = getDateKeyFromMs(Date.now());
+    const MAX_EVENTS_PER_CELL = 4;
+
+    const cellsHtml = [];
+    for (let i = 0; i < totalCells; i++) {
+      const cellDate = new Date(startDate.getFullYear(), startDate.getMonth(), startDate.getDate() + i);
+      const cy = cellDate.getFullYear();
+      const cm = cellDate.getMonth();
+      const cd = cellDate.getDate();
+      const dk = `${cy}-${pad2(cm + 1)}-${pad2(cd)}`;
+      const isOtherMonth = cm !== m;
+      const isToday = dk === todayKey;
+      const dow = cellDate.getDay();
+      const isWeekend = dow === 0 || dow === 6;
+
+      const dayItems = dayMap.get(dk) || [];
+      const visibleItems = dayItems.slice(0, MAX_EVENTS_PER_CELL);
+      const hiddenCount = dayItems.length - visibleItems.length;
+
+      const eventsHtml = visibleItems.map((item) => {
+        const isDone = item.status === 'done' || item.status === 'triggered';
+        const isPaused = item.status === 'paused';
+        const stateCls = isDone ? 'is-done' : isPaused ? 'is-paused' : '';
+        const hhmm = getHhmmFromMs(item.remindAtMs);
+        const icons = [
+          item.repeat && item.repeat !== 'none' ? '🔁' : '',
+          item.emailNotify ? '📧' : ''
+        ].filter(Boolean).join('');
+        const tip = `${hhmm} ${item.title}${item.content ? '\n' + item.content : ''}`;
+        return `
+          <button type="button" class="rem-bigcal-event ${stateCls}" data-bigcal-edit="${escapeHtml(item.id)}" title="${escapeHtml(tip)}">
+            <span class="rem-bigcal-ev-time mono">${escapeHtml(hhmm)}</span>
+            <span class="rem-bigcal-ev-title">${icons ? icons + ' ' : ''}${escapeHtml(item.title)}</span>
+          </button>
+        `;
+      }).join('');
+
+      const moreHtml = hiddenCount > 0
+        ? `<button type="button" class="rem-bigcal-more" data-bigcal-more="${dk}">+${hiddenCount} 条更多</button>`
+        : '';
+
+      const dayLabel = cd === 1 && isOtherMonth ? `${cm + 1}月1日` : String(cd);
+      const cellCls = [
+        'rem-bigcal-cell',
+        isOtherMonth ? 'is-other-month' : '',
+        isToday ? 'is-today' : '',
+        isWeekend ? 'is-weekend' : ''
+      ].filter(Boolean).join(' ');
+
+      cellsHtml.push(`
+        <div class="${cellCls}" data-bigcal-date="${dk}">
+          <div class="rem-bigcal-cell-top">
+            <span class="rem-bigcal-daynum">${escapeHtml(dayLabel)}</span>
+            <button type="button" class="rem-bigcal-add-btn" data-bigcal-add="${dk}" title="在 ${dk} 新建提醒">+</button>
+          </div>
+          <div class="rem-bigcal-events">
+            ${eventsHtml}
+            ${moreHtml}
+          </div>
+        </div>
+      `);
+    }
+
+    grid.innerHTML = cellsHtml.join('');
+  }
+
   // ==================== 渲染按日分组时间线 + 日历表 ====================
   function renderRemindersList() {
     const listEl = $('#reminders-list');
     const emptyEl = $('#reminders-empty');
     if (!listEl || !emptyEl) return;
 
+    syncReminderViewMode();
     renderReminderCalendar();
+    renderBigCalendar();
     const filtered = getFilteredReminders();
     syncSelectionToolbar(filtered);
 
@@ -485,7 +610,7 @@
     renderNextAckModal();
   }
 
-  function openReminderModal(item = null) {
+  function openReminderModal(item = null, presetDateKey = '') {
     $('#reminder-modal-title').textContent = item ? '编辑定时提醒' : '新建定时提醒';
     $('#rf-id').value = item ? item.id : '';
     $('#rf-title').value = item ? (item.title || '') : '';
@@ -493,7 +618,20 @@
     $('#rf-repeat').value = item ? (item.repeat || 'none') : 'none';
     const emailCb = $('#rf-emailNotify');
     if (emailCb) emailCb.checked = Boolean(item?.emailNotify);
-    const defaultDate = item?.remindAtMs ? new Date(item.remindAtMs) : new Date(Date.now() + 15 * 60000);
+    let defaultDate;
+    if (item?.remindAtMs) {
+      defaultDate = new Date(item.remindAtMs);
+    } else if (presetDateKey && /^\d{4}-\d{2}-\d{2}$/.test(presetDateKey)) {
+      const todayKey = getDateKeyFromMs(Date.now());
+      if (presetDateKey === todayKey) {
+        defaultDate = new Date(Date.now() + 15 * 60000);
+      } else {
+        const [py, pm, pd] = presetDateKey.split('-').map(Number);
+        defaultDate = new Date(py, pm - 1, pd, 9, 0, 0);
+      }
+    } else {
+      defaultDate = new Date(Date.now() + 15 * 60000);
+    }
     $('#rf-remindAt').value = formatDateTimeLocal(defaultDate);
     $('#reminder-modal').classList.remove('hidden');
     setTimeout(() => $('#rf-title')?.focus(), 40);
@@ -679,24 +817,74 @@
       }
     });
 
-    // 日历翻月 / 回今天 / 点击日期筛选
-    $('#btn-rem-cal-prev')?.addEventListener('click', () => {
+    // 列表 / 大月历视图切换
+    $$('.rem-view-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const nextView = btn.dataset.remView === 'calendar' ? 'calendar' : 'list';
+        rState.viewMode = nextView;
+        localStorage.setItem(LS_REM_VIEW, nextView);
+        renderRemindersList();
+      });
+    });
+
+    // 日历翻月 / 回今天 / 点击日期筛选（小日历与大月历共享年月状态）
+    const goPrevMonth = () => {
       rState.calMonth--;
       if (rState.calMonth < 0) { rState.calMonth = 11; rState.calYear--; }
       renderReminderCalendar();
-    });
-    $('#btn-rem-cal-next')?.addEventListener('click', () => {
+      renderBigCalendar();
+    };
+    const goNextMonth = () => {
       rState.calMonth++;
       if (rState.calMonth > 11) { rState.calMonth = 0; rState.calYear++; }
       renderReminderCalendar();
-    });
-    $('#btn-rem-cal-today')?.addEventListener('click', () => {
+      renderBigCalendar();
+    };
+    const goTodayMonth = () => {
       const now = new Date();
       rState.calYear = now.getFullYear();
       rState.calMonth = now.getMonth();
       rState.filterDate = '';
       renderRemindersList();
+    };
+
+    $('#btn-rem-cal-prev')?.addEventListener('click', goPrevMonth);
+    $('#btn-rem-cal-next')?.addEventListener('click', goNextMonth);
+    $('#btn-rem-cal-today')?.addEventListener('click', goTodayMonth);
+    $('#btn-rem-bigcal-prev')?.addEventListener('click', goPrevMonth);
+    $('#btn-rem-bigcal-next')?.addEventListener('click', goNextMonth);
+    $('#btn-rem-bigcal-today')?.addEventListener('click', goTodayMonth);
+
+    // 大月历格子交互：点击事件编辑、点击 +N 更多切回列表看当天、点击空白或 + 在当日新建
+    $('#rem-bigcal-grid')?.addEventListener('click', (e) => {
+      const editBtn = e.target.closest('button[data-bigcal-edit]');
+      if (editBtn) {
+        e.stopPropagation();
+        const item = rState.items.find((r) => r.id === editBtn.dataset.bigcalEdit);
+        if (item) openReminderModal(item);
+        return;
+      }
+      const moreBtn = e.target.closest('button[data-bigcal-more]');
+      if (moreBtn) {
+        e.stopPropagation();
+        rState.filterDate = moreBtn.dataset.bigcalMore || '';
+        rState.viewMode = 'list';
+        localStorage.setItem(LS_REM_VIEW, 'list');
+        renderRemindersList();
+        return;
+      }
+      const addBtn = e.target.closest('button[data-bigcal-add]');
+      if (addBtn) {
+        e.stopPropagation();
+        openReminderModal(null, addBtn.dataset.bigcalAdd || '');
+        return;
+      }
+      const cell = e.target.closest('.rem-bigcal-cell[data-bigcal-date]');
+      if (cell) {
+        openReminderModal(null, cell.dataset.bigcalDate || '');
+      }
     });
+
     $('#rem-cal-grid')?.addEventListener('click', (e) => {
       const cell = e.target.closest('button[data-rem-cal-date]');
       if (!cell) return;

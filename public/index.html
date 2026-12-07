@@ -102,6 +102,14 @@
           <span class="sidebar-item-text">定时提醒</span>
           <span id="sidebar-reminders-count" class="badge-count">0</span>
         </button>
+        <button type="button" class="sidebar-item" data-module="learning" data-active="false">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"></path>
+            <path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"></path>
+          </svg>
+          <span class="sidebar-item-text">学习中心</span>
+          <span id="sidebar-learning-count" class="badge-count" title="今日待复习生词数">0</span>
+        </button>
         <div class="sidebar-group-label" style="margin-top:8px;">系统设置</div>
         <button type="button" class="sidebar-item" data-module="settings" data-active="false">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -166,7 +174,11 @@
             </div>
             <div id="reminders-topbar-title" class="hidden row" style="gap:8px;">
               <strong style="font-size:15px;">定时提醒任务</strong>
-              <span class="text-xs text-muted">Chrome 系统桌面通知 · 循环提醒 · 随手记 AI 自动识别</span>
+              <span class="text-xs text-muted">系统原生离线桌面通知 · 谷歌日历风大月历 · 随手记 AI 自动识别</span>
+            </div>
+            <div id="learning-topbar-title" class="hidden row" style="gap:8px;">
+              <strong style="font-size:15px;">📚 学习中心</strong>
+              <span class="text-xs text-muted">英语生词 & 口语陪练 · 架构师图谱 & 设计评审 · 摄影大片拉片 & AI 评片</span>
             </div>
             <div id="settings-topbar-title" class="hidden row" style="gap:8px;">
               <strong style="font-size:15px;">配置管理</strong>
@@ -175,6 +187,9 @@
           </div>
 
           <div class="row" style="flex-shrink:0; gap:8px;">
+            <button id="btn-global-translate-open" type="button" class="btn btn-outline btn-xs" title="打开全局快速翻译弹窗 (快捷键 Alt + T)">
+              🌐 翻译
+            </button>
             <div class="dropdown-wrap" id="notif-center-wrap">
               <button id="btn-notif-center" type="button" class="btn btn-outline btn-xs" title="查看所有弹窗消息与 AI 分析/提醒历史记录" style="position:relative; padding-right:10px;">
                 🔔 消息记录
@@ -308,19 +323,54 @@
         </div>
       </div>
 
-      <!-- 紧凑中栏：聚合搜索栏（可自选关闭）+ 常用网站快捷导航 -->
+      <!-- 紧凑中栏：聚合搜索 / 快速翻译双模式（可自选关闭）+ 常用网站快捷导航 -->
       <div class="card col" style="gap:10px; padding:12px 14px;">
-        <form id="home-widget-searchBar" class="home-search-bar">
-          <div id="home-search-engines" class="home-search-engines">
-            <button type="button" class="home-eng-btn" data-eng="google" data-active="true">Google</button>
-            <button type="button" class="home-eng-btn" data-eng="baidu" data-active="false">百度</button>
-            <button type="button" class="home-eng-btn" data-eng="github" data-active="false">GitHub</button>
-            <button type="button" class="home-eng-btn" data-eng="bilibili" data-active="false">B站</button>
-            <button type="button" class="home-eng-btn" data-eng="zhihu" data-active="false">知乎</button>
+        <div id="home-widget-searchBar" class="col" style="gap:8px;">
+          <div class="home-search-bar">
+            <div class="home-bar-mode-switch" role="tablist" aria-label="搜索或翻译模式">
+              <button type="button" class="home-mode-btn" data-home-bar-mode="search" data-active="true">🔍 搜索</button>
+              <button type="button" class="home-mode-btn" data-home-bar-mode="translate" data-active="false">🌐 翻译</button>
+            </div>
+
+            <!-- 模式 A：聚合搜索 -->
+            <form id="home-search-form" class="home-search-form-inner">
+              <div id="home-search-engines" class="home-search-engines">
+                <button type="button" class="home-eng-btn" data-eng="google" data-active="true">Google</button>
+                <button type="button" class="home-eng-btn" data-eng="baidu" data-active="false">百度</button>
+                <button type="button" class="home-eng-btn" data-eng="github" data-active="false">GitHub</button>
+                <button type="button" class="home-eng-btn" data-eng="bilibili" data-active="false">B站</button>
+                <button type="button" class="home-eng-btn" data-eng="zhihu" data-active="false">知乎</button>
+              </div>
+              <div class="home-search-input-wrap">
+                <input id="home-search-input" type="text" placeholder="输入关键词，回车直达搜索..." autocomplete="off" />
+                <button type="button" id="btn-home-search-clear" class="home-search-clear hidden" title="清空搜索内容 (Esc)" aria-label="清空搜索内容">✕</button>
+              </div>
+              <button type="submit" class="btn btn-primary btn-xs" style="padding:7px 14px;">搜索</button>
+            </form>
+
+            <!-- 模式 B：快速翻译（AI 驱动，支持中↔外互译 + 书面/口语例句） -->
+            <form id="home-translate-form" class="home-search-form-inner hidden">
+              <select id="home-translate-lang" class="home-tr-lang-select" title="选择目标语言">
+                <option value="auto">自动 (中↔英)</option>
+                <option value="en">译为 英语</option>
+                <option value="zh">译为 中文</option>
+                <option value="ja">译为 日语</option>
+                <option value="ko">译为 韩语</option>
+                <option value="fr">译为 法语</option>
+                <option value="de">译为 德语</option>
+                <option value="es">译为 西班牙语</option>
+              </select>
+              <div class="home-search-input-wrap">
+                <input id="home-translate-input" type="text" placeholder="输入中文或外语，回车即刻翻译并生成书面/口语例句..." autocomplete="off" />
+                <button type="button" id="btn-home-translate-clear" class="home-search-clear hidden" title="清空输入 (Esc)" aria-label="清空输入">✕</button>
+              </div>
+              <button type="submit" id="btn-home-translate-run" class="btn btn-primary btn-xs" style="padding:7px 14px;">翻译</button>
+            </form>
           </div>
-          <input id="home-search-input" type="text" placeholder="输入关键词，回车直达搜索..." />
-          <button type="submit" class="btn btn-primary btn-xs" style="padding:7px 14px;">搜索</button>
-        </form>
+
+          <!-- 主页快速翻译结果展开区（默认隐藏，翻译后展示，可一键收起） -->
+          <div id="home-translate-result" class="tr-result-box hidden"></div>
+        </div>
 
         <div class="row-between" style="gap:8px;">
           <div id="home-bookmarks-grid" class="home-bookmarks-grid" style="flex:1;"></div>
@@ -1366,6 +1416,10 @@ Python 是一种广泛用于人工智能和后端开发的高级编程语言。
 
       <div class="card models-toolbar" style="flex-wrap:wrap; gap:8px;">
         <div class="models-toolbar-left" style="flex-wrap:wrap; gap:6px;">
+          <div class="rem-view-switch" role="tablist" aria-label="提醒视图切换">
+            <button type="button" class="rem-view-btn" data-rem-view="list" data-active="true">📋 列表</button>
+            <button type="button" class="rem-view-btn" data-rem-view="calendar" data-active="false">📅 大月历</button>
+          </div>
           <button type="button" data-rem-filter="pending" class="btn btn-primary btn-xs rem-filter-btn">待提醒</button>
           <button type="button" data-rem-filter="all" class="btn btn-outline btn-xs rem-filter-btn">全部任务</button>
           <button type="button" data-rem-filter="done" class="btn btn-outline btn-xs rem-filter-btn">已完成 / 已触发</button>
@@ -1379,8 +1433,8 @@ Python 是一种广泛用于人工智能和后端开发的高级编程语言。
         </div>
       </div>
 
-      <!-- 双栏布局：左侧按日分组时间线，右侧月度日程日历表 -->
-      <div class="rem-layout">
+      <!-- 视图 A：双栏布局（左侧按日分组时间线，右侧迷你月度日程日历） -->
+      <div id="rem-list-layout" class="rem-layout">
         <div class="rem-main-col">
           <div id="reminders-list" class="rem-timeline"></div>
           <div id="reminders-empty" class="card hidden" style="text-align:center; padding:42px 16px;">
@@ -1404,10 +1458,328 @@ Python 是一种广泛用于人工智能和后端开发的高级编程语言。
             </div>
             <div id="rem-cal-grid" class="rem-cal-grid"></div>
             <div class="text-xs text-muted" style="margin-top:10px; line-height:1.5;">
-              点击日历中有徽章的日期，可快速筛选查看当日所有提醒；再次点击恢复全部。
+              点击日历中有徽章的日期，可快速筛选查看当日所有提醒；或切换上方「📅 大月历」总览整月日程。
             </div>
           </div>
         </aside>
+      </div>
+
+      <!-- 视图 B：Google Calendar 风格全宽大月历视图 -->
+      <div id="rem-bigcal-wrap" class="card rem-bigcal-card hidden">
+        <div class="rem-bigcal-header">
+          <div class="row" style="gap:8px; flex-wrap:wrap; align-items:center;">
+            <div class="row" style="gap:4px;">
+              <button type="button" id="btn-rem-bigcal-prev" class="btn btn-outline btn-xs" title="上个月">‹</button>
+              <button type="button" id="btn-rem-bigcal-today" class="btn btn-outline btn-xs">今天</button>
+              <button type="button" id="btn-rem-bigcal-next" class="btn btn-outline btn-xs" title="下个月">›</button>
+            </div>
+            <strong id="rem-bigcal-title" style="font-size:16px; letter-spacing:0.01em;">--</strong>
+            <span id="rem-bigcal-month-count" class="tag">本月 0 条</span>
+          </div>
+          <div class="row text-xs text-muted" style="gap:10px; flex-wrap:wrap; align-items:center;">
+            <span class="rem-legend-item"><i class="rem-legend-dot is-pending"></i>待提醒</span>
+            <span class="rem-legend-item"><i class="rem-legend-dot is-done"></i>已完成/已触发</span>
+            <span class="rem-legend-item"><i class="rem-legend-dot is-paused"></i>已暂停</span>
+            <span style="opacity:0.8;">· 点击空白处新建，点击事项编辑</span>
+          </div>
+        </div>
+        <div class="rem-bigcal-weekdays">
+          <span>周日</span><span>周一</span><span>周二</span><span>周三</span><span>周四</span><span>周五</span><span>周六</span>
+        </div>
+        <div id="rem-bigcal-grid" class="rem-bigcal-grid"></div>
+      </div>
+    </section>
+
+    <!-- ==================== MODULE 5.6: 学习中心 (LEARNING HUB) ==================== -->
+    <section id="view-learning" class="section hidden">
+      <!-- 顶部学习统计与语音引擎切换 -->
+      <div class="card lrn-hero-bar">
+        <div class="lrn-kpi-row">
+          <div class="lrn-kpi-pill">
+            <span class="text-xs text-muted">🔥 连续打卡</span>
+            <strong id="lrn-stat-streak" class="mono">0 天</strong>
+          </div>
+          <div class="lrn-kpi-pill is-highlight">
+            <span class="text-xs text-muted">⏰ 今日待复习</span>
+            <strong id="lrn-stat-due" class="mono">0 词</strong>
+          </div>
+          <div class="lrn-kpi-pill">
+            <span class="text-xs text-muted">📚 生词总数</span>
+            <strong id="lrn-stat-total" class="mono">0 词</strong>
+          </div>
+          <div class="lrn-kpi-pill">
+            <span class="text-xs text-muted">✅ 已掌握</span>
+            <strong id="lrn-stat-mastered" class="mono">0 词</strong>
+          </div>
+          <div class="lrn-kpi-pill">
+            <span class="text-xs text-muted">✨ 今日练习</span>
+            <strong id="lrn-stat-today" class="mono">0 次</strong>
+          </div>
+        </div>
+        <div class="row" style="gap:8px; flex-wrap:wrap; align-items:center;">
+          <label class="row text-xs text-muted" style="gap:5px; align-items:center;" title="默认使用浏览器自带免费语音引擎；如已在 AI 工作站配置 TTS 模型也可切换">
+            <span>🔊 朗读引擎</span>
+            <select id="lrn-tts-engine" style="width:auto; padding:4px 8px; font-size:12px;">
+              <option value="browser">浏览器免费语音（默认）</option>
+              <option value="ai-tts">OmniDesk TTS 大模型</option>
+            </select>
+          </label>
+          <button type="button" id="btn-lrn-open-translate" class="btn btn-primary btn-xs">🌐 快速翻译 (Alt+T)</button>
+        </div>
+      </div>
+
+      <!-- 学习中心子模块切换 Tab -->
+      <div class="card models-toolbar" style="flex-wrap:wrap; gap:8px;">
+        <div class="lrn-tabs" role="tablist">
+          <button type="button" class="lrn-tab-btn" data-lrn-tab="vocab" data-active="true">📖 英语生词与复习</button>
+          <button type="button" class="lrn-tab-btn" data-lrn-tab="speaking" data-active="false">🗣️ AI 口语陪练</button>
+          <button type="button" class="lrn-tab-btn" data-lrn-tab="arch" data-active="false">🏗️ 架构师学习</button>
+          <button type="button" class="lrn-tab-btn" data-lrn-tab="photo" data-active="false">📷 摄影 & AI 评片室</button>
+          <button type="button" class="lrn-tab-btn" data-lrn-tab="history" data-active="false">🌐 翻译历史</button>
+        </div>
+      </div>
+
+      <!-- 子 Tab 1：英语生词本 + SM-2 遗忘曲线翻卡复习 -->
+      <div id="lrn-panel-vocab" class="col" style="gap:14px;">
+        <!-- SM-2 沉浸翻卡复习区 -->
+        <div class="card col lrn-review-card" style="gap:12px;">
+          <div class="row-between" style="flex-wrap:wrap; gap:8px;">
+            <div class="row" style="gap:8px; align-items:center;">
+              <strong style="font-size:14.5px;">🧠 智能间隔复习（SM-2 遗忘曲线）</strong>
+              <span id="lrn-review-queue-badge" class="tag">待复习 0</span>
+            </div>
+            <div class="row" style="gap:6px; flex-wrap:wrap;">
+              <button type="button" id="btn-lrn-add-vocab" class="btn btn-outline btn-xs">+ 手动加词</button>
+              <button type="button" id="btn-lrn-ai-pack-toggle" class="btn btn-secondary btn-xs">✨ AI 生成词包</button>
+            </div>
+          </div>
+
+          <!-- AI 生成词包折叠表单 -->
+          <div id="lrn-ai-pack-bar" class="lrn-ai-pack-bar hidden">
+            <input id="lrn-ai-pack-topic" type="text" placeholder="输入主题，如：技术面试、酒店旅行、高频商务邮件、咖啡点单..." style="flex:1; min-width:200px;" />
+            <select id="lrn-ai-pack-level" style="width:auto;">
+              <option value="初级">初级</option>
+              <option value="中级" selected>中级</option>
+              <option value="高级">高级</option>
+            </select>
+            <select id="lrn-ai-pack-count" style="width:auto;">
+              <option value="3">3 个</option>
+              <option value="5" selected>5 个</option>
+              <option value="8">8 个</option>
+            </select>
+            <button type="button" id="btn-lrn-ai-pack-run" class="btn btn-primary btn-xs">立即生成并入库</button>
+          </div>
+
+          <!-- 翻卡主体 -->
+          <div id="lrn-flashcard-stage" class="lrn-flashcard-stage"></div>
+        </div>
+
+        <!-- 生词本列表 -->
+        <div class="card col" style="gap:10px;">
+          <div class="row-between" style="flex-wrap:wrap; gap:8px;">
+            <div class="row" style="gap:6px; flex-wrap:wrap;">
+              <button type="button" class="btn btn-primary btn-xs lrn-vocab-filter" data-vfilter="all">全部生词</button>
+              <button type="button" class="btn btn-outline btn-xs lrn-vocab-filter" data-vfilter="due">待复习</button>
+              <button type="button" class="btn btn-outline btn-xs lrn-vocab-filter" data-vfilter="mastered">已掌握</button>
+            </div>
+            <input id="lrn-vocab-search" type="text" placeholder="搜索生词、释义或标签..." style="width:220px;" />
+          </div>
+          <div id="lrn-vocab-list" class="lrn-vocab-grid"></div>
+        </div>
+      </div>
+
+      <!-- 子 Tab 2：AI 场景口语陪练 -->
+      <div id="lrn-panel-speaking" class="col hidden" style="gap:12px;">
+        <div class="card col" style="gap:10px;">
+          <div class="row-between" style="flex-wrap:wrap; gap:8px;">
+            <div class="row" style="gap:8px; flex-wrap:wrap; align-items:center;">
+              <label class="text-xs text-muted">场景</label>
+              <select id="lrn-speak-scenario" style="width:auto;">
+                <option value="日常自由对话">☕ 日常自由对话</option>
+                <option value="海外旅行与点餐">✈️ 海外旅行与点餐</option>
+                <option value="外企技术站会 Daily Standup">💻 技术站会 Daily Standup</option>
+                <option value="英文技术面试">🎯 英文技术面试</option>
+                <option value="商务会议与需求沟通">📊 商务会议沟通</option>
+              </select>
+              <label class="text-xs text-muted">难度</label>
+              <select id="lrn-speak-level" style="width:auto;">
+                <option value="初级">初级</option>
+                <option value="中级" selected>中级</option>
+                <option value="母语级">母语级</option>
+              </select>
+              <label class="row text-xs text-muted" style="cursor:pointer; gap:4px;">
+                <input id="lrn-speak-autoplay" type="checkbox" checked />
+                自动朗读 AI 回复
+              </label>
+            </div>
+            <div class="row" style="gap:6px;">
+              <button type="button" id="btn-lrn-speak-start" class="btn btn-primary btn-xs">🎬 开始 / 重新开场</button>
+              <button type="button" id="btn-lrn-speak-clear" class="btn btn-outline btn-xs">清空对话</button>
+            </div>
+          </div>
+
+          <div id="lrn-speak-messages" class="lrn-speak-messages">
+            <div class="text-xs text-muted" style="text-align:center; padding:36px 12px;">
+              选择上方的场景与难度，点击「🎬 开始 / 重新开场」，或直接在下方输入英文/中文、点击 🎤 开口说英语！<br />
+              每轮对话都会附带 <strong>中文翻译</strong> 与 <strong>✨ 母语者润色建议</strong>，好表达可一键收藏进生词本。
+            </div>
+          </div>
+
+          <form id="lrn-speak-form" class="lrn-speak-input-bar">
+            <button type="button" id="btn-lrn-speak-mic" class="btn btn-outline btn-xs" title="点击开始语音输入（浏览器免费英文语音识别）">🎤 语音输入</button>
+            <input id="lrn-speak-input" type="text" placeholder="输入英文（或不会说的直接写中文，AI 会教你地道英文表达）..." autocomplete="off" style="flex:1;" />
+            <button type="submit" id="btn-lrn-speak-send" class="btn btn-primary btn-xs" style="padding:7px 16px;">发送</button>
+          </form>
+        </div>
+      </div>
+
+      <!-- 子 Tab 3：翻译历史记录 -->
+      <div id="lrn-panel-history" class="col hidden" style="gap:10px;">
+        <div class="card col" style="gap:10px;">
+          <div class="row-between" style="flex-wrap:wrap; gap:8px;">
+            <div class="row" style="gap:8px; align-items:center;">
+              <strong style="font-size:14px;">🌐 最近翻译记录</strong>
+              <span id="lrn-history-count" class="tag">0 条</span>
+            </div>
+            <div class="row" style="gap:6px;">
+              <input id="lrn-history-search" type="text" placeholder="搜索历史原文或译文..." style="width:200px;" />
+              <button type="button" id="btn-lrn-history-clear" class="btn btn-ghost-danger btn-xs">清空历史</button>
+            </div>
+          </div>
+          <div id="lrn-history-list" class="col" style="gap:8px;"></div>
+        </div>
+      </div>
+
+      <!-- 子 Tab 4：🏗️ 架构师知识图谱 & 系统设计评审室 -->
+      <div id="lrn-panel-arch" class="col hidden" style="gap:12px;">
+        <div class="card row-between" style="flex-wrap:wrap; gap:10px; padding:11px 15px;">
+          <div class="row" style="gap:8px; flex-wrap:wrap; align-items:center;">
+            <div class="rem-view-switch" role="tablist">
+              <button type="button" class="rem-view-btn arch-sub-btn" data-arch-sub="map" data-active="true">🗺️ 架构师知识图谱</button>
+              <button type="button" class="rem-view-btn arch-sub-btn" data-arch-sub="design" data-active="false">🎯 系统设计评审室</button>
+            </div>
+            <span id="arch-progress-badge" class="tag">已掌握 0 / 24</span>
+          </div>
+          <div class="text-xs text-muted">点击任意专题即可生成 AI 深度精讲（含 ASCII 架构图、生产踩坑与面试追问，自动缓存）</div>
+        </div>
+
+        <!-- 架构师子视图 A：知识图谱 + 深度精讲 -->
+        <div id="arch-view-map" class="stu-split-layout">
+          <div id="arch-catalog-list" class="col" style="gap:10px;"></div>
+          <div id="arch-detail-card" class="card col stu-detail-sticky" style="gap:12px;">
+            <div class="text-xs text-muted" style="text-align:center; padding:48px 14px;">
+              👈 请从左侧选择一个架构师专题，点击即可加载 <strong>AI 深度精讲</strong>（核心原理 + 架构图 + 生产踩坑 + 高频追问）。
+            </div>
+          </div>
+        </div>
+
+        <!-- 架构师子视图 B：系统设计评审实验室 -->
+        <div id="arch-view-design" class="col hidden" style="gap:12px;">
+          <div class="card col" style="gap:10px;">
+            <div class="row-between" style="flex-wrap:wrap; gap:8px;">
+              <div class="row" style="gap:8px; flex-wrap:wrap; align-items:center; flex:1;">
+                <label class="text-xs text-muted">真题库</label>
+                <select id="arch-design-case" style="flex:1; min-width:260px; max-width:520px;"></select>
+              </div>
+              <div class="row" style="gap:6px;">
+                <button type="button" id="btn-arch-design-ref" class="btn btn-secondary btn-xs">📘 查看工业级参考架构</button>
+                <button type="button" id="btn-arch-design-reset" class="btn btn-outline btn-xs">重置演练</button>
+              </div>
+            </div>
+            <div id="arch-design-hint" class="text-xs text-muted" style="padding:7px 10px; border-radius:8px; background:var(--surface-2);"></div>
+            <div id="arch-design-thread" class="lrn-speak-messages" style="min-height:240px;">
+              <div class="text-xs text-muted" style="text-align:center; padding:32px 12px;">
+                在下方写下你的架构设计思路（例如数据存储、缓存、分片、限流降级方案），AI 首席架构师评审官将为你打分、挑刺并逐层追问！
+              </div>
+            </div>
+            <form id="arch-design-form" class="col" style="gap:8px;">
+              <textarea id="arch-design-input" rows="3" placeholder="写下你的架构思路、核心组件选型与容灾考量..."></textarea>
+              <div class="row-between">
+                <span class="text-xs text-muted">支持多轮回答评审官追问，逐步打磨方案</span>
+                <button type="submit" id="btn-arch-design-submit" class="btn btn-primary btn-xs" style="padding:7px 16px;">提交方案评审</button>
+              </div>
+            </form>
+          </div>
+        </div>
+      </div>
+
+      <!-- 子 Tab 5：📷 摄影知识库 & 自动抓图 AI 拉片 + 评片室 -->
+      <div id="lrn-panel-photo" class="col hidden" style="gap:12px;">
+        <div class="card row-between" style="flex-wrap:wrap; gap:10px; padding:11px 15px;">
+          <div class="row" style="gap:8px; flex-wrap:wrap; align-items:center;">
+            <div class="rem-view-switch" role="tablist">
+              <button type="button" class="rem-view-btn photo-sub-btn" data-photo-sub="discover" data-active="true">🎞️ 大片自动拉片</button>
+              <button type="button" class="rem-view-btn photo-sub-btn" data-photo-sub="critique" data-active="false">📤 上传照片 AI 评片</button>
+              <button type="button" class="rem-view-btn photo-sub-btn" data-photo-sub="knowledge" data-active="false">📖 摄影知识 & 参数速查</button>
+              <button type="button" class="rem-view-btn photo-sub-btn" data-photo-sub="gallery" data-active="false">⭐ 灵感库 (<span id="photo-saved-count">0</span>)</button>
+            </div>
+            <span id="photo-studied-badge" class="tag">已拉片学习 0 张</span>
+          </div>
+        </div>
+
+        <!-- 摄影子视图 A：自动抓取精选摄影大片 + AI 视觉拉片（学完一张看下一张） -->
+        <div id="photo-view-discover" class="card col" style="gap:12px;">
+          <div class="row-between" style="flex-wrap:wrap; gap:8px;">
+            <div class="row" style="gap:8px; flex-wrap:wrap; align-items:center;">
+              <label class="text-xs text-muted">选题材</label>
+              <select id="photo-discover-theme" style="width:auto;"></select>
+              <button type="button" id="btn-photo-discover-run" class="btn btn-primary btn-xs">✨ 抓取并解析一张大片</button>
+            </div>
+            <span class="text-xs text-muted">自动从全球精选摄影图库抓图（已看自动去重），由视觉大模型拆解构图、用光、参数与复刻方法</span>
+          </div>
+          <div id="photo-discover-stage" class="photo-discover-stage">
+            <div class="text-xs text-muted" style="text-align:center; padding:44px 16px;">
+              <div style="font-size:28px; margin-bottom:8px;">🎞️</div>
+              <div class="fw-600" style="font-size:14px; color:var(--text);">足不出户，每天拉片学习一张顶级摄影大片</div>
+              <div style="margin-top:6px;">点击上方 <strong>「✨ 抓取并解析一张大片」</strong>，AI 会自动拉取高清摄影作品并拆解它是怎么拍出来的；学完后点「下一张」继续刷！</div>
+            </div>
+          </div>
+        </div>
+
+        <!-- 摄影子视图 B：上传我的照片 · AI 视觉评片 -->
+        <div id="photo-view-critique" class="col hidden" style="gap:12px;">
+          <div class="card col" style="gap:10px;">
+            <div class="row-between" style="flex-wrap:wrap; gap:8px;">
+              <strong style="font-size:14px;">📤 上传你的照片，让 AI 摄影导师做 5 维度专业评片</strong>
+              <span class="text-xs text-muted">自动压缩上传 · 支持 JPG / PNG / WebP</span>
+            </div>
+            <div class="row" style="gap:8px; flex-wrap:wrap; align-items:center;">
+              <input id="photo-critique-title" type="text" placeholder="可选：写一句拍摄说明（如：傍晚阳台随手拍 / 35mm 扫街）" style="flex:1; min-width:220px;" />
+              <label class="btn btn-primary btn-xs" style="cursor:pointer;">
+                📷 选择照片并开始 AI 评片
+                <input id="photo-critique-file" type="file" accept="image/*" class="hidden" />
+              </label>
+            </div>
+            <div id="photo-critique-loading" class="text-xs text-muted hidden">✨ 正在将照片发送给视觉大模型进行构图、光影、后期 5 维度评片...</div>
+          </div>
+          <div id="photo-critique-list" class="col" style="gap:12px;"></div>
+        </div>
+
+        <!-- 摄影子视图 C：摄影知识库 + 场景参数速查 -->
+        <div id="photo-view-knowledge" class="col hidden" style="gap:12px;">
+          <div class="card col" style="gap:10px;">
+            <strong style="font-size:14px;">🎛️ 拍摄场景参数速查助手</strong>
+            <form id="photo-params-form" class="row" style="gap:8px; flex-wrap:wrap;">
+              <input id="photo-params-scene" type="text" placeholder="描述你想拍的场景，如：傍晚海边拍剪影、城市夜景车轨、室内逆光人像..." style="flex:1; min-width:240px;" />
+              <input id="photo-params-gear" type="text" placeholder="器材（如：手机 / 35mm f1.8）" value="微单或手机" style="width:180px;" />
+              <button type="submit" id="btn-photo-params-run" class="btn btn-primary btn-xs">生成参数与构图建议</button>
+            </form>
+            <div id="photo-params-result" class="hidden tr-result-box"></div>
+          </div>
+          <div class="stu-split-layout">
+            <div id="photo-catalog-list" class="col" style="gap:8px;"></div>
+            <div id="photo-detail-card" class="card col stu-detail-sticky" style="gap:10px;">
+              <div class="text-xs text-muted" style="text-align:center; padding:42px 12px;">
+                👈 点击左侧任意摄影核心知识点，获取实战精讲 + 手机平替技巧 + 5 分钟实拍作业。
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- 摄影子视图 D：收藏的大师灵感库 -->
+        <div id="photo-view-gallery" class="hidden">
+          <div id="photo-gallery-grid" class="photo-gallery-grid"></div>
+        </div>
       </div>
     </section>
 
@@ -2514,6 +2886,80 @@ Python 是一种广泛用于人工智能和后端开发的高级编程语言。
     </div>
   </div>
 
+  <!-- 全局快速翻译弹窗（任意页面按 Alt + T 呼出） -->
+  <div id="global-translate-modal" class="modal-backdrop hidden" style="z-index:82;">
+    <div class="modal" style="max-width:700px;">
+      <div class="row-between" style="margin-bottom:10px;">
+        <div class="row" style="gap:8px; align-items:center;">
+          <strong style="font-size:15px;">🌐 快速翻译（AI 书面 & 口语例句）</strong>
+          <span class="tag">Alt + T</span>
+        </div>
+        <button type="button" id="btn-close-gtr-modal" class="btn btn-outline btn-xs">&times;</button>
+      </div>
+      <form id="gtr-form" class="col" style="gap:10px;">
+        <div class="row-between" style="gap:8px; flex-wrap:wrap;">
+          <div class="row" style="gap:6px; flex-wrap:wrap;">
+            <select id="gtr-target-lang" style="width:auto;">
+              <option value="auto">自动识别 (中↔英)</option>
+              <option value="en">译为 英语</option>
+              <option value="zh">译为 中文</option>
+              <option value="ja">译为 日语</option>
+              <option value="ko">译为 韩语</option>
+              <option value="fr">译为 法语</option>
+              <option value="de">译为 德语</option>
+              <option value="es">译为 西班牙语</option>
+            </select>
+            <button type="button" id="btn-gtr-clear" class="btn btn-outline btn-xs">清空</button>
+          </div>
+          <div class="row" style="gap:6px;">
+            <span class="text-xs text-muted">Ctrl + Enter 快捷翻译</span>
+            <button type="submit" id="btn-gtr-submit" class="btn btn-primary btn-xs">立即翻译</button>
+          </div>
+        </div>
+        <textarea id="gtr-input" rows="3" placeholder="粘贴或输入需要翻译的中文或外语..."></textarea>
+      </form>
+      <div id="gtr-result" class="tr-result-box hidden" style="margin-top:12px;"></div>
+    </div>
+  </div>
+
+  <!-- 手动添加生词弹窗 -->
+  <div id="vocab-add-modal" class="modal-backdrop hidden" style="z-index:83;">
+    <div class="modal" style="max-width:480px;">
+      <div class="row-between" style="margin-bottom:10px;">
+        <strong style="font-size:15px;">📖 添加生词到复习本</strong>
+        <button type="button" id="btn-close-vocab-modal" class="btn btn-outline btn-xs">&times;</button>
+      </div>
+      <form id="vocab-add-form" class="col" style="gap:10px;">
+        <div class="col text-xs" style="gap:4px;">
+          <label class="text-muted">英文单词 / 地道短语 *</label>
+          <input id="vf-term" type="text" required placeholder="例如：take it for granted" />
+        </div>
+        <div class="row" style="gap:8px;">
+          <div class="col text-xs" style="gap:4px; flex:1;">
+            <label class="text-muted">音标（可选）</label>
+            <input id="vf-phonetic" type="text" placeholder="/.../" />
+          </div>
+          <div class="col text-xs" style="gap:4px; flex:1;">
+            <label class="text-muted">分类标签</label>
+            <input id="vf-tag" type="text" value="日常" placeholder="职场 / 面试 / 日常" />
+          </div>
+        </div>
+        <div class="col text-xs" style="gap:4px;">
+          <label class="text-muted">中文释义 *</label>
+          <input id="vf-meaning" type="text" required placeholder="认为……理所当然" />
+        </div>
+        <div class="col text-xs" style="gap:4px;">
+          <label class="text-muted">例句或用法提示（可选）</label>
+          <textarea id="vf-tip" rows="2" placeholder="记一句帮助记忆的例句或场景提示..."></textarea>
+        </div>
+        <div class="row" style="justify-content:flex-end; gap:8px;">
+          <button type="button" id="btn-cancel-vocab-modal" class="btn btn-outline btn-xs">取消</button>
+          <button type="submit" class="btn btn-primary btn-xs">保存并加入复习</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
   <div id="toast-container" class="toast-wrap"></div>
   <script src="/app.js"></script>
   <script src="/vpn.js"></script>
@@ -2521,6 +2967,8 @@ Python 是一种广泛用于人工智能和后端开发的高级编程语言。
   <script src="/ai-assistant.js"></script>
   <script src="/reminders.js"></script>
   <script src="/memos.js"></script>
+  <script src="/learning.js"></script>
+  <script src="/learning-studio.js"></script>
   <script src="/home.js"></script>
 </body>
 </html>
