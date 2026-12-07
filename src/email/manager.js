@@ -11,11 +11,12 @@ const { AI_PATHS, ensureAiDirs, readJsonSafe, writeJsonAtomic } = require('../co
 const notifier = require('../scheduler/notifier');
 
 const EMAIL_PROVIDER_PRESETS = {
-  qq:      { label: 'QQ 邮箱',      imapHost: 'imap.qq.com',         imapPort: 993, smtpHost: 'smtp.qq.com',         smtpPort: 465 },
-  '163':   { label: '网易 163 邮箱', imapHost: 'imap.163.com',        imapPort: 993, smtpHost: 'smtp.163.com',        smtpPort: 465 },
-  gmail:   { label: 'Gmail',        imapHost: 'imap.gmail.com',      imapPort: 993, smtpHost: 'smtp.gmail.com',      smtpPort: 465 },
-  outlook: { label: 'Outlook',      imapHost: 'outlook.office365.com', imapPort: 993, smtpHost: 'smtp.office365.com', smtpPort: 587 },
-  aliyun:  { label: '阿里企业邮箱',   imapHost: 'imap.qiye.aliyun.com', imapPort: 993, smtpHost: 'smtp.qiye.aliyun.com', smtpPort: 465 }
+  qq:      { label: 'QQ 邮箱',       imapHost: 'imap.qq.com',           imapPort: 993, smtpHost: 'smtp.qq.com',           smtpPort: 465 },
+  '163':   { label: '网易 163 邮箱',  imapHost: 'imap.163.com',          imapPort: 993, smtpHost: 'smtp.163.com',          smtpPort: 465 },
+  '126':   { label: '网易 126 邮箱',  imapHost: 'imap.126.com',          imapPort: 993, smtpHost: 'smtp.126.com',          smtpPort: 465 },
+  gmail:   { label: 'Gmail',         imapHost: 'imap.gmail.com',        imapPort: 993, smtpHost: 'smtp.gmail.com',        smtpPort: 465 },
+  outlook: { label: 'Outlook',       imapHost: 'outlook.office365.com', imapPort: 993, smtpHost: 'smtp.office365.com',    smtpPort: 587 },
+  aliyun:  { label: '阿里企业邮箱',    imapHost: 'imap.qiye.aliyun.com',  imapPort: 993, smtpHost: 'smtp.qiye.aliyun.com',  smtpPort: 465 }
 };
 
 // 服务端纯内存托管邮箱授权码（绝不下发前端）
@@ -214,10 +215,51 @@ function refreshRuntimePasswordIfUnlocked(bridge) {
 }
 
 /* ==================== IMAP & SMTP 核心连接封装 ==================== */
-async function withImapClient(bridge, fn) {
-  const cfg = resolveEmailRuntimeConfig(bridge);
+function formatEmailFriendlyError(err, host = '') {
+  const raw = String(err?.responseText || err?.response || err?.message || err || '').trim();
+  const isNetease = /(163|126|yeah)\.com/i.test(host) || /(163|126|188)\.com/i.test(raw);
+  if (/unsafe login/i.test(raw)) {
+    return `网易邮箱拒绝登录 (Unsafe Login)：已自动补充 IMAP ID 标识，若仍报错请确认已在网页版开启 IMAP/SMTP 服务并使用授权密码 (${raw})`;
+  }
+  if (/535|auth|authentication failed|invalid login|login failed|command failed/i.test(raw)) {
+    if (isNetease) {
+      return '认证失败：网易 163/126 不支持直接使用登录密码，请登录网页版 163 邮箱 → 设置 → POP3/SMTP/IMAP → 开启 IMAP/SMTP 服务并「新增授权密码」（16位）填入密码框';
+    }
+    return `认证失败：请确认填写的是邮箱「客户端授权码 / 应用专用密码」（而非网页登录密码），且已开启 IMAP/SMTP 服务（原错误：${raw.slice(0, 120)}）`;
+  }
+  if (/ETIMEDOUT|ECONNREFUSED|ENOTFOUND|timeout/i.test(raw)) {
+    return `无法连接到服务器 ${host || ''}：请检查服务器地址/端口是否正确以及本地网络/代理设置（${raw.slice(0, 100)}）`;
+  }
+  return raw || '连接失败';
+}
+
+function mergeOverrideConfig(baseCfg, overrideCfg) {
+  if (!overrideCfg || typeof overrideCfg !== 'object') return baseCfg;
+  const nextPass = overrideCfg.password && !String(overrideCfg.password).includes('••••')
+    ? String(overrideCfg.password).trim()
+    : baseCfg.password;
+  return {
+    ...baseCfg,
+    ...(overrideCfg.address !== undefined ? { address: String(overrideCfg.address).trim() } : {}),
+    ...(overrideCfg.imapHost !== undefined ? { imapHost: String(overrideCfg.imapHost).trim() } : {}),
+    ...(overrideCfg.imapPort !== undefined ? { imapPort: Number(overrideCfg.imapPort) || 993 } : {}),
+    ...(overrideCfg.imapSecure !== undefined ? { imapSecure: Boolean(overrideCfg.imapSecure) } : {}),
+    ...(overrideCfg.smtpHost !== undefined ? { smtpHost: String(overrideCfg.smtpHost).trim() } : {}),
+    ...(overrideCfg.smtpPort !== undefined ? { smtpPort: Number(overrideCfg.smtpPort) || 465 } : {}),
+    ...(overrideCfg.smtpSecure !== undefined ? { smtpSecure: Boolean(overrideCfg.smtpSecure) } : {}),
+    password: nextPass
+  };
+}
+
+async function withImapClient(bridge, fn, overrideCfg = null) {
+  let cfg;
+  if (overrideCfg && overrideCfg.password && !String(overrideCfg.password).includes('••••')) {
+    cfg = mergeOverrideConfig(readRawEmailConfig(), overrideCfg);
+  } else {
+    cfg = mergeOverrideConfig(resolveEmailRuntimeConfig(bridge), overrideCfg);
+  }
   if (!cfg.address || !cfg.password || !cfg.imapHost) {
-    throw new Error('请先在「邮箱管理」中完善邮箱地址、授权码与 IMAP 服务器配置');
+    throw new Error('请先完善邮箱地址、客户端授权密码与 IMAP 服务器配置');
   }
   const { ImapFlow } = require('imapflow');
   const client = new ImapFlow({
@@ -225,6 +267,15 @@ async function withImapClient(bridge, fn) {
     port: Number(cfg.imapPort) || 993,
     secure: cfg.imapSecure !== false,
     auth: { user: cfg.address, pass: cfg.password },
+    // 网易 163/126/yeah.net 强制要求 RFC 2971 IMAP ID 身份标识，否则会报 Unsafe Login
+    clientInfo: {
+      name: 'OmniDesk',
+      version: '2.0.0',
+      vendor: 'OmniDesk',
+      contact: cfg.address
+    },
+    connectionTimeout: 15000,
+    greetingTimeout: 15000,
     logger: false
   });
   await client.connect();
@@ -238,28 +289,35 @@ async function withImapClient(bridge, fn) {
 function createSmtpTransporter(cfg) {
   const nodemailer = require('nodemailer');
   if (!cfg.address || !cfg.password || !cfg.smtpHost) {
-    throw new Error('请先在「邮箱管理」中完善邮箱地址、授权码与 SMTP 服务器配置');
+    throw new Error('请先完善邮箱地址、客户端授权密码与 SMTP 服务器配置');
   }
   const port = Number(cfg.smtpPort) || 465;
   return nodemailer.createTransport({
     host: cfg.smtpHost,
     port,
     secure: port === 465 ? true : Boolean(cfg.smtpSecure),
+    connectionTimeout: 15000,
+    greetingTimeout: 15000,
     auth: { user: cfg.address, pass: cfg.password }
   });
 }
 
-async function testConnection(bridge) {
-  const cfg = resolveEmailRuntimeConfig(bridge);
+async function testConnection(bridge, overrideCfg = null) {
+  let cfg;
+  if (overrideCfg && overrideCfg.password && !String(overrideCfg.password).includes('••••')) {
+    cfg = mergeOverrideConfig(readRawEmailConfig(), overrideCfg);
+  } else {
+    cfg = mergeOverrideConfig(resolveEmailRuntimeConfig(bridge), overrideCfg);
+  }
   const res = { imap: { ok: false, error: '' }, smtp: { ok: false, error: '' } };
 
   try {
     await withImapClient(bridge, async (client) => {
       await client.mailboxOpen('INBOX');
-    });
+    }, cfg);
     res.imap.ok = true;
   } catch (err) {
-    res.imap.error = err.message || String(err);
+    res.imap.error = formatEmailFriendlyError(err, cfg.imapHost);
   }
 
   try {
@@ -267,7 +325,7 @@ async function testConnection(bridge) {
     await transporter.verify();
     res.smtp.ok = true;
   } catch (err) {
-    res.smtp.error = err.message || String(err);
+    res.smtp.error = formatEmailFriendlyError(err, cfg.smtpHost);
   }
 
   return { ok: res.imap.ok && res.smtp.ok, ...res };

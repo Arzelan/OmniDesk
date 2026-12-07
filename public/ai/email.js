@@ -163,11 +163,12 @@ export function createEmailModule({ onRequestVaultUnlock, onAnalyzeEmailInChat }
     if (btn) { btn.disabled = true; btn.textContent = '测试中...'; }
     if (out) { out.textContent = '正在连接 IMAP 与 SMTP 服务器，请稍候...'; out.classList.remove('hidden'); }
     try {
-      const data = await callWithVaultRetry(() => fetchJson('/api/ai/email/test', { method: 'POST' }));
+      const payload = collectConfigPayload();
+      const data = await callWithVaultRetry(() => fetchJson('/api/ai/email/test', { method: 'POST', body: JSON.stringify(payload) }));
       const imapMsg = data.imap?.ok ? `IMAP ✅ (${data.imap.detail || '成功'})` : `IMAP ❌ (${data.imap?.error || '失败'})`;
       const smtpMsg = data.smtp?.ok ? `SMTP ✅ (${data.smtp.detail || '成功'})` : `SMTP ❌ (${data.smtp?.error || '失败'})`;
       if (out) out.textContent = `${imapMsg}  |  ${smtpMsg}`;
-      showToast(data.ok ? 'IMAP & SMTP 均连接正常！' : '部分连接异常，请检查参数或授权码', 4000);
+      showToast(data.ok ? 'IMAP & SMTP 均连接正常！' : '部分连接异常，请查看下方详细诊断提示', 4500);
     } catch (err) {
       if (out) out.textContent = `测试失败：${err.message}`;
       showToast(`连通性测试失败：${err.message}`, 4000);
@@ -206,13 +207,14 @@ export function createEmailModule({ onRequestVaultUnlock, onAnalyzeEmailInChat }
       const isSel = Number(m.uid) === Number(eState.selectedUid);
       const unreadDot = m.seen ? '' : '<span style="display:inline-block; width:7px; height:7px; border-radius:50%; background:var(--primary); margin-right:5px;"></span>';
       const star = m.flagged ? '⭐ ' : '';
+      const fromText = m.from || (m.fromName && m.fromAddress && m.fromName !== m.fromAddress ? `${m.fromName} <${m.fromAddress}>` : (m.fromName || m.fromAddress || ''));
       return `
         <div class="session-item ${isSel ? 'active' : ''}" data-mail-uid="${m.uid}" style="cursor:pointer; flex-direction:column; align-items:stretch; gap:3px; padding:8px 10px;">
           <div class="row-between" style="gap:6px;">
             <span class="truncate" style="font-size:12px; font-weight:${m.seen ? '500' : '700'};">${unreadDot}${star}${escapeHtml(m.subject || '(无主题)')}</span>
             <span class="text-xs text-muted" style="flex-shrink:0;">${escapeHtml(formatMailDate(m.date).slice(5, 16))}</span>
           </div>
-          <div class="text-xs text-muted truncate">${escapeHtml(m.from || '')}</div>
+          <div class="text-xs text-muted truncate">${escapeHtml(fromText)}</div>
         </div>
       `;
     }).join('');
@@ -233,11 +235,12 @@ export function createEmailModule({ onRequestVaultUnlock, onAnalyzeEmailInChat }
         </div>`
       : '';
 
+    const fromDisplay = mail.from || (mail.fromName && mail.fromAddress && mail.fromName !== mail.fromAddress ? `${mail.fromName} <${mail.fromAddress}>` : (mail.fromName || mail.fromAddress || '-'));
     box.innerHTML = `
       <div class="row-between" style="gap:8px; flex-wrap:wrap; padding-bottom:10px; border-bottom:1px solid var(--border);">
         <div style="min-width:0;">
           <div style="font-size:15px; font-weight:700; margin-bottom:4px;">${escapeHtml(mail.subject || '(无主题)')}</div>
-          <div class="text-xs text-muted">发件人：${escapeHtml(mail.from || '-')} &nbsp;|&nbsp; 时间：${escapeHtml(formatMailDate(mail.date))}</div>
+          <div class="text-xs text-muted">发件人：${escapeHtml(fromDisplay)} &nbsp;|&nbsp; 时间：${escapeHtml(formatMailDate(mail.date))}</div>
           ${mail.to ? `<div class="text-xs text-muted">收件人：${escapeHtml(mail.to)}</div>` : ''}
           ${attachHtml}
         </div>
@@ -264,7 +267,7 @@ export function createEmailModule({ onRequestVaultUnlock, onAnalyzeEmailInChat }
       const data = await callWithVaultRetry(() =>
         fetchJson(`/api/ai/email/messages?limit=${limit}&unreadOnly=${unreadOnly ? '1' : '0'}`)
       );
-      eState.messages = data.messages || [];
+      eState.messages = data.items || data.messages || [];
       renderMailList();
       showToast(`已拉取 ${eState.messages.length} 封最近邮件`);
     } catch (err) {

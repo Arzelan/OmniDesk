@@ -385,7 +385,8 @@ function createAiRouter(bridge) {
 
     if (req.method === 'POST' && pathname === '/api/ai/email/test') {
       try {
-        const result = await emailManager.testConnection(bridge);
+        const body = await readJsonBody(req).catch(() => ({}));
+        const result = await emailManager.testConnection(bridge, body && Object.keys(body).length ? body : null);
         return sendJson(res, 200, result), true;
       } catch (err) {
         return sendJson(res, err.code === 'VAULT_LOCKED' ? 423 : 400, { code: err.code || '', error: err.message }), true;
