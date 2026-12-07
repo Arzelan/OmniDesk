@@ -90,7 +90,11 @@
     } catch (_) {}
   }
 
-  // ==================== Chrome 系统通知权限管理 ====================
+  // ==================== 系统通知权限管理（后端离线原生通知 + 浏览器通知协同） ====================
+  function hasBrowserNotifyPermission() {
+    return 'Notification' in window && Notification.permission === 'granted';
+  }
+
   function updatePermissionBanner() {
     const dot = $('#rem-perm-dot');
     const title = $('#rem-perm-title');
@@ -99,9 +103,9 @@
     if (!title) return;
 
     if (!('Notification' in window)) {
-      if (dot) dot.className = 'dot dot-error';
-      title.textContent = '当前浏览器不支持系统通知 API';
-      if (desc) desc.textContent = '建议使用最新版 Chrome / Edge 访问，到点时将使用页面内弹窗提醒。';
+      if (dot) dot.className = 'dot dot-online';
+      title.textContent = '后台离线系统通知已就绪（当前浏览器不支持网页通知 API）';
+      if (desc) desc.textContent = '定时任务由后台服务统一调度，即使关闭网页也会直接弹出系统桌面通知。';
       btnReq?.classList.add('hidden');
       return;
     }
@@ -109,35 +113,36 @@
     const perm = Notification.permission;
     if (perm === 'granted') {
       if (dot) dot.className = 'dot dot-online';
-      title.textContent = 'Chrome 系统桌面通知已开启';
-      if (desc) desc.textContent = '任务到点将自动弹出系统级桌面通知（点击通知可回到工作台）。';
+      title.textContent = '离线系统通知 + Chrome 浏览器通知均已就绪';
+      if (desc) desc.textContent = '关闭网页时由后台弹出系统原生桌面通知；打开网页时由浏览器弹窗（点击通知可直接跳回工作台）。';
       btnReq?.classList.add('hidden');
     } else if (perm === 'denied') {
-      if (dot) dot.className = 'dot dot-error';
-      title.textContent = '系统通知权限已被浏览器拦截';
-      if (desc) desc.textContent = '请点击 Chrome 地址栏左侧的锁/设置图标，将「通知」权限改为「允许」后刷新。';
+      if (dot) dot.className = 'dot dot-online';
+      title.textContent = '后台离线系统通知已就绪（浏览器通知权限被拦截）';
+      if (desc) desc.textContent = '任务到点仍会通过后台自动弹出系统原生桌面通知；如需点击通知跳回网页，请在地址栏左侧允许通知权限。';
       btnReq?.classList.add('hidden');
     } else {
-      if (dot) dot.className = 'dot dot-checking';
-      title.textContent = '尚未开启 Chrome 系统桌面通知';
-      if (desc) desc.textContent = '点击右侧「开启系统通知」授权后，定时任务到点将直接弹出系统提醒。';
+      if (dot) dot.className = 'dot dot-online';
+      title.textContent = '后台离线系统通知已就绪（建议同时开启浏览器通知）';
+      if (desc) desc.textContent = '关闭网页也会由后台准时弹出系统桌面通知；开启浏览器通知后，网页打开时点击通知可直接聚焦工作台。';
       btnReq?.classList.remove('hidden');
     }
   }
 
   async function requestNotificationPermission() {
     if (!('Notification' in window)) {
-      toast('当前浏览器不支持系统通知', 'error');
+      toast('当前浏览器不支持系统通知，但后台离线系统通知仍正常工作', 'warning');
       return false;
     }
     try {
       const res = await Notification.requestPermission();
       updatePermissionBanner();
+      connectReminderSse();
       if (res === 'granted') {
-        toast('Chrome 系统通知权限已开启', 'success');
+        toast('Chrome 浏览器通知权限已开启', 'success');
         return true;
       }
-      toast('未获得系统通知权限，将使用页内提醒', 'warning');
+      toast('未获得浏览器通知权限，到点时将由后台弹出系统原生桌面通知', 'warning');
       return false;
     } catch (err) {
       toast(`请求通知权限失败: ${err.message}`, 'error');
@@ -145,10 +150,10 @@
     }
   }
 
-  function fireSystemNotification(title, body, tag = '') {
+  function fireSystemNotification(title, body, tag = '', { useBrowserNotify = true } = {}) {
     playGentleChime();
     toast(`⏰ 提醒：${title}${body ? ' — ' + body.slice(0, 40) : ''}`, 'warning');
-    if ('Notification' in window && Notification.permission === 'granted') {
+    if (useBrowserNotify && hasBrowserNotifyPermission()) {
       try {
         const n = new Notification(`⏰ ${title}`, {
           body: body || 'OmniDesk 定时提醒时间已到',
@@ -498,47 +503,75 @@
     $('#reminder-modal')?.classList.add('hidden');
   }
 
-  // ==================== 后台定时轮询触发引擎（每 5 秒检查一次） ====================
-  async function checkDueReminders() {
-    const now = Date.now();
-    for (const item of rState.items) {
-      if (item.status !== 'pending') continue;
-      if (!item.remindAtMs || item.remindAtMs > now) continue;
-      if (rState.firingIds.has(item.id)) continue;
+  // ==================== 后端调度中心 SSE 实时订阅（触发权完全由后端常驻进程掌控） ====================
+  let reminderEventSource = null;
 
-      rState.firingIds.add(item.id);
+  function connectReminderSse() {
+    if (typeof EventSource === 'undefined') return;
+    if (reminderEventSource) {
+      try { reminderEventSource.close(); } catch (_) {}
+      reminderEventSource = null;
+    }
+
+    const browserNotifyFlag = hasBrowserNotifyPermission() ? '1' : '0';
+    const es = new EventSource(`/api/reminders/events?browserNotify=${browserNotifyFlag}`);
+    reminderEventSource = es;
+
+    es.addEventListener('reminder.connected', () => {
+      // 重连成功后刷新一次最新状态，避免断网期间的状态不同步
+      apiFetchReminders();
+    });
+
+    es.addEventListener('reminder.triggered', (evt) => {
       try {
-        fireSystemNotification(item.title, item.content, `rem-${item.id}-${item.remindAtMs}`);
-        enqueueDueReminderAck(item);
-        if (item.repeat && item.repeat !== 'none') {
-          const nextMs = computeNextRepeatMs(item.remindAtMs, item.repeat);
-          await apiUpdateReminder(item.id, {
-            remindAt: formatDateTimeLocal(new Date(nextMs)),
-            triggeredAt: now,
-            status: 'pending'
-          });
+        const data = JSON.parse(evt.data || '{}');
+        if (Array.isArray(data.reminders)) {
+          rState.items = data.reminders;
+          updateSidebarBadge();
+          renderRemindersList();
         } else {
-          await apiUpdateReminder(item.id, {
-            status: 'triggered',
-            triggeredAt: now
-          });
+          apiFetchReminders();
+        }
+
+        const firedItems = Array.isArray(data.items) ? data.items : [];
+        // 若后端未发送系统原生桌面通知（说明由浏览器接管），则触发浏览器 Notification；否则仅做页内弹窗与提示音，避免双重弹窗
+        const shouldUseBrowserNotify = !data.desktopNotified;
+        for (const item of firedItems) {
+          const tag = `rem-${item.id}-${item.dueMs || item.remindAtMs || Date.now()}`;
+          fireSystemNotification(item.title, item.content, tag, { useBrowserNotify: shouldUseBrowserNotify });
+          enqueueDueReminderAck(item);
         }
       } catch (err) {
-        console.warn('[Reminder Trigger Error]', err);
-      } finally {
-        rState.firingIds.delete(item.id);
+        console.warn('[Reminder SSE Parse Error]', err);
       }
-    }
+    });
+
+    es.onerror = () => {
+      // EventSource 内置自动重连，无需手动轮询
+    };
   }
 
   // ==================== 事件绑定 ====================
   function bindReminderEvents() {
     $('#btn-rem-request-perm')?.addEventListener('click', requestNotificationPermission);
+    $('#btn-rem-test-desktop')?.addEventListener('click', async () => {
+      try {
+        const res = await fetch('/api/reminders/test-desktop-notify', { method: 'POST' });
+        const data = await res.json().catch(() => ({}));
+        if (res.ok && data.ok) {
+          toast('已发送后端系统原生桌面通知，请查看桌面右下角弹窗', 'success');
+        } else {
+          toast('当前平台暂不支持系统原生桌面通知', 'warning');
+        }
+      } catch (err) {
+        toast(`发送系统原生通知失败: ${err.message}`, 'error');
+      }
+    });
     $('#btn-rem-test-notify')?.addEventListener('click', async () => {
       if ('Notification' in window && Notification.permission === 'default') {
         await requestNotificationPermission();
       }
-      fireSystemNotification('OmniDesk 测试通知', '恭喜！你的 Chrome 系统桌面通知已正常工作。', 'rem-test');
+      fireSystemNotification('OmniDesk 测试通知', '恭喜！你的 Chrome 浏览器通知已正常工作。', 'rem-test');
     });
 
     $('#btn-add-reminder')?.addEventListener('click', () => openReminderModal(null));
@@ -792,8 +825,8 @@
   bindReminderEvents();
   updatePermissionBanner();
   apiFetchReminders();
-  // 每 5 秒检查一次到点提醒，每 30 秒刷新列表倒计时
-  setInterval(checkDueReminders, 5000);
+  connectReminderSse();
+  // 每 30 秒刷新一次列表倒计时显示（实际到点触发完全由后端常驻调度引擎负责）
   setInterval(() => {
     if (!$('#view-reminders')?.classList.contains('hidden')) {
       renderRemindersList();

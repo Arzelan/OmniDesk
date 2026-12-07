@@ -1357,9 +1357,10 @@ Python 是一种广泛用于人工智能和后端开发的高级编程语言。
             <div id="rem-perm-desc" class="text-xs text-muted">开启后，任务到点将直接弹出系统级桌面通知（即使浏览器最小化也能收到）。</div>
           </div>
         </div>
-        <div class="row" style="gap:8px;">
-          <button type="button" id="btn-rem-request-perm" class="btn btn-primary btn-xs">开启系统通知</button>
-          <button type="button" id="btn-rem-test-notify" class="btn btn-outline btn-xs">发送测试通知</button>
+        <div class="row" style="gap:8px; flex-wrap:wrap;">
+          <button type="button" id="btn-rem-request-perm" class="btn btn-primary btn-xs">开启浏览器通知</button>
+          <button type="button" id="btn-rem-test-desktop" class="btn btn-outline btn-xs" title="测试后端系统级原生桌面通知（关闭网页也会弹出）">测试离线系统通知</button>
+          <button type="button" id="btn-rem-test-notify" class="btn btn-outline btn-xs">测试浏览器通知</button>
         </div>
       </div>
 

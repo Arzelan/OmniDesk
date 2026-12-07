@@ -34,33 +34,116 @@ function countTodayProactive() {
 }
 
 /**
- * 在 Windows 桌面发送原生系统通知气泡（零依赖，网页关闭也能看到）
+ * 将 XML 文本进行安全转义，防止 Toast 模板解析失败
  */
-function sendWindowsToast(title, body) {
-  if (process.platform !== 'win32') return;
-  const safeTitle = String(title || 'OmniDesk AI 小助手').replace(/['"`$\r\n]/g, ' ').slice(0, 60);
-  const safeBody = String(body || '').replace(/['"`$\r\n]/g, ' ').slice(0, 180);
+function escapeXml(str) {
+  return String(str || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&apos;');
+}
 
-  const ps = [
-    'Add-Type -AssemblyName System.Windows.Forms',
-    'Add-Type -AssemblyName System.Drawing',
-    '$n = New-Object System.Windows.Forms.NotifyIcon',
-    '$n.Icon = [System.Drawing.SystemIcons]::Information',
-    '$n.BalloonTipTitle = "' + safeTitle + '"',
-    '$n.BalloonTipText = "' + safeBody + '"',
-    '$n.Visible = $true',
-    '$n.ShowBalloonTip(5000)',
-    'Start-Sleep -Milliseconds 5200',
-    '$n.Dispose()'
-  ].join('; ');
+/**
+ * 将 PowerShell 单引号字符串进行安全转义
+ */
+function escapePsSingleQuote(str) {
+  return String(str || '').replace(/'/g, "''");
+}
+
+/**
+ * 在 Windows 桌面发送原生系统通知（零外部依赖，网页关闭也能准时弹出）
+ * - 使用 UTF-16LE Base64 (-EncodedCommand) 传参，彻底避免中文乱码与命令注入
+ * - 优先使用 Windows 10/11 原生 WinRT Toast 通知（现代卡片、带提示音、驻留通知中心）
+ * - 若系统不支持 WinRT（如精简版/旧版系统），自动降级为 NotifyIcon 托盘气泡
+ */
+function sendWindowsToast(title, body, options = {}) {
+  if (process.platform !== 'win32') return false;
+  const cleanTitle = String(title || 'OmniDesk 定时提醒').replace(/[\r\n]+/g, ' ').trim().slice(0, 80);
+  const cleanBody = String(body || '您有一条到点的定时提醒').replace(/[\r\n]+/g, ' ').trim().slice(0, 240);
+  const xmlTitle = escapeXml(cleanTitle);
+  const xmlBody = escapeXml(cleanBody);
+  const psTitle = escapePsSingleQuote(cleanTitle);
+  const psBody = escapePsSingleQuote(cleanBody);
+  const scenario = options.urgent ? ' scenario="reminder"' : '';
+
+  const psScript = [
+    '$ErrorActionPreference = "Stop"',
+    'try {',
+    '  [Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] | Out-Null',
+    '  [Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime] | Out-Null',
+    `  $template = '<toast${scenario}><visual><binding template="ToastGeneric"><text>${xmlTitle}</text><text>${xmlBody}</text></binding></visual><audio src="ms-winsoundevent:Notification.Reminder"/></toast>'`,
+    '  $xml = New-Object Windows.Data.Xml.Dom.XmlDocument',
+    '  $xml.LoadXml($template)',
+    '  $toast = New-Object Windows.UI.Notifications.ToastNotification $xml',
+    '  $appId = "{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\\WindowsPowerShell\\v1.0\\powershell.exe"',
+    '  [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier($appId).Show($toast)',
+    '} catch {',
+    '  try {',
+    '    Add-Type -AssemblyName System.Windows.Forms',
+    '    Add-Type -AssemblyName System.Drawing',
+    '    $n = New-Object System.Windows.Forms.NotifyIcon',
+    '    $n.Icon = [System.Drawing.SystemIcons]::Information',
+    `    $n.BalloonTipTitle = '${psTitle}'`,
+    `    $n.BalloonTipText = '${psBody}'`,
+    '    $n.Visible = $true',
+    '    $n.ShowBalloonTip(8000)',
+    '    Start-Sleep -Milliseconds 8200',
+    '    $n.Dispose()',
+    '  } catch {}',
+    '}'
+  ].join('\n');
+
+  const encoded = Buffer.from(psScript, 'utf16le').toString('base64');
 
   try {
-    const child = execFile('powershell.exe', ['-NoProfile', '-WindowStyle', 'Hidden', '-Command', ps], {
-      windowsHide: true,
-      timeout: 10000
-    });
+    const child = execFile(
+      'powershell.exe',
+      ['-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-EncodedCommand', encoded],
+      {
+        windowsHide: true,
+        timeout: 15000
+      }
+    );
     if (child && typeof child.unref === 'function') child.unref();
-  } catch (_) {}
+    return true;
+  } catch (_) {
+    return false;
+  }
+}
+
+/**
+ * 跨平台系统原生桌面通知（支持 Windows / macOS / Linux）
+ */
+function sendDesktopNotification(title, body, options = {}) {
+  const cleanTitle = String(title || 'OmniDesk 定时提醒').replace(/[\r\n]+/g, ' ').trim().slice(0, 80);
+  const cleanBody = String(body || '您有一条到点的定时提醒').replace(/[\r\n]+/g, ' ').trim().slice(0, 240);
+
+  if (process.platform === 'win32') {
+    return sendWindowsToast(cleanTitle, cleanBody, options);
+  }
+  if (process.platform === 'darwin') {
+    try {
+      const esc = (s) => s.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+      const script = `display notification "${esc(cleanBody)}" with title "${esc(cleanTitle)}" sound name "default"`;
+      const child = execFile('osascript', ['-e', script], { timeout: 8000 });
+      if (child && typeof child.unref === 'function') child.unref();
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+  if (process.platform === 'linux') {
+    try {
+      const child = execFile('notify-send', ['-a', 'OmniDesk', cleanTitle, cleanBody], { timeout: 8000 });
+      if (child && typeof child.unref === 'function') child.unref();
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+  return false;
 }
 
 /**
@@ -124,5 +207,6 @@ module.exports = {
   markInboxRead,
   markAllInboxRead,
   deleteInboxItem,
-  sendWindowsToast
+  sendWindowsToast,
+  sendDesktopNotification
 };

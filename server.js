@@ -3596,6 +3596,13 @@ function clearAiRuntimeModelCache() {
 
 // ==================== OmniDesk 2.0 模块化 AI 路由桥接 ====================
 const { createAiRouter } = require('./src/routes/ai-router');
+const { createReminderScheduler } = require('./src/scheduler/reminders');
+
+const reminderScheduler = createReminderScheduler({
+  readReminders: () => readJsonArrayFile(REMINDERS_FILE),
+  writeReminders: (list) => writeJsonArrayFile(REMINDERS_FILE, list),
+  writeAppLog
+});
 
 const aiBridge = {
   sendJson,
@@ -4846,10 +4853,19 @@ const server = http.createServer(async (req, res) => {
       }
     }
 
-    // ==================== 定时提醒任务 CRUD ====================
+    // ==================== 定时提醒任务 CRUD 与后端推送 ====================
+    if (req.method === 'GET' && pathname === '/api/reminders/events') {
+      const browserNotify = urlObj.searchParams.get('browserNotify') === '1';
+      reminderScheduler.subscribeSse(req, res, { browserNotify });
+      return;
+    }
+    if (req.method === 'POST' && pathname === '/api/reminders/test-desktop-notify') {
+      const result = reminderScheduler.sendTestDesktopNotification();
+      return sendJson(res, 200, result);
+    }
     if (req.method === 'GET' && pathname === '/api/reminders') {
       const list = readJsonArrayFile(REMINDERS_FILE);
-      return sendJson(res, 200, { items: list });
+      return sendJson(res, 200, { items: list, scheduler: reminderScheduler.getStats() });
     }
     if (req.method === 'POST' && pathname === '/api/reminders/batch-delete') {
       const body = await readJsonBody(req);
@@ -5592,6 +5608,7 @@ if (process.argv.includes('--autostart-status')) {
 } else {
   ensureDataFile();
   server.listen(PORT, HOST, () => {
+    reminderScheduler.start(5000);
     console.log(`OmniDesk 已启动: http://${HOST}:${PORT}`);
     console.log(`本地数据文件: ${DATA_FILE}`);
     writeAppLog('INFO', 'SERVER', `OmniDesk 服务启动成功`, {
