@@ -208,6 +208,7 @@
     if (hState.pomo.running) {
       stopPomodoroTimer();
       renderPomodoro();
+      window.dispatchEvent(new CustomEvent('omnidesk:pomo-state', { detail: { state: 'pause', modeMins: hState.pomo.modeMins } }));
       return;
     }
     if (hState.pomo.remainSec <= 0) {
@@ -215,6 +216,7 @@
     }
     hState.pomo.running = true;
     renderPomodoro();
+    window.dispatchEvent(new CustomEvent('omnidesk:pomo-state', { detail: { state: 'start', modeMins: hState.pomo.modeMins } }));
     hState.pomo.timer = setInterval(() => {
       hState.pomo.remainSec--;
       if (hState.pomo.remainSec <= 0) {
@@ -224,6 +226,7 @@
         const isBreak = hState.pomo.modeMins !== 25;
         const msg = isBreak ? '休息结束，准备开始下一轮专注！' : '25 分钟专注完成！起来活动一下喝口水吧~';
         toast(`🍅 ${msg}`, 'success');
+        window.dispatchEvent(new CustomEvent('omnidesk:pomo-state', { detail: { state: 'complete', isBreak, modeMins: hState.pomo.modeMins } }));
         if ('Notification' in window && Notification.permission === 'granted') {
           try {
             new Notification('🍅 OmniDesk 番茄钟提醒', { body: msg, requireInteraction: false });

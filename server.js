@@ -5187,6 +5187,68 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, { ok: true, ...learningStudio.deleteUserCritique(id) });
     }
 
+    // ==================== 休闲摸鱼角：AI 每日海龟汤接口 ====================
+    if (req.method === 'POST' && pathname === '/api/fun/turtle-soup') {
+      const body = await readJsonBody(req);
+      const action = String(body.action || 'new');
+      try {
+        if (action === 'new') {
+          const style = String(body.style || '脑洞推理').slice(0, 30);
+          const { parsed } = await callAssistantJson({
+            actionLabel: 'AI 海龟汤出题',
+            systemPrompt: `你是一位极其擅长设计精妙、逻辑严密、无血腥恶心的海龟汤主持人（偏向日常脑洞、职场/科技趣闻、温和悬疑）。
+请原创一道简短精彩的「${style}」海龟汤。
+严格只输出一个 JSON 对象：
+{
+  "title": "简短吸引人的标题（6~14字）",
+  "surface": "汤面（35~90字，留有悬念、逻辑自洽）",
+  "bottom": "完整汤底真相（60~140字，令人恍然大悟）",
+  "hint": "一条温和的方向提示（不直接剧透）"
+}`,
+            userText: `请出一道新鲜有趣的「${style}」海龟汤。随机种子：${Date.now()}`,
+            temperature: 0.85
+          });
+          return sendJson(res, 200, {
+            ok: true,
+            title: String(parsed?.title || '神秘的海龟汤').trim(),
+            surface: String(parsed?.surface || '').trim(),
+            bottom: String(parsed?.bottom || '').trim(),
+            hint: String(parsed?.hint || '').trim()
+          });
+        }
+        if (action === 'ask') {
+          const surface = String(body.surface || '');
+          const bottom = String(body.bottom || '');
+          const question = String(body.question || '').trim();
+          if (!surface || !bottom || !question) {
+            return sendJson(res, 400, { error: '请先开始一局海龟汤并输入你的提问' });
+          }
+          const { parsed } = await callAssistantJson({
+            actionLabel: 'AI 海龟汤裁判',
+            systemPrompt: `你是海龟汤主持人。根据给定的「汤面」和「汤底」，判断玩家的猜测/提问。
+严格只输出一个 JSON 对象：
+{
+  "verdict": "只能是：是 / 否 / 无关 / 部分正确 / 恭喜猜中真相！ 之一",
+  "comment": "不超过 28 字的简短回应或微弱引导（绝不直接剧透未猜到的汤底细节）",
+  "solved": true或false（仅当玩家已基本还原核心真相时为 true）
+}`,
+            userText: JSON.stringify({ surface, bottom, playerQuestion: question }),
+            temperature: 0.2
+          });
+          return sendJson(res, 200, {
+            ok: true,
+            verdict: String(parsed?.verdict || '无关').trim(),
+            comment: String(parsed?.comment || '').trim(),
+            solved: Boolean(parsed?.solved)
+          });
+        }
+        return sendJson(res, 400, { error: '不支持的海龟汤动作' });
+      } catch (err) {
+        writeAppLog('ERROR', 'FUN', `AI 海龟汤失败: ${err.message}`);
+        return sendJson(res, err.statusCode || 400, { error: err.message });
+      }
+    }
+
     // ==================== 定时提醒任务 CRUD 与后端推送 ====================
     if (req.method === 'GET' && pathname === '/api/reminders/events') {
       const browserNotify = urlObj.searchParams.get('browserNotify') === '1';

@@ -120,7 +120,41 @@
         </button>
       </nav>
 
-      <div class="sidebar-footer">
+      <div class="sidebar-footer col" style="gap:8px;">
+        <!-- 🐾 工作台陪伴小宠（支持配置小猫/小狗、自定义昵称与玩法说明，与番茄钟/学习中心联动成长） -->
+        <div id="cyber-pet-card" class="cyber-pet-card">
+          <div class="row-between" style="align-items:center; gap:4px;">
+            <div class="row" style="gap:4px; align-items:center; min-width:0;">
+              <span id="cyber-pet-name" class="text-xs fw-600 truncate">🐱 小墨 · Lv.1</span>
+              <span id="cyber-pet-alert-badge" class="pet-alert-badge hidden" title="有未读的 AI 助手主动提醒">0</span>
+            </div>
+            <div class="row" style="gap:2px; flex-shrink:0;">
+              <button type="button" id="btn-pet-config" class="cyber-pet-minbtn" title="切换小猫/小狗 & 查看成长说明">⚙</button>
+              <button type="button" id="btn-pet-collapse" class="cyber-pet-minbtn" title="收起/展开陪伴小宠">—</button>
+            </div>
+          </div>
+          <div id="cyber-pet-body" class="cyber-pet-body">
+            <div id="cyber-pet-bubble" class="cyber-pet-bubble text-xs">点我摸摸头，或完成番茄钟/学习喂我零食升级~</div>
+            <div id="cyber-pet-alert-actions" class="row hidden" style="gap:5px; width:100%; justify-content:center;">
+              <button type="button" id="btn-pet-alert-open" class="btn btn-primary btn-xs" style="padding:2px 8px; font-size:11px;">去聊两句 ↗</button>
+              <button type="button" id="btn-pet-alert-read" class="btn btn-outline btn-xs" style="padding:2px 8px; font-size:11px;">知道了</button>
+            </div>
+            <button type="button" id="btn-cyber-pet-avatar" class="cyber-pet-avatar" title="点我摸摸头（+2 EXP）"></button>
+            <div class="col" style="gap:3px; width:100%;">
+              <div class="row-between text-xs text-muted" style="font-size:10.5px;">
+                <span id="cyber-pet-title">见习小猫</span>
+                <span id="cyber-pet-exp" class="mono">0 EXP</span>
+              </div>
+              <div class="home-progress-track" style="height:4px;">
+                <div id="cyber-pet-bar" class="home-progress-fill" style="width:12%;"></div>
+              </div>
+              <div class="text-xs text-muted" style="font-size:10px; text-align:center; opacity:0.85;">
+                专注/学习自动升级 · 点 ⚙ 换小猫/小狗
+              </div>
+            </div>
+          </div>
+        </div>
+
         <span class="storage-pill" id="storage-badge" title="数据实时写入本地磁盘并自动备份" style="max-width:100%;">
           <span class="dot dot-online"></span>
           <span id="storage-path-text" class="truncate">本地持久化：data/models.json</span>
@@ -187,6 +221,33 @@
           </div>
 
           <div class="row" style="flex-shrink:0; gap:8px;">
+            <div class="dropdown-wrap" id="ambient-wrap">
+              <button id="btn-ambient-toggle" type="button" class="btn btn-outline btn-xs" title="氛围白噪音 & 专注混音台（离线 Web Audio 合成）" style="position:relative;">
+                <span id="ambient-live-dot" class="dot dot-online hidden" style="margin-right:3px;"></span>🎧 白噪音
+              </button>
+              <div id="ambient-popover" class="ambient-popover hidden">
+                <div class="row-between" style="padding-bottom:8px; border-bottom:1px solid var(--border);">
+                  <strong style="font-size:13px;">🎧 氛围白噪音混音台</strong>
+                  <button type="button" id="btn-ambient-stop-all" class="btn btn-outline btn-xs">静音</button>
+                </div>
+                <div class="row" style="gap:5px; flex-wrap:wrap; margin:8px 0;">
+                  <button type="button" class="btn btn-secondary btn-xs ambient-preset-btn" data-preset="rain-night">🌧️ 雨夜写代码</button>
+                  <button type="button" class="btn btn-secondary btn-xs ambient-preset-btn" data-preset="cafe">☕ 午后咖啡馆</button>
+                  <button type="button" class="btn btn-secondary btn-xs ambient-preset-btn" data-preset="ocean">🌊 深海专注</button>
+                </div>
+                <div id="ambient-tracks" class="col" style="gap:7px;"></div>
+                <div class="row-between text-xs text-muted" style="padding-top:8px; margin-top:8px; border-top:1px solid var(--border);">
+                  <label class="row" style="cursor:pointer; gap:5px;">
+                    <input id="ambient-link-pomo" type="checkbox" checked />
+                    <span>🍅 与番茄钟自动联动</span>
+                  </label>
+                  <span>纯本地合成</span>
+                </div>
+              </div>
+            </div>
+            <button id="btn-lounge-open" type="button" class="btn btn-outline btn-xs" title="休息 3 分钟：架构师 2048 / AI 海龟汤 / 老黄历 / 今天吃什么 (Alt + G)">
+              ☕ 摸鱼
+            </button>
             <button id="btn-global-translate-open" type="button" class="btn btn-outline btn-xs" title="打开全局快速翻译弹窗 (快捷键 Alt + T)">
               🌐 翻译
             </button>
@@ -236,6 +297,7 @@
               <div id="home-clock-time" class="home-clock-time mono tabular">--:--:--</div>
             </div>
             <div class="row" style="gap:6px;">
+              <button type="button" id="btn-home-fortune" class="btn btn-outline btn-xs" title="抽一张今日极客运势签">🎴 运势</button>
               <button type="button" id="btn-home-quick-memo" class="btn btn-secondary btn-xs">⚡ 速记一笔</button>
               <button type="button" id="btn-home-quick-rem" class="btn btn-primary btn-xs">⏰ 新建提醒</button>
             </div>
@@ -2960,6 +3022,153 @@ Python 是一种广泛用于人工智能和后端开发的高级编程语言。
     </div>
   </div>
 
+  <!-- 休息 3 分钟 · 极简摸鱼角弹窗（Alt + G 呼出 / Esc 秒关） -->
+  <div id="fun-lounge-modal" class="modal-backdrop hidden" style="z-index:84;">
+    <div class="modal" style="max-width:740px;">
+      <div class="row-between" style="margin-bottom:10px; flex-wrap:wrap; gap:8px;">
+        <div class="row" style="gap:8px; align-items:center;">
+          <strong style="font-size:15px;">☕ 休息 3 分钟 · 摸鱼回血角</strong>
+          <span class="tag">Alt + G / Esc 秒关</span>
+        </div>
+        <button type="button" id="btn-close-lounge-modal" class="btn btn-outline btn-xs">&times;</button>
+      </div>
+
+      <div class="lrn-tabs" style="margin-bottom:12px;" role="tablist">
+        <button type="button" class="lrn-tab-btn lounge-tab-btn" data-lounge-tab="game2048" data-active="true">🎮 架构师 2048</button>
+        <button type="button" class="lrn-tab-btn lounge-tab-btn" data-lounge-tab="turtle" data-active="false">🥣 AI 每日海龟汤</button>
+        <button type="button" class="lrn-tab-btn lounge-tab-btn" data-lounge-tab="almanac" data-active="false">🎴 极客老黄历</button>
+        <button type="button" class="lrn-tab-btn lounge-tab-btn" data-lounge-tab="wheel" data-active="false">🍜 今天吃什么</button>
+      </div>
+
+      <!-- Tab 1: 架构师版 2048 -->
+      <div id="lounge-panel-game2048" class="col" style="gap:10px;">
+        <div class="row-between" style="flex-wrap:wrap; gap:8px;">
+          <div class="row" style="gap:8px; align-items:center;">
+            <span class="tag">当前分数：<strong id="g2048-score" class="mono">0</strong></span>
+            <span class="tag">最高记录：<strong id="g2048-best" class="mono">0</strong></span>
+          </div>
+          <div class="row" style="gap:6px;">
+            <button type="button" id="btn-g2048-undo" class="btn btn-outline btn-xs">↩ 撤回一步</button>
+            <button type="button" id="btn-g2048-reset" class="btn btn-primary btn-xs">新开一局</button>
+          </div>
+        </div>
+        <div class="g2048-wrap">
+          <div id="g2048-board" class="g2048-board" tabindex="0"></div>
+          <div class="text-xs text-muted" style="text-align:center; margin-top:6px;">
+            使用方向键 ↑↓←→ 或 WASD 合并方块：从 <strong>Hello World</strong> 一路晋升到 <strong>首席架构师 (2048)</strong>！
+          </div>
+        </div>
+      </div>
+
+      <!-- Tab 2: AI 每日海龟汤 -->
+      <div id="lounge-panel-turtle" class="col hidden" style="gap:10px;">
+        <div class="row-between" style="flex-wrap:wrap; gap:8px;">
+          <div class="row" style="gap:6px; align-items:center;">
+            <select id="turtle-style" style="width:auto; font-size:12px;">
+              <option value="日常脑洞推理">日常脑洞</option>
+              <option value="职场科技趣闻">职场科技梗</option>
+              <option value="温和悬疑反转">温和悬疑</option>
+            </select>
+            <button type="button" id="btn-turtle-new" class="btn btn-primary btn-xs">🥣 端上一碗新汤</button>
+          </div>
+          <div class="row" style="gap:6px;">
+            <button type="button" id="btn-turtle-hint" class="btn btn-outline btn-xs hidden">💡 给我提示</button>
+            <button type="button" id="btn-turtle-reveal" class="btn btn-secondary btn-xs hidden">🔓 揭晓汤底</button>
+          </div>
+        </div>
+        <div id="turtle-surface-box" class="stu-section-box">
+          <div class="text-muted">点击「🥣 端上一碗新汤」，由你的 AI 助手现场原创一道烧脑海龟汤，你可以不断提问“是不是……？”还原真相！</div>
+        </div>
+        <div id="turtle-log" class="lrn-speak-messages" style="min-height:170px; max-height:240px;"></div>
+        <form id="turtle-ask-form" class="row" style="gap:8px;">
+          <input id="turtle-ask-input" type="text" placeholder="向主持人提问（如：他是不是程序员？这件事发生在晚上吗？）..." style="flex:1;" autocomplete="off" />
+          <button type="submit" id="btn-turtle-ask" class="btn btn-primary btn-xs" style="padding:7px 14px;">提问</button>
+        </form>
+      </div>
+
+      <!-- Tab 3: 今日极客老黄历 -->
+      <div id="lounge-panel-almanac" class="col hidden" style="gap:10px;">
+        <div id="almanac-card" class="almanac-card"></div>
+        <div class="row-between">
+          <span class="text-xs text-muted">每日运势按日期自动生成 · 仅供开心摸鱼参考</span>
+          <button type="button" id="btn-almanac-reroll" class="btn btn-outline btn-xs">🎲 再摇一签</button>
+        </div>
+      </div>
+
+      <!-- Tab 4: 今天吃什么转盘 -->
+      <div id="lounge-panel-wheel" class="hidden wheel-layout">
+        <div class="col" style="align-items:center; gap:10px;">
+          <div class="wheel-stage">
+            <div class="wheel-pointer">▼</div>
+            <canvas id="food-wheel-canvas" width="270" height="270"></canvas>
+          </div>
+          <div id="food-wheel-result" class="fw-600" style="font-size:15px; color:var(--primary); min-height:22px;">点击下方按钮，交给命运决定！</div>
+          <button type="button" id="btn-wheel-spin" class="btn btn-primary" style="min-width:160px;">🎡 开始转动</button>
+        </div>
+        <div class="col" style="gap:8px;">
+          <strong style="font-size:13.5px;">🍱 我的常吃候选清单</strong>
+          <form id="food-add-form" class="row" style="gap:6px;">
+            <input id="food-add-input" type="text" placeholder="添加常吃店名或菜品..." style="flex:1;" autocomplete="off" />
+            <button type="submit" class="btn btn-secondary btn-xs">添加</button>
+          </form>
+          <div id="food-tags-list" class="row" style="gap:6px; flex-wrap:wrap;"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 🐾 陪伴小宠配置与成长说明弹窗 -->
+  <div id="pet-config-modal" class="modal-backdrop hidden" style="z-index:85;">
+    <div class="modal" style="max-width:480px;">
+      <div class="row-between" style="margin-bottom:10px;">
+        <strong style="font-size:15px;">🐾 陪伴小宠设置与成长说明</strong>
+        <button type="button" id="btn-close-pet-modal" class="btn btn-outline btn-xs">&times;</button>
+      </div>
+      <div class="col" style="gap:12px;">
+        <div class="col text-xs" style="gap:6px;">
+          <label class="text-muted fw-600">选择陪伴伙伴</label>
+          <div class="pet-species-grid">
+            <button type="button" class="pet-species-card" data-pet-species="cat" data-active="true">
+              <span style="font-size:26px;">🐱</span>
+              <strong>赛博小猫</strong>
+              <span class="text-xs text-muted">高冷傲娇 · 护肝毒舌</span>
+            </button>
+            <button type="button" class="pet-species-card" data-pet-species="dog" data-active="false">
+              <span style="font-size:26px;">🐶</span>
+              <strong>赛博小柴犬</strong>
+              <span class="text-xs text-muted">热情治愈 · 摇尾打气</span>
+            </button>
+          </div>
+        </div>
+
+        <div class="col text-xs" style="gap:4px;">
+          <label class="text-muted fw-600">自定义宠物昵称</label>
+          <input id="pet-nickname-input" type="text" maxlength="12" placeholder="例如：小墨 / 阿柴 / 旺财" />
+        </div>
+
+        <label class="row text-xs" style="cursor:pointer; gap:6px; align-items:center;">
+          <input id="pet-sync-ai-inbox" type="checkbox" checked />
+          <span>🔔 <strong>联动 AI 助手主动提醒</strong>（收到后台反思/主动传话时，由小宠在气泡实时播报）</span>
+        </label>
+
+        <div class="stu-section-box">
+          <div class="fw-600" style="color:var(--primary);">📖 小宠玩法与 EXP 成长说明</div>
+          <ul>
+            <li><strong>随手互动</strong>：点击侧边栏小宠头像「摸摸头」，触发趣味台词与 <code>+2 EXP</code>；点右上角 <code>—</code> 可随时折叠收起。</li>
+            <li><strong>专注联动</strong>：主页每完成 1 个 25 分钟番茄钟，自动奖励 <code>+25 EXP</code> 并弹出祝贺。</li>
+            <li><strong>学习联动</strong>：收藏/掌握英语生词（<code>+5 / +15 EXP</code>）、连续打卡（<code>+12 EXP/天</code>）、学习/掌握架构师专题（<code>+10 / +30 EXP</code>）、摄影大片拉片/评片（<code>+12 / +20 EXP</code>）、猜中 AI 海龟汤（<code>+15 EXP</code>）。</li>
+            <li><strong>5 级成长</strong>：0 → 80 → 220 → 450 → 800 EXP，逐级解锁专属称号！</li>
+          </ul>
+        </div>
+
+        <div class="row" style="justify-content:flex-end; gap:8px;">
+          <button type="button" id="btn-cancel-pet-modal" class="btn btn-outline btn-xs">取消</button>
+          <button type="button" id="btn-save-pet-modal" class="btn btn-primary btn-xs">保存设置</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <div id="toast-container" class="toast-wrap"></div>
   <script src="/app.js"></script>
   <script src="/vpn.js"></script>
@@ -2969,6 +3178,7 @@ Python 是一种广泛用于人工智能和后端开发的高级编程语言。
   <script src="/memos.js"></script>
   <script src="/learning.js"></script>
   <script src="/learning-studio.js"></script>
+  <script src="/fun-lounge.js"></script>
   <script src="/home.js"></script>
 </body>
 </html>
