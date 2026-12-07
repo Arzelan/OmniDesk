@@ -3614,7 +3614,7 @@ const reminderScheduler = createReminderScheduler({
 /**
  * 通用结构化 JSON 大模型调用（供快速翻译、英语生词包生成、AI 口语陪练复用）
  */
-async function callAssistantJson({ actionLabel = 'AI 分析', systemPrompt, userText, overrideModelId = '', temperature = 0.3 }) {
+async function callAssistantJson({ actionLabel = 'AI 分析', systemPrompt, userText, overrideModelId = '', temperature = 0.3, timeoutMs = 90000 }) {
   const model = resolveAssistantModelOrThrow(actionLabel, overrideModelId);
   const upstreamUrl = buildUpstreamUrl(model.baseUrl, '/chat/completions', {
     protocol: model.protocol,
@@ -3634,7 +3634,7 @@ async function callAssistantJson({ actionLabel = 'AI 分析', systemPrompt, user
       stream: false
     }),
     useProxy: Boolean(model.useProxy),
-    timeoutMs: 45000
+    timeoutMs: Math.max(15000, Number(timeoutMs) || 90000)
   });
   const text = resp.buffer.toString('utf8');
   if (resp.status < 200 || resp.status >= 300) {
@@ -5191,30 +5191,64 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'POST' && pathname === '/api/fun/turtle-soup') {
       const body = await readJsonBody(req);
       const action = String(body.action || 'new');
+      const BUILTIN_SOUPS = [
+        {
+          title: '凌晨两点的绿色屏幕',
+          surface: '程序员小李凌晨两点盯着屏幕，突然长舒一口气，笑着把电脑合上，然后立刻买了张最早的机票飞去三亚。为什么？',
+          bottom: '小李负责核心大促系统的零点上线，他盯着监控大盘熬到凌晨两点，所有指标终于全部变绿（恢复平稳），他顺利完成了封网前的最后一次值守，正好开始休自己攒了一年的年假飞去三亚。',
+          hint: '想想“绿色”在运维监控里代表什么，以及他为什么能立刻飞去三亚。'
+        },
+        {
+          title: '半杯水的电梯',
+          surface: '一个男人每天住 20 楼。下雨天他总是直接坐电梯到 20 楼，但晴天他却只坐到 12 楼，然后爬 8 层楼梯回家。为什么？',
+          bottom: '他是一个身材矮小的小男孩（或侏儒），平时伸手最高只能按到 12 楼的电梯按钮；下雨天他随身带着长柄雨伞，可以用雨伞尖戳到 20 楼的按钮。',
+          hint: '注意“下雨天”他手里会多出什么常见物品？'
+        },
+        {
+          title: '静音的闹钟',
+          surface: '女孩每天早上都会把手机闹钟调到最大声，但今天闹钟一响，她却吓得脸色苍白，立刻把手机关机躲进了衣柜。为什么？',
+          bottom: '她正在参加一场大型室内密室逃脱/捉迷藏游戏，躲在暗处眼看就要赢了，结果平时设好的午休提醒闹钟突然响了，直接暴露了她的位置。',
+          hint: '想想在什么日常场景里，突然响起手机铃声会让人极度紧张？'
+        },
+        {
+          title: '空无一人的照片',
+          surface: '摄影师在著名景点拍了一张非常满意的风光大片，可回到家放大照片一看，整个人僵住了，立刻删掉了照片。他看到了什么？',
+          bottom: '他为了拍无人空镜特意调了慢门长曝，结果放大后发现镜头盖边缘沾了一大块油污，整张照片右上角全是模糊光斑，根本没法修。',
+          hint: '从摄影器材和成片质量的角度想想，不是灵异事件哦。'
+        },
+        {
+          title: '消失的咖啡杯',
+          surface: '办公室里，小王刚冲好一杯滚烫的黑咖啡放在桌上，去上了趟厕所回来，咖啡还在冒热气，但杯子却完全换了一个颜色。怎么回事？',
+          bottom: '小王用的是同事送的温感变色马克杯，冷的时候是纯黑色，倒进热水后几分钟图案和颜色慢慢显现变成了白色。',
+          hint: '杯子本身没有被人拿走，是什么让它自己变了颜色？'
+        }
+      ];
       try {
         if (action === 'new') {
           const style = String(body.style || '脑洞推理').slice(0, 30);
-          const { parsed } = await callAssistantJson({
-            actionLabel: 'AI 海龟汤出题',
-            systemPrompt: `你是一位极其擅长设计精妙、逻辑严密、无血腥恶心的海龟汤主持人（偏向日常脑洞、职场/科技趣闻、温和悬疑）。
-请原创一道简短精彩的「${style}」海龟汤。
-严格只输出一个 JSON 对象：
-{
-  "title": "简短吸引人的标题（6~14字）",
-  "surface": "汤面（35~90字，留有悬念、逻辑自洽）",
-  "bottom": "完整汤底真相（60~140字，令人恍然大悟）",
-  "hint": "一条温和的方向提示（不直接剧透）"
-}`,
-            userText: `请出一道新鲜有趣的「${style}」海龟汤。随机种子：${Date.now()}`,
-            temperature: 0.85
-          });
-          return sendJson(res, 200, {
-            ok: true,
-            title: String(parsed?.title || '神秘的海龟汤').trim(),
-            surface: String(parsed?.surface || '').trim(),
-            bottom: String(parsed?.bottom || '').trim(),
-            hint: String(parsed?.hint || '').trim()
-          });
+          try {
+            const { parsed } = await callAssistantJson({
+              actionLabel: 'AI 海龟汤出题',
+              systemPrompt: `你是海龟汤主持人。请原创一道简短精妙、无血腥的「${style}」海龟汤。严格只输出一个 JSON 对象：{"title":"6~12字标题","surface":"40~80字汤面","bottom":"60~120字汤底","hint":"20字内方向提示"}`,
+              userText: `请出一道「${style}」海龟汤（随机号 ${Date.now() % 10000}）。`,
+              temperature: 0.85,
+              timeoutMs: 30000
+            });
+            if (parsed?.surface && parsed?.bottom) {
+              return sendJson(res, 200, {
+                ok: true,
+                source: 'ai',
+                title: String(parsed.title || '神秘的海龟汤').trim(),
+                surface: String(parsed.surface).trim(),
+                bottom: String(parsed.bottom).trim(),
+                hint: String(parsed.hint || '试着从人物身份和所处场景提问').trim()
+              });
+            }
+          } catch (aiErr) {
+            writeAppLog('WARN', 'FUN', `AI 海龟汤出题超时/失败，已降级经典题库: ${aiErr.message}`);
+          }
+          const picked = BUILTIN_SOUPS[Math.floor(Math.random() * BUILTIN_SOUPS.length)];
+          return sendJson(res, 200, { ok: true, source: 'builtin', ...picked });
         }
         if (action === 'ask') {
           const surface = String(body.surface || '');
@@ -5225,15 +5259,10 @@ const server = http.createServer(async (req, res) => {
           }
           const { parsed } = await callAssistantJson({
             actionLabel: 'AI 海龟汤裁判',
-            systemPrompt: `你是海龟汤主持人。根据给定的「汤面」和「汤底」，判断玩家的猜测/提问。
-严格只输出一个 JSON 对象：
-{
-  "verdict": "只能是：是 / 否 / 无关 / 部分正确 / 恭喜猜中真相！ 之一",
-  "comment": "不超过 28 字的简短回应或微弱引导（绝不直接剧透未猜到的汤底细节）",
-  "solved": true或false（仅当玩家已基本还原核心真相时为 true）
-}`,
-            userText: JSON.stringify({ surface, bottom, playerQuestion: question }),
-            temperature: 0.2
+            systemPrompt: `你是海龟汤主持人。根据汤面和汤底判断玩家提问。严格只输出 JSON：{"verdict":"是/否/无关/部分正确/恭喜猜中真相！","comment":"25字内简短回应不剧透","solved":false}`,
+            userText: JSON.stringify({ surface, bottom, question }),
+            temperature: 0.2,
+            timeoutMs: 60000
           });
           return sendJson(res, 200, {
             ok: true,

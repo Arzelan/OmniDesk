@@ -861,7 +861,11 @@
     if (turtleState.busy) return;
     turtleState.busy = true;
     const btn = $('#btn-turtle-new');
+    const box = $('#turtle-surface-box');
     if (btn) { btn.disabled = true; btn.textContent = '熬汤中...'; }
+    if (box) {
+      box.innerHTML = '<div class="text-xs text-muted">✨ 正在熬制一碗新鲜海龟汤（若 AI 响应较慢将自动切换精选经典汤）...</div>';
+    }
     try {
       const style = $('#turtle-style')?.value || '脑洞推理';
       const res = await fetch('/api/fun/turtle-soup', {
@@ -873,10 +877,13 @@
       if (!res.ok) throw new Error(data.error || '出题失败');
       turtleState.active = data;
       turtleState.logs = [];
-      const box = $('#turtle-surface-box');
       if (box) {
+        const srcTag = data.source === 'builtin' ? '<span class="tag">精选经典汤库</span>' : '<span class="tag">✨ AI 原创</span>';
         box.innerHTML = `
-          <div class="fw-600" style="color:var(--primary); font-size:14px;">🥣 ${escapeHtml(data.title)}</div>
+          <div class="row-between" style="gap:8px; flex-wrap:wrap;">
+            <div class="fw-600" style="color:var(--primary); font-size:14px;">🥣 ${escapeHtml(data.title)}</div>
+            ${srcTag}
+          </div>
           <div style="font-size:13.5px;">${escapeHtml(data.surface)}</div>
         `;
       }
@@ -884,6 +891,9 @@
       $('#btn-turtle-reveal')?.classList.remove('hidden');
       renderTurtleLogs();
     } catch (err) {
+      if (box) {
+        box.innerHTML = `<div class="text-xs" style="color:var(--danger, #ef4444);">熬汤失败：${escapeHtml(err.message)}（请检查网络或切换更快的对话模型）</div>`;
+      }
       toast(err.message, 'error');
     } finally {
       turtleState.busy = false;
@@ -898,6 +908,7 @@
     }
     turtleState.busy = true;
     turtleState.logs.push({ role: 'user', text: question });
+    turtleState.logs.push({ role: 'ai', verdict: '⏳ 裁判思考中', text: '主持人正在核对汤底...' });
     renderTurtleLogs();
     const btn = $('#btn-turtle-ask');
     if (btn) btn.disabled = true;
@@ -914,6 +925,7 @@
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.error || '提问失败');
+      turtleState.logs.pop();
       turtleState.logs.push({ role: 'ai', verdict: data.verdict, text: data.comment || data.verdict });
       if (data.solved) {
         turtleState.logs.push({ role: 'ai', verdict: '🎉 汤底真相', text: turtleState.active.bottom });
@@ -921,6 +933,9 @@
       }
       renderTurtleLogs();
     } catch (err) {
+      turtleState.logs.pop();
+      turtleState.logs.push({ role: 'ai', verdict: '⚠️ 裁判超时', text: `未能收到回复：${err.message}` });
+      renderTurtleLogs();
       toast(err.message, 'error');
     } finally {
       turtleState.busy = false;
