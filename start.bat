@@ -14,6 +14,9 @@ if errorlevel 1 (
   exit /b 1
 )
 node "%~dp0server.js" --autostart-prompt
-start "" "http://127.0.0.1:%PORT%"
+node "%~dp0server.js" --open-or-reload
+if errorlevel 1 (
+  start "" "http://127.0.0.1:%PORT%"
+)
 timeout /t 2 >nul
 exit /b 0

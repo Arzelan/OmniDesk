@@ -92,6 +92,10 @@ function connectSse() {
     try { pushEventLog('system.connected', JSON.parse(e.data)); } catch (_) {}
   });
 
+  es.addEventListener('system.reload', () => {
+    window.location.reload();
+  });
+
   ['system.settings_updated', 'run.start', 'run.end', 'run.error', 'media.job_updated', 'inbox.new', 'inbox.updated', 'workflow.run_start', 'workflow.step_start', 'workflow.step_end', 'workflow.run_end'].forEach((evName) => {
     es.addEventListener(evName, (e) => {
       try {

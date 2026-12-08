@@ -15,10 +15,12 @@ node "$DIR/server.js" --daemon
 # 2. 检查是否已注册开机自启：未注册时交互询问一次，已注册直接提示并放行
 node "$DIR/server.js" --autostart-prompt
 
-# 3. 在桌面环境（macOS / Linux X11 / Wayland）自动打开浏览器
+# 3. 检测是否已有打开的工作台页面：有则自动刷新现有页面，无才打开新标签页
 URL="http://127.0.0.1:$PORT"
-if [ "$(uname)" = "Darwin" ] && command -v open >/dev/null 2>&1; then
-  (open "$URL" >/dev/null 2>&1 &)
-elif { [ -n "${DISPLAY:-}" ] || [ -n "${WAYLAND_DISPLAY:-}" ]; } && command -v xdg-open >/dev/null 2>&1; then
-  (xdg-open "$URL" >/dev/null 2>&1 &)
+if ! node "$DIR/server.js" --open-or-reload; then
+  if [ "$(uname)" = "Darwin" ] && command -v open >/dev/null 2>&1; then
+    (open "$URL" >/dev/null 2>&1 &)
+  elif { [ -n "${DISPLAY:-}" ] || [ -n "${WAYLAND_DISPLAY:-}" ]; } && command -v xdg-open >/dev/null 2>&1; then
+    (xdg-open "$URL" >/dev/null 2>&1 &)
+  fi
 fi

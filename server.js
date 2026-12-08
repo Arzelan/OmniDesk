@@ -6197,7 +6197,30 @@ function handleAutostartCli(action) {
   }
 }
 
-if (process.argv.includes('--autostart-status')) {
+/**
+ * CLI 辅助：询问正在运行的服务是否已有打开的工作台页面
+ * - 有活跃页面：触发自动刷新，进程退出码 0（启动脚本不再重复开浏览器）
+ * - 无活跃页面：进程退出码 10（启动脚本继续调用系统浏览器打开工作台）
+ */
+async function handleOpenOrReloadCli() {
+  try {
+    const resp = await fetch(`http://${HOST}:${PORT}/api/ai/system/open-or-reload`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ waitMs: 1800 })
+    });
+    const data = await resp.json().catch(() => ({}));
+    if (resp.ok && data.reloaded) {
+      console.log(`[OmniDesk] 检测到浏览器已打开工作台（${data.clients} 个页面），已自动刷新现有页面，无需重复打开。`);
+      process.exit(0);
+    }
+  } catch (_) {}
+  process.exit(10);
+}
+
+if (process.argv.includes('--open-or-reload')) {
+  handleOpenOrReloadCli();
+} else if (process.argv.includes('--autostart-status')) {
   handleAutostartCli('status');
 } else if (process.argv.includes('--autostart-prompt')) {
   handleAutostartCli('prompt');

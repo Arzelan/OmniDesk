@@ -104,6 +104,24 @@ function createAiRouter(bridge) {
       return true;
     }
 
+    // 启动脚本检测是否已有打开的工作台页面：有则广播刷新并跳过重开标签页；无则返回 reloaded:false
+    if (req.method === 'POST' && pathname === '/api/ai/system/open-or-reload') {
+      const body = await readJsonBody(req).catch(() => ({}));
+      const waitMs = Math.max(0, Math.min(3500, Number(body?.waitMs) || 1800));
+      const deadline = Date.now() + waitMs;
+      let clients = Number(aiEventBus.getStats()?.clients || 0);
+      while (clients === 0 && Date.now() < deadline) {
+        await new Promise((r) => setTimeout(r, 200));
+        clients = Number(aiEventBus.getStats()?.clients || 0);
+      }
+      if (clients > 0) {
+        aiEventBus.emit('system.reload', { reason: 'start_script', at: Date.now() });
+        bridge.writeAppLog('INFO', 'SERVER', `检测到已有 ${clients} 个活跃工作台页面，已下发自动刷新指令`);
+        return sendJson(res, 200, { ok: true, reloaded: true, clients }), true;
+      }
+      return sendJson(res, 200, { ok: true, reloaded: false, clients: 0 }), true;
+    }
+
     if (req.method === 'GET' && pathname === '/api/ai/settings') {
       return sendJson(res, 200, { slotDefs: MODEL_SLOT_DEFS, settings: readAiSettings() }), true;
     }

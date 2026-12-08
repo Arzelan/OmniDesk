@@ -218,17 +218,20 @@ function normalizeSkillText(text) {
     .trim();
 }
 
-function skillBigramSim(a, b) {
+function skillTextSim(a, b) {
   const na = normalizeSkillText(a);
   const nb = normalizeSkillText(b);
-  if (!na || !nb) return 0;
-  if (na === nb) return 1;
+  if (!na || !nb) return { jaccard: 0, overlap: 0, score: 0 };
+  if (na === nb) return { jaccard: 1, overlap: 1, score: 1 };
   const shorter = na.length <= nb.length ? na : nb;
   const longer = na.length <= nb.length ? nb : na;
-  if (shorter.length >= 8 && longer.includes(shorter)) return 0.9;
+  if (shorter.length >= 4 && longer.includes(shorter)) {
+    return { jaccard: shorter.length / longer.length, overlap: 1, score: 0.92 };
+  }
   const mk = (s) => {
     const set = new Set();
-    for (let i = 0; i < Math.max(1, s.length - 1); i++) set.add(s.slice(i, i + 2));
+    if (s.length <= 2) { set.add(s); return set; }
+    for (let i = 0; i < s.length - 1; i++) set.add(s.slice(i, i + 2));
     return set;
   };
   const sa = mk(na);
@@ -236,28 +239,56 @@ function skillBigramSim(a, b) {
   let inter = 0;
   for (const g of sa) if (sb.has(g)) inter++;
   const union = sa.size + sb.size - inter;
-  return union > 0 ? inter / union : 0;
+  const minSize = Math.min(sa.size, sb.size);
+  const jaccard = union > 0 ? inter / union : 0;
+  const overlap = minSize > 0 ? inter / minSize : 0;
+  return { jaccard, overlap, score: Math.max(jaccard, overlap * 0.85) };
 }
 
 function slugTokenSim(slugA, slugB) {
-  const ta = new Set(String(slugA || '').toLowerCase().split(/[-_]+/).filter((x) => x.length >= 2));
-  const tb = new Set(String(slugB || '').toLowerCase().split(/[-_]+/).filter((x) => x.length >= 2));
-  if (!ta.size || !tb.size) return 0;
+  const normTok = (t) => t.replace(/(?:ing|tion|s|er)$/i, '');
+  const ta = new Set(String(slugA || '').toLowerCase().split(/[-_]+/).filter((x) => x.length >= 2).map(normTok));
+  const tb = new Set(String(slugB || '').toLowerCase().split(/[-_]+/).filter((x) => x.length >= 2).map(normTok));
+  if (!ta.size || !tb.size) return { jaccard: 0, overlap: 0 };
   let inter = 0;
   for (const t of ta) if (tb.has(t)) inter++;
   const union = ta.size + tb.size - inter;
-  return union > 0 ? inter / union : 0;
+  const minSize = Math.min(ta.size, tb.size);
+  return {
+    jaccard: union > 0 ? inter / union : 0,
+    overlap: minSize > 0 ? inter / minSize : 0
+  };
 }
 
 function isSkillSimilar(cand, other) {
   if (!cand || !other) return false;
   if (cand.slug && other.slug && cand.slug === other.slug) return true;
-  if (slugTokenSim(cand.slug, other.slug) >= 0.6) return true;
-  if (skillBigramSim(cand.name, other.name) >= 0.62) return true;
-  if (skillBigramSim(cand.description, other.description) >= 0.58) return true;
-  const bodyA = String(cand.body || cand.content || '').slice(0, 500);
-  const bodyB = String(other.body || other.content || '').slice(0, 500);
-  if (bodyA.length >= 40 && bodyB.length >= 40 && skillBigramSim(bodyA, bodyB) >= 0.65) return true;
+
+  // 1. Slug 词根重叠（如 quick-translate vs quick-translation-sop vs quick-translate-study-card）
+  const sTok = slugTokenSim(cand.slug, other.slug);
+  if (sTok.jaccard >= 0.45 || sTok.overlap >= 0.66) return true;
+
+  // 2. 名称包含或高重叠（如「快速翻译」vs「快速翻译学习卡片」vs「工作台快速翻译功能」，「AI课程准备提醒」vs「课程课前准备提醒」）
+  const nameSim = skillTextSim(cand.name, other.name);
+  if (nameSim.score >= 0.48 || nameSim.overlap >= 0.55) return true;
+
+  // 3. 描述语义高重叠（如「用户请求生成图片/视频...提示词」）
+  const descSim = skillTextSim(cand.description, other.description);
+  if (descSim.score >= 0.42 || descSim.overlap >= 0.52) return true;
+
+  // 4. 名称 + 描述联合比对（防同义词换皮，如「视觉生成提示词」vs「图像视频提示词」vs「多模态提示词」）
+  const comboA = `${cand.name || ''} ${cand.description || ''}`;
+  const comboB = `${other.name || ''} ${other.description || ''}`;
+  const comboSim = skillTextSim(comboA, comboB);
+  if (comboSim.score >= 0.34 || comboSim.overlap >= 0.38) return true;
+
+  // 5. 正文前 600 字 SOP 重叠
+  const bodyA = String(cand.body || cand.content || '').slice(0, 600);
+  const bodyB = String(other.body || other.content || '').slice(0, 600);
+  if (bodyA.length >= 30 && bodyB.length >= 30) {
+    const bodySim = skillTextSim(bodyA, bodyB);
+    if (bodySim.score >= 0.35 || bodySim.overlap >= 0.42) return true;
+  }
   return false;
 }
 

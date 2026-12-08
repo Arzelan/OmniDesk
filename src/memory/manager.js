@@ -798,7 +798,8 @@ function buildCharBigrams(normStr) {
 }
 
 /**
- * 计算两段中英文文本的相似度（归一化包含判定 + Bigram Jaccard 系数）
+ * 计算两段中英文文本的相似度：
+ * 融合「包含判定 + Bigram Jaccard + Overlap 重叠系数（防扩写/换语序漏判）」
  */
 function computeTextSimilarity(a, b) {
   const na = normalizeTextForDedupe(a);
@@ -807,7 +808,7 @@ function computeTextSimilarity(a, b) {
   if (na === nb) return 1;
   const shorter = na.length <= nb.length ? na : nb;
   const longer = na.length <= nb.length ? nb : na;
-  if (shorter.length >= 10 && longer.includes(shorter)) {
+  if (shorter.length >= 6 && longer.includes(shorter)) {
     return 0.92;
   }
   const sa = buildCharBigrams(na);
@@ -817,7 +818,11 @@ function computeTextSimilarity(a, b) {
     if (sb.has(g)) inter++;
   }
   const union = sa.size + sb.size - inter;
-  return union > 0 ? inter / union : 0;
+  const minSize = Math.min(sa.size, sb.size);
+  const jaccard = union > 0 ? inter / union : 0;
+  const overlap = minSize > 0 ? inter / minSize : 0;
+  // 融合打分：兼顾同长度改写（Jaccard）与一长一短扩写（Overlap）
+  return Math.max(jaccard, overlap * 0.85);
 }
 
 function extractMemoryLines(mdText) {
@@ -830,12 +835,12 @@ function extractMemoryLines(mdText) {
 function isDuplicateMemoryContent(cleanText, existingMemoryMd, existingDrafts = []) {
   const memLines = extractMemoryLines(existingMemoryMd);
   for (const line of memLines) {
-    if (computeTextSimilarity(cleanText, line) >= 0.62) {
+    if (computeTextSimilarity(cleanText, line) >= 0.36) {
       return { duplicate: true, where: 'memory', matched: line };
     }
   }
   for (const d of existingDrafts) {
-    if (computeTextSimilarity(cleanText, d.content || '') >= 0.62) {
+    if (computeTextSimilarity(cleanText, d.content || '') >= 0.36) {
       return { duplicate: true, where: 'draft', matched: d.content };
     }
   }

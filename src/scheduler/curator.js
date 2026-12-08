@@ -7,6 +7,7 @@
 
 const fs = require('fs');
 const path = require('path');
+const crypto = require('crypto');
 const { AI_PATHS } = require('../core/paths');
 const { readAiSettings, resolveModelSlot } = require('../core/ai-settings');
 const { RunContext } = require('../core/runnable');
@@ -20,6 +21,7 @@ const notifier = require('./notifier');
 
 let schedulerTimer = null;
 let lastHeartbeatRunAt = 0;
+const lastContextHashByAgent = new Map(); // 上下文指纹缓存，无新内容时不重复触发反思
 
 function parseHhmmToMinutes(str, fallbackMin) {
   const m = String(str || '').match(/^(\d{1,2}):(\d{2})$/);
@@ -124,6 +126,25 @@ async function runReflectionForAgent(agentId, bridge, options = {}) {
     const heartbeatMd = readAgentHeartbeatMd(agent.id);
     const longTermMd = memoryManager.readLongTermMemory(agent.id).slice(0, 1800);
 
+    // 增量指纹防空转：若非手动触发且近期对话/提醒/随手记较上次完全未变化，跳过本次反思省 Token 且杜绝重复草案
+    const contextDigest = crypto
+      .createHash('sha256')
+      .update(JSON.stringify({ convSnippets, pendingRems, recentMemos }))
+      .digest('hex');
+    if (!manual && lastContextHashByAgent.get(agent.id) === contextDigest) {
+      return { skipped: true, reason: '近期对话、提醒与随手记较上次反思无新增变化，已自动跳过防重复' };
+    }
+
+    // 读取已有待审核记忆草案与全部 Skill 清单（含草案），注入上下文从源头防止模型重复造轮子
+    const existingDrafts = memoryManager
+      .listMemoryDrafts(agent.id)
+      .slice(0, 20)
+      .map((d) => `- ${String(d.content || '').slice(0, 140)}`);
+    const existingSkills = skillManager
+      .listSkills({ includeDrafts: true })
+      .slice(0, 40)
+      .map((s) => `- [${s.status === 'active' ? '已生效' : '待审核'}] ${s.slug} (${s.name}): ${String(s.description || '').slice(0, 80)}`);
+
     const ctx = new RunContext({
       triggerType: 'heartbeat',
       agentId: agent.id,
@@ -154,8 +175,8 @@ async function runReflectionForAgent(agentId, bridge, options = {}) {
 请基于以下上下文进行冷静、克制的反思，并**严格只输出一个 JSON 对象**（不要输出多余文字）：
 {
   "dailyLogNote": "一句话总结本次复盘发现（无新发现则留空字符串）",
-  "memoryDraft": "从近期对话中提炼出的、值得长期记住的新事实或用户偏好（不要重复已有 MEMORY.md，无则留空字符串）",
-  "skillDraft": null 或 { "slug": "英文短横线标识", "name": "中文名称", "description": "一句话场景", "body": "Markdown SOP步骤" },
+  "memoryDraft": "从近期对话中提炼出的、值得长期记住的【全新】事实或用户偏好；若已有 MEMORY.md 或待审核记忆草案中已包含相同或相近主题，必须严格返回空字符串 \"\"，严禁换个说法重复提炼！",
+  "skillDraft": null 或 { "slug": "英文短横线标识", "name": "中文名称", "description": "一句话场景", "body": "Markdown SOP步骤" }（【极度克制】仅当沉淀出全新、通用、可复用的跨任务 SOP 时才输出；若已有 Skill 清单（含待审核草案）中已覆盖类似主题，必须严格返回 null，严禁换个 slug 重复生成！）,
   "proactiveMessage": {
     "shouldNotify": true或false（只有在有明确价值、重要待跟进事项、临期提醒或值得主动提醒用户的关怀时才设为 true；否则必须设为 false 避免打扰）,
     "title": "简短标题（不超过20字）",
@@ -166,7 +187,9 @@ async function runReflectionForAgent(agentId, bridge, options = {}) {
         const userText = [
           `当前时间：${new Date().toLocaleString('zh-CN')}`,
           `=== HEARTBEAT.md 规则 ===\n${heartbeatMd.slice(0, 1000)}`,
-          `=== 已有 MEMORY.md ===\n${longTermMd}`,
+          `=== 已有长期记忆 (MEMORY.md) ===\n${longTermMd}`,
+          `=== 已有待审核记忆草案（严禁重复提炼以下内容） ===\n${existingDrafts.join('\n') || '（无）'}`,
+          `=== 已有 Skill 技能库与草案（严禁重复生成以下同类技能） ===\n${existingSkills.join('\n') || '（无）'}`,
           `=== 近期对话 ===\n${convSnippets.join('\n\n') || '（暂无近期对话）'}`,
           `=== 1.0 待触发提醒 ===\n${pendingRems.join('\n') || '（无）'}`,
           `=== 1.0 近期随手记 ===\n${recentMemos.join('\n') || '（无）'}`
@@ -200,12 +223,12 @@ async function runReflectionForAgent(agentId, bridge, options = {}) {
           actionsTaken.dailyLogged = true;
         }
         if (parsed.memoryDraft && String(parsed.memoryDraft).trim()) {
-          memoryManager.proposeLongTermMemory(agent.id, String(parsed.memoryDraft).trim(), '后台 Curator 反思提炼', 'curator');
-          actionsTaken.memoryDraftCreated = true;
+          const mRes = memoryManager.proposeLongTermMemory(agent.id, String(parsed.memoryDraft).trim(), '后台 Curator 反思提炼', 'curator');
+          actionsTaken.memoryDraftCreated = !mRes?.skipped;
         }
         if (parsed.skillDraft && parsed.skillDraft.slug && parsed.skillDraft.body) {
-          skillManager.proposeSkill(parsed.skillDraft, '后台 Curator 经验自动沉淀', 'curator');
-          actionsTaken.skillDraftCreated = true;
+          const sRes = skillManager.proposeSkill(parsed.skillDraft, '后台 Curator 经验自动沉淀', 'curator');
+          actionsTaken.skillDraftCreated = !sRes?.skipped;
         }
         if (parsed.proactiveMessage?.shouldNotify && parsed.proactiveMessage.content && !quietNow && !quotaReached) {
           const item = notifier.pushInboxMessage({
@@ -221,6 +244,7 @@ async function runReflectionForAgent(agentId, bridge, options = {}) {
         }
       }
 
+      lastContextHashByAgent.set(agent.id, contextDigest);
       ctx.finish(actionsTaken);
       bridge.writeAppLog?.('INFO', 'AI_CURATOR', `小助手后台反思完成: ${agent.name}`, actionsTaken);
       return { ok: true, runId: ctx.runId, agentId: agent.id, actionsTaken };

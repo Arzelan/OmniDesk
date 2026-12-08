@@ -713,6 +713,10 @@
         } catch (_) {}
       });
 
+      es.addEventListener('system.reload', () => {
+        window.location.reload();
+      });
+
       // 统一消息状态同步：在收件箱或其它标签页已读/删除后，小宠物提醒气泡同步自动消失
       es.addEventListener('inbox.updated', (evt) => {
         if (!petState.syncAiInbox) return;
