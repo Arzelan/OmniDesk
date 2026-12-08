@@ -15,7 +15,7 @@ const path = require('path');
 const { execFile } = require('child_process');
 const { AI_PATHS, ensureAiDirs } = require('../core/paths');
 const { aiEventBus } = require('../core/event-bus');
-const { getDbStatus, listRecentRuns } = require('../core/db');
+const { getDbStatus, listRecentRuns, listWorkflowRuns, getRunDetailWithSteps } = require('../core/db');
 const { MODEL_SLOT_DEFS, readAiSettings, writeAiSettings, resolveModelSlot } = require('../core/ai-settings');
 const { RunContext, nodeTypeRegistry } = require('../core/runnable');
 const { saveAssetFromBase64, serveAssetStream, listMediaJobs } = require('../core/assets');
@@ -33,6 +33,8 @@ const skillManager = require('../skills/manager');
 const notifier = require('../scheduler/notifier');
 const curator = require('../scheduler/curator');
 const emailManager = require('../email/manager');
+const workflowStore = require('../workflows/store');
+const workflowEngine = require('../workflows/engine');
 
 const activeRunControllers = new Map();
 
@@ -44,6 +46,8 @@ function createAiRouter(bridge) {
   try { memoryManager.rebuildMemoryIndex(); } catch (_) {}
   curator.startHeartbeatScheduler(bridge);
   emailManager.startEmailBackgroundJobs(bridge);
+  workflowStore.ensureStarterWorkflows();
+  workflowEngine.startWorkflowScheduler(bridge);
 
   return async function handleAiRoute(req, res, pathname, urlObj) {
     if (!pathname.startsWith('/api/ai')) return false;
@@ -61,8 +65,8 @@ function createAiRouter(bridge) {
       const mcpServers = mcpManager.listServersWithStatus();
       return sendJson(res, 200, {
         ok: true,
-        version: '2.0.0',
-        phase: 'Phase 5 · 2.0 全量完成（后台反思、自主进化与主动沟通就绪）',
+        version: '3.0.0-preview.1',
+        phase: '3.0 Preview · 声明式工作流引擎、卡片编排与 Agent 双向互通',
         nodeVersion: process.version,
         vault: bridge.getVaultStatus(),
         runtimeCache: bridge.getRuntimeCacheStatus ? bridge.getRuntimeCacheStatus() : { cachedCount: 0, ready: true },
@@ -74,6 +78,7 @@ function createAiRouter(bridge) {
         modelsTotal: models.length,
         modelsByType: countsByType,
         agentsCount: agentStore.listAgents().length,
+        workflowsCount: workflowStore.listWorkflows().length,
         mcpConnectedCount: mcpServers.filter((s) => s.status === 'connected').length,
         toolsTotal: toolRegistry.listAllTools(bridge, { onlyEnabled: true }).length,
         slotDefs: MODEL_SLOT_DEFS,
@@ -312,6 +317,23 @@ function createAiRouter(bridge) {
     if (req.method === 'POST' && pathname === '/api/ai/inbox/read-all') {
       notifier.markAllInboxRead();
       return sendJson(res, 200, { ok: true }), true;
+    }
+
+    if (req.method === 'POST' && pathname === '/api/ai/inbox/batch-read') {
+      const body = await readJsonBody(req);
+      const count = notifier.markInboxBatchRead(body?.ids || []);
+      return sendJson(res, 200, { ok: true, count }), true;
+    }
+
+    if (req.method === 'POST' && pathname === '/api/ai/inbox/batch-delete') {
+      const body = await readJsonBody(req);
+      const deleted = notifier.deleteInboxBatch(body?.ids || []);
+      return sendJson(res, 200, { ok: true, deleted }), true;
+    }
+
+    if (req.method === 'POST' && pathname === '/api/ai/inbox/clear-read') {
+      const deleted = notifier.clearReadInbox();
+      return sendJson(res, 200, { ok: true, deleted }), true;
     }
 
     const inboxOpenMatch = pathname.match(/^\/api\/ai\/inbox\/([^/]+)\/open-chat$/);
@@ -1124,6 +1146,122 @@ function createAiRouter(bridge) {
       if (req.method === 'DELETE') {
         const ok = sessionStore.deleteSession(sessionId);
         if (!ok) return sendJson(res, 404, { error: '会话不存在' }), true;
+        return sendJson(res, 200, { ok: true }), true;
+      }
+    }
+
+    /* ==================== 10. 3.0 声明式工作流引擎与编排 API ==================== */
+    if (req.method === 'GET' && pathname === '/api/ai/workflows') {
+      return sendJson(res, 200, { workflows: workflowStore.listWorkflows() }), true;
+    }
+
+    if (req.method === 'POST' && pathname === '/api/ai/workflows') {
+      try {
+        const body = await readJsonBody(req);
+        const created = workflowStore.createWorkflow(body || {});
+        bridge.writeAppLog('INFO', 'WORKFLOW', `新建工作流: ${created.name}`, { workflowId: created.id });
+        return sendJson(res, 201, { ok: true, workflow: created }), true;
+      } catch (err) {
+        return sendJson(res, 400, { error: err.message }), true;
+      }
+    }
+
+    if (req.method === 'POST' && pathname === '/api/ai/workflows/ai-generate') {
+      try {
+        const body = await readJsonBody(req);
+        const existing = body?.workflowId ? workflowStore.getWorkflowById(body.workflowId) : (body?.existingWorkflow || null);
+        const generated = await workflowEngine.generateWorkflowByAi(body?.requirement || '', bridge, existing);
+        bridge.writeAppLog('INFO', 'WORKFLOW', `AI 生成工作流草案: ${generated.name}`);
+        return sendJson(res, 200, { ok: true, workflow: generated }), true;
+      } catch (err) {
+        return sendJson(res, 400, { error: err.message }), true;
+      }
+    }
+
+    const wfRunAbortMatch = pathname.match(/^\/api\/ai\/workflows\/runs\/([^/]+)\/abort$/);
+    if (req.method === 'POST' && wfRunAbortMatch) {
+      const runId = decodeURIComponent(wfRunAbortMatch[1]);
+      const aborted = workflowEngine.abortWorkflowRun(runId);
+      return sendJson(res, 200, { ok: true, aborted }), true;
+    }
+
+    const wfRunDetailMatch = pathname.match(/^\/api\/ai\/workflows\/runs\/([^/]+)$/);
+    if (req.method === 'GET' && wfRunDetailMatch) {
+      const runId = decodeURIComponent(wfRunDetailMatch[1]);
+      const detail = getRunDetailWithSteps(runId);
+      if (!detail) return sendJson(res, 404, { error: '执行记录不存在' }), true;
+      return sendJson(res, 200, { ok: true, detail }), true;
+    }
+
+    const wfRunMatch = pathname.match(/^\/api\/ai\/workflows\/([^/]+)\/run$/);
+    if (req.method === 'POST' && wfRunMatch) {
+      try {
+        const id = decodeURIComponent(wfRunMatch[1]);
+        const body = await readJsonBody(req);
+        const wf = body?.workflowOverride && typeof body.workflowOverride === 'object'
+          ? workflowStore.normalizeWorkflow(body.workflowOverride, workflowStore.getWorkflowById(id))
+          : workflowStore.getWorkflowById(id);
+        if (!wf) return sendJson(res, 404, { error: '工作流不存在' }), true;
+        const result = await workflowEngine.executeWorkflow(wf, body?.inputs || {}, bridge, {
+          triggerType: 'manual'
+        });
+        return sendJson(res, result.ok ? 200 : 500, result), true;
+      } catch (err) {
+        return sendJson(res, 400, { error: err.message }), true;
+      }
+    }
+
+    const wfWebhookMatch = pathname.match(/^\/api\/ai\/workflows\/([^/]+)\/webhook$/);
+    if (req.method === 'POST' && wfWebhookMatch) {
+      try {
+        const id = decodeURIComponent(wfWebhookMatch[1]);
+        const wf = workflowStore.getWorkflowById(id);
+        if (!wf) return sendJson(res, 404, { error: '工作流不存在' }), true;
+        if (!wf.enabled) return sendJson(res, 403, { error: '工作流当前处于停用状态' }), true;
+        const token = urlObj.searchParams.get('token') || req.headers['x-webhook-token'] || '';
+        if (!wf.trigger?.webhookToken || token !== wf.trigger.webhookToken) {
+          return sendJson(res, 401, { error: 'Webhook Token 校验失败' }), true;
+        }
+        const body = await readJsonBody(req);
+        const result = await workflowEngine.executeWorkflow(wf, body || {}, bridge, {
+          triggerType: 'webhook'
+        });
+        return sendJson(res, result.ok ? 200 : 500, result), true;
+      } catch (err) {
+        return sendJson(res, 400, { error: err.message }), true;
+      }
+    }
+
+    const wfRunsListMatch = pathname.match(/^\/api\/ai\/workflows\/([^/]+)\/runs$/);
+    if (req.method === 'GET' && wfRunsListMatch) {
+      const id = decodeURIComponent(wfRunsListMatch[1]);
+      const limit = Number(urlObj.searchParams.get('limit')) || 20;
+      return sendJson(res, 200, { runs: listWorkflowRuns(id, limit) }), true;
+    }
+
+    const wfIdMatch = pathname.match(/^\/api\/ai\/workflows\/([^/]+)$/);
+    if (wfIdMatch) {
+      const id = decodeURIComponent(wfIdMatch[1]);
+      if (req.method === 'GET') {
+        const wf = workflowStore.getWorkflowById(id);
+        if (!wf) return sendJson(res, 404, { error: '工作流不存在' }), true;
+        return sendJson(res, 200, { workflow: wf }), true;
+      }
+      if (req.method === 'PUT' || req.method === 'PATCH') {
+        try {
+          const body = await readJsonBody(req);
+          const updated = workflowStore.updateWorkflow(id, body || {});
+          if (!updated) return sendJson(res, 404, { error: '工作流不存在' }), true;
+          bridge.writeAppLog('INFO', 'WORKFLOW', `更新工作流: ${updated.name}`, { workflowId: updated.id });
+          return sendJson(res, 200, { ok: true, workflow: updated }), true;
+        } catch (err) {
+          return sendJson(res, 400, { error: err.message }), true;
+        }
+      }
+      if (req.method === 'DELETE') {
+        const ok = workflowStore.deleteWorkflow(id);
+        if (!ok) return sendJson(res, 404, { error: '工作流不存在' }), true;
+        bridge.writeAppLog('INFO', 'WORKFLOW', `删除工作流: ${id}`);
         return sendJson(res, 200, { ok: true }), true;
       }
     }

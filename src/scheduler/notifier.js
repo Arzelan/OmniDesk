@@ -147,7 +147,11 @@ function sendDesktopNotification(title, body, options = {}) {
 }
 
 /**
- * 写入一条主动消息并触发 SSE + 可选 Windows 原生通知
+ * 写入一条主动消息并触发 SSE + 智能去重的 Windows 原生桌面通知
+ * 统一消息策略：
+ * - 始终写入收件箱（唯一真相源）并广播 SSE `inbox.new`；
+ * - 若当前有活跃网页连接（sseClients > 0），交由网页端统一展示，不再重复弹出 Windows 原生 Toast；
+ * - 若网页全部关闭（sseClients === 0）且开启了桌面通知，则由 Windows 原生 Toast 兜底触达。
  */
 function pushInboxMessage(payload = {}) {
   const now = Date.now();
@@ -168,27 +172,68 @@ function pushInboxMessage(payload = {}) {
   list.unshift(item);
   saveInbox(list);
 
-  aiEventBus.emit('inbox.new', { item }, { agentId: item.agentId, sessionId: item.sessionId });
+  const unreadCount = list.filter((x) => !x.read).length;
+  aiEventBus.emit('inbox.new', { item, unreadCount }, { agentId: item.agentId, sessionId: item.sessionId });
 
   const settings = readAiSettings();
-  if (settings.heartbeat?.windowsToastEnabled !== false && payload.notifyDesktop !== false) {
+  const sseStats = typeof aiEventBus.getStats === 'function' ? aiEventBus.getStats() : { clients: 0 };
+  const hasActiveWebClient = Number(sseStats?.clients || 0) > 0;
+  const forceDesktop = Boolean(payload.forceDesktop);
+
+  if (
+    settings.heartbeat?.windowsToastEnabled !== false &&
+    payload.notifyDesktop !== false &&
+    (forceDesktop || !hasActiveWebClient)
+  ) {
     sendWindowsToast(`${item.agentAvatar} ${item.agentName} · ${item.title}`, item.content);
   }
   return item;
+}
+
+function emitInboxUpdated(action, ids = []) {
+  const unreadCount = readInbox().filter((x) => !x.read).length;
+  aiEventBus.emit('inbox.updated', {
+    action,
+    ids: Array.isArray(ids) ? ids : [],
+    unreadCount
+  });
+  return unreadCount;
 }
 
 function markInboxRead(id) {
   const list = readInbox();
   const target = list.find((x) => x.id === id);
   if (!target) return false;
-  target.read = true;
-  saveInbox(list);
+  if (!target.read) {
+    target.read = true;
+    saveInbox(list);
+  }
+  emitInboxUpdated('read', [id]);
   return true;
 }
 
+function markInboxBatchRead(ids = []) {
+  const idSet = new Set((Array.isArray(ids) ? ids : []).map(String));
+  if (!idSet.size) return 0;
+  let changed = 0;
+  const list = readInbox().map((x) => {
+    if (idSet.has(x.id) && !x.read) {
+      changed += 1;
+      return { ...x, read: true };
+    }
+    return x;
+  });
+  if (changed > 0) saveInbox(list);
+  emitInboxUpdated('read-batch', Array.from(idSet));
+  return changed;
+}
+
 function markAllInboxRead() {
-  const list = readInbox().map((x) => ({ ...x, read: true }));
-  saveInbox(list);
+  const list = readInbox();
+  const unreadIds = list.filter((x) => !x.read).map((x) => x.id);
+  const next = list.map((x) => ({ ...x, read: true }));
+  saveInbox(next);
+  emitInboxUpdated('read-all', unreadIds);
   return true;
 }
 
@@ -197,7 +242,29 @@ function deleteInboxItem(id) {
   const next = list.filter((x) => x.id !== id);
   if (next.length === list.length) return false;
   saveInbox(next);
+  emitInboxUpdated('delete', [id]);
   return true;
+}
+
+function deleteInboxBatch(ids = []) {
+  const idSet = new Set((Array.isArray(ids) ? ids : []).map(String));
+  if (!idSet.size) return 0;
+  const list = readInbox();
+  const next = list.filter((x) => !idSet.has(x.id));
+  const deleted = list.length - next.length;
+  if (deleted > 0) saveInbox(next);
+  emitInboxUpdated('delete-batch', Array.from(idSet));
+  return deleted;
+}
+
+function clearReadInbox() {
+  const list = readInbox();
+  const removedIds = list.filter((x) => x.read).map((x) => x.id);
+  if (!removedIds.length) return 0;
+  const next = list.filter((x) => !x.read);
+  saveInbox(next);
+  emitInboxUpdated('clear-read', removedIds);
+  return removedIds.length;
 }
 
 module.exports = {
@@ -205,8 +272,11 @@ module.exports = {
   countTodayProactive,
   pushInboxMessage,
   markInboxRead,
+  markInboxBatchRead,
   markAllInboxRead,
   deleteInboxItem,
+  deleteInboxBatch,
+  clearReadInbox,
   sendWindowsToast,
   sendDesktopNotification
 };

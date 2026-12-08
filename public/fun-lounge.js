@@ -521,8 +521,13 @@
     if (active && bubbleEl) {
       const prefix = petState.species === 'dog' ? '🐶 汪！AI 助手让我传话：' : '🐱 喵！AI 助手让我传话：';
       const title = active.title ? `【${active.title}】` : '';
-      const content = String(active.content || '').slice(0, 90);
-      bubbleEl.textContent = `${prefix}${title}${content}`;
+      const plain = String(active.content || '')
+        .replace(/```[\s\S]*?```/g, ' ')
+        .replace(/[#*`|>_-]+/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .slice(0, 90);
+      bubbleEl.textContent = `${prefix}${title}${plain}`;
     }
   }
 
@@ -562,6 +567,33 @@
             av.classList.remove('is-happy');
             void av.offsetWidth;
             av.classList.add('is-happy');
+          }
+        } catch (_) {}
+      });
+
+      // 统一消息状态同步：在收件箱或其它标签页已读/删除后，小宠物提醒气泡同步自动消失
+      es.addEventListener('inbox.updated', (evt) => {
+        if (!petState.syncAiInbox) return;
+        try {
+          const env = JSON.parse(evt.data || '{}');
+          const action = env?.payload?.action || '';
+          const ids = Array.isArray(env?.payload?.ids) ? env.payload.ids : [];
+          const hadAlerts = petState.unreadAlerts.length > 0;
+
+          if (action === 'read-all') {
+            petState.unreadAlerts = [];
+          } else if (ids.length > 0) {
+            const idSet = new Set(ids);
+            petState.unreadAlerts = petState.unreadAlerts.filter((x) => !idSet.has(x.id));
+          } else {
+            fetchUnreadAiAlerts();
+            return;
+          }
+
+          renderPetAlertOverlay();
+          if (hadAlerts && petState.unreadAlerts.length === 0 && $('#cyber-pet-bubble')) {
+            const sp = PET_SPECIES[petState.species] || PET_SPECIES.cat;
+            $('#cyber-pet-bubble').textContent = sp.quotes[0] || '消息都看完啦，继续加油~';
           }
         } catch (_) {}
       });

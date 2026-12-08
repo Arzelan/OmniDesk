@@ -2,13 +2,15 @@
  * OmniDesk 2.0 前端主入口（协调多模态对话、提示词库、全局模型槽位、USER.md 与 SSE 检视器）
  */
 
-import { $, $$, escapeHtml, fetchJson, showToast } from './api.js';
+import { $, $$, escapeHtml, fetchJson, formatTime, showToast } from './api.js';
+import { renderMarkdown } from './markdown.js';
 import { createPromptsModule } from './prompts.js';
 import { createChatModule } from './chat.js';
 import { createAgentsModule } from './agents.js';
 import { createMcpToolsModule } from './mcp-tools.js';
 import { createMemorySkillsModule } from './memory-skills.js';
 import { createEmailModule } from './email.js';
+import { createWorkflowsModule } from './workflows.js';
 
 const state = {
   status: null,
@@ -16,7 +18,12 @@ const state = {
   slotDefs: [],
   settings: null,
   eventSource: null,
-  events: []
+  events: [],
+  inboxItems: [],
+  inboxFilter: 'all',
+  inboxSelectedIds: new Set(),
+  inboxExpandedIds: new Set(),
+  activeInboxNotifications: new Map()
 };
 
 function initTheme() {
@@ -44,6 +51,7 @@ function switchView(target) {
   if (target === 'agents') agentsMod.loadAgents();
   if (target === 'mcp') mcpToolsMod.loadAll();
   if (target === 'email') emailMod.loadConfig();
+  if (target === 'workflows') workflowsMod.loadAll();
 }
 
 function initNavigation() {
@@ -84,21 +92,59 @@ function connectSse() {
     try { pushEventLog('system.connected', JSON.parse(e.data)); } catch (_) {}
   });
 
-  ['system.settings_updated', 'run.start', 'run.end', 'run.error', 'media.job_updated', 'inbox.new'].forEach((evName) => {
+  ['system.settings_updated', 'run.start', 'run.end', 'run.error', 'media.job_updated', 'inbox.new', 'inbox.updated', 'workflow.run_start', 'workflow.step_start', 'workflow.step_end', 'workflow.run_end'].forEach((evName) => {
     es.addEventListener(evName, (e) => {
       try {
         const parsed = JSON.parse(e.data);
         pushEventLog(evName, parsed.payload || parsed);
+        if (evName.startsWith('workflow.')) {
+          workflowsMod.handleSseEvent(evName, { ...(parsed.payload || {}), runId: parsed.runId || parsed.payload?.runId || '' });
+        }
         if (evName === 'media.job_updated') chatMod.loadMediaJobs();
         if (evName === 'inbox.new') {
           loadInbox();
           const it = parsed.payload?.item;
           if (it) {
-            showToast(`📬 ${it.agentAvatar || '✨'} ${it.agentName}：${it.title}`, 4000);
-            if ('Notification' in window && Notification.permission === 'granted') {
-              new Notification(`${it.agentAvatar || '✨'} ${it.agentName} · ${it.title}`, { body: it.content });
+            const modalOpen = !$('#ai-inbox-modal')?.classList.contains('hidden');
+            // 统一去重策略：页面可见时仅在收件箱未打开时弹一条轻提示；页面隐藏在后台时才弹浏览器系统通知
+            if (document.visibilityState === 'visible') {
+              if (!modalOpen) {
+                showToast(`📬 ${it.agentAvatar || '✨'} ${it.title}`, 3500);
+              }
+            } else if ('Notification' in window && Notification.permission === 'granted') {
+              const plainBody = String(it.content || '').replace(/[#*`|>_-]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 140);
+              const n = new Notification(`${it.agentAvatar || '✨'} ${it.title}`, {
+                body: plainBody,
+                tag: `omnidesk-inbox-${it.id}`
+              });
+              state.activeInboxNotifications.set(it.id, n);
+              n.onclick = () => {
+                window.focus();
+                loadInbox();
+                $('#ai-inbox-modal')?.classList.remove('hidden');
+                n.close();
+              };
             }
           }
+        }
+        if (evName === 'inbox.updated') {
+          const ids = Array.isArray(parsed.payload?.ids) ? parsed.payload.ids : [];
+          const action = parsed.payload?.action || '';
+          if (action === 'read-all') {
+            for (const n of state.activeInboxNotifications.values()) {
+              try { n.close(); } catch (_) {}
+            }
+            state.activeInboxNotifications.clear();
+          } else {
+            for (const id of ids) {
+              const n = state.activeInboxNotifications.get(id);
+              if (n) {
+                try { n.close(); } catch (_) {}
+                state.activeInboxNotifications.delete(id);
+              }
+            }
+          }
+          loadInbox();
         }
       } catch (_) {}
     });
@@ -412,38 +458,145 @@ async function triggerManualReflect() {
   }
 }
 
-async function loadInbox() {
-  try {
-    const data = await fetchJson('/api/ai/inbox');
-    const items = data.items || [];
-    const unread = Number(data.unreadCount) || 0;
-    const badge = $('#ai-inbox-badge');
-    if (badge) {
-      badge.textContent = unread > 99 ? '99+' : String(unread);
-      badge.classList.toggle('hidden', unread === 0);
-    }
-    const listEl = $('#ai-inbox-list');
-    if (!listEl) return;
-    if (!items.length) {
-      listEl.innerHTML = '<div class="text-xs text-muted" style="padding:16px; text-align:center;">暂无小助手主动发来的消息。可在「模型槽位与底座」中点击「🧠 立即反思一次」体验！</div>';
-      return;
-    }
-    listEl.innerHTML = items
-      .map(
-        (it) => `
-        <div class="slot-item" style="gap:6px; ${it.read ? 'opacity:0.78;' : 'border-color:var(--border-glow);'}">
-          <div class="slot-item-head">
-            <strong>${escapeHtml(it.agentAvatar || '✨')} ${escapeHtml(it.agentName)} · ${escapeHtml(it.title)}</strong>
-            <div class="row" style="gap:4px;">
+function getFilteredInboxItems() {
+  if (state.inboxFilter === 'unread') return state.inboxItems.filter((x) => !x.read);
+  if (state.inboxFilter === 'read') return state.inboxItems.filter((x) => x.read);
+  return state.inboxItems;
+}
+
+function syncInboxBatchToolbar() {
+  const visible = getFilteredInboxItems();
+  const visibleIds = new Set(visible.map((x) => x.id));
+  for (const id of Array.from(state.inboxSelectedIds)) {
+    if (!visibleIds.has(id)) state.inboxSelectedIds.delete(id);
+  }
+  const selCount = state.inboxSelectedIds.size;
+  const selAllCb = $('#inbox-select-all');
+  if (selAllCb) {
+    selAllCb.checked = visible.length > 0 && selCount === visible.length;
+    selAllCb.indeterminate = selCount > 0 && selCount < visible.length;
+  }
+  const batchReadBtn = $('#btn-inbox-batch-read');
+  const batchDelBtn = $('#btn-inbox-batch-del');
+  const cntRead = $('#inbox-sel-cnt-read');
+  const cntDel = $('#inbox-sel-cnt-del');
+  if (cntRead) cntRead.textContent = String(selCount);
+  if (cntDel) cntDel.textContent = String(selCount);
+  batchReadBtn?.classList.toggle('hidden', selCount === 0);
+  batchDelBtn?.classList.toggle('hidden', selCount === 0);
+}
+
+function renderInboxList() {
+  const items = state.inboxItems || [];
+  const unreadCount = items.filter((x) => !x.read).length;
+  const readCount = items.length - unreadCount;
+
+  const badge = $('#ai-inbox-badge');
+  if (badge) {
+    badge.textContent = unreadCount > 99 ? '99+' : String(unreadCount);
+    badge.classList.toggle('hidden', unreadCount === 0);
+  }
+  const statsEl = $('#ai-inbox-modal-stats');
+  if (statsEl) statsEl.textContent = unreadCount > 0 ? `${unreadCount} 条未读 · 共 ${items.length} 条` : `全部已读 · 共 ${items.length} 条`;
+
+  if ($('#inbox-cnt-all')) $('#inbox-cnt-all').textContent = String(items.length);
+  if ($('#inbox-cnt-unread')) $('#inbox-cnt-unread').textContent = String(unreadCount);
+  if ($('#inbox-cnt-read')) $('#inbox-cnt-read').textContent = String(readCount);
+
+  $$('#inbox-filter-tabs .inbox-tab-btn').forEach((btn) => {
+    btn.dataset.active = String(btn.dataset.inboxFilter === state.inboxFilter);
+  });
+
+  const listEl = $('#ai-inbox-list');
+  if (!listEl) return;
+
+  const visible = getFilteredInboxItems();
+  if (!visible.length) {
+    const emptyTip =
+      state.inboxFilter === 'unread'
+        ? '太棒了，当前没有未读消息！'
+        : state.inboxFilter === 'read'
+          ? '暂无已读消息。'
+          : '暂无消息。执行工作流通知或在「模型槽位与底座」触发后台反思后会汇集到这里。';
+    listEl.innerHTML = `<div class="text-xs text-muted" style="padding:28px; text-align:center;">${emptyTip}</div>`;
+    syncInboxBatchToolbar();
+    return;
+  }
+
+  listEl.innerHTML = visible
+    .map((it) => {
+      const checked = state.inboxSelectedIds.has(it.id);
+      const isLong = String(it.content || '').length > 180 || String(it.content || '').includes('\n');
+      // 未读默认展开全文，已读默认折叠以突出未读（点击展开可随时查看）
+      const expanded = !it.read || state.inboxExpandedIds.has(it.id);
+      const statusPill = it.read
+        ? '<span class="inbox-status-pill read">已读</span>'
+        : '<span class="inbox-status-pill unread">未读</span>';
+
+      return `
+        <div class="inbox-card ${it.read ? 'is-read' : 'is-unread'}" data-inbox-item="${escapeHtml(it.id)}">
+          <div class="inbox-card-head">
+            <div class="row" style="gap:8px; align-items:flex-start; flex:1; min-width:200px;">
+              <input type="checkbox" class="inbox-item-cb" data-inbox-cb="${escapeHtml(it.id)}" ${checked ? 'checked' : ''} style="margin-top:3px; cursor:pointer;" />
+              <div style="min-width:0; flex:1;">
+                <div class="row" style="gap:6px; flex-wrap:wrap; align-items:center;">
+                  ${statusPill}
+                  <strong style="font-size:14px;">${escapeHtml(it.agentAvatar || '✨')} ${escapeHtml(it.title)}</strong>
+                </div>
+                <div class="text-xs text-muted" style="margin-top:2px;">
+                  来源：${escapeHtml(it.agentName || 'OmniDesk')} · ${escapeHtml(formatTime(it.createdAt))}
+                </div>
+              </div>
+            </div>
+            <div class="row" style="gap:5px; flex-shrink:0; flex-wrap:wrap;">
+              ${!it.read ? `<button type="button" class="btn btn-outline btn-xs" data-inbox-read="${escapeHtml(it.id)}" title="标为已读并同步消除小宠物提醒">✓ 已读</button>` : ''}
+              ${isLong && it.read ? `<button type="button" class="btn btn-outline btn-xs" data-inbox-toggle="${escapeHtml(it.id)}">${expanded ? '收起' : '展开全文'}</button>` : ''}
               <button type="button" class="btn btn-primary btn-xs" data-inbox-chat="${escapeHtml(it.id)}">💬 接着聊</button>
               <button type="button" class="btn btn-outline btn-xs" data-inbox-del="${escapeHtml(it.id)}" style="color:var(--error);">删</button>
             </div>
           </div>
-          <div style="font-size:13px; line-height:1.55; white-space:pre-wrap;">${escapeHtml(it.content)}</div>
-        </div>`
-      )
-      .join('');
+          <div class="inbox-md-body md-body ${expanded ? '' : 'is-collapsed'}">${renderMarkdown(it.content || '')}</div>
+        </div>`;
+    })
+    .join('');
+
+  syncInboxBatchToolbar();
+}
+
+async function loadInbox() {
+  try {
+    const data = await fetchJson('/api/ai/inbox');
+    state.inboxItems = Array.isArray(data.items) ? data.items : [];
+    renderInboxList();
   } catch (_) {}
+}
+
+function initInboxResizable() {
+  const card = $('#ai-inbox-card');
+  if (!card) return;
+  try {
+    const saved = JSON.parse(localStorage.getItem('omnidesk_inbox_size') || 'null');
+    if (saved && saved.w >= 460 && saved.h >= 360) {
+      card.style.width = `${Math.min(saved.w, window.innerWidth * 0.96)}px`;
+      card.style.height = `${Math.min(saved.h, window.innerHeight * 0.92)}px`;
+    }
+  } catch (_) {}
+
+  if (typeof ResizeObserver !== 'undefined') {
+    let saveTimer = null;
+    const ro = new ResizeObserver(() => {
+      if (card.classList.contains('is-maximized')) return;
+      if ($('#ai-inbox-modal')?.classList.contains('hidden')) return;
+      clearTimeout(saveTimer);
+      saveTimer = setTimeout(() => {
+        const rect = card.getBoundingClientRect();
+        if (rect.width >= 460 && rect.height >= 360) {
+          localStorage.setItem('omnidesk_inbox_size', JSON.stringify({ w: Math.round(rect.width), h: Math.round(rect.height) }));
+        }
+      }, 250);
+    });
+    ro.observe(card);
+  }
 }
 
 async function saveModelSlots() {
@@ -550,6 +703,11 @@ const emailMod = createEmailModule({
   }
 });
 
+const workflowsMod = createWorkflowsModule({
+  onStatusChanged: () => loadStatusAndModels(),
+  ensureVaultUnlocked: (reason) => openVaultUnlockModal(reason)
+});
+
 const chatMod = createChatModule({
   getModels: () => state.models,
   getPrompts: () => promptsMod.getCachedPrompts(),
@@ -567,11 +725,90 @@ $('#btn-ai-inbox')?.addEventListener('click', () => {
   $('#ai-inbox-modal')?.classList.remove('hidden');
 });
 $('#btn-inbox-close')?.addEventListener('click', () => $('#ai-inbox-modal')?.classList.add('hidden'));
+$('#btn-inbox-maximize')?.addEventListener('click', (e) => {
+  const card = $('#ai-inbox-card');
+  if (!card) return;
+  const max = card.classList.toggle('is-maximized');
+  e.currentTarget.textContent = max ? '🗗 还原' : '⛶ 放大';
+});
 $('#btn-inbox-read-all')?.addEventListener('click', async () => {
   await fetchJson('/api/ai/inbox/read-all', { method: 'POST' });
+  showToast('已全部标为已读并同步全端');
   await loadInbox();
 });
+$('#inbox-filter-tabs')?.addEventListener('click', (e) => {
+  const btn = e.target.closest('[data-inbox-filter]');
+  if (!btn) return;
+  state.inboxFilter = btn.dataset.inboxFilter;
+  renderInboxList();
+});
+$('#inbox-select-all')?.addEventListener('change', (e) => {
+  const visible = getFilteredInboxItems();
+  if (e.target.checked) {
+    visible.forEach((x) => state.inboxSelectedIds.add(x.id));
+  } else {
+    state.inboxSelectedIds.clear();
+  }
+  renderInboxList();
+});
+$('#btn-inbox-batch-read')?.addEventListener('click', async () => {
+  const ids = Array.from(state.inboxSelectedIds);
+  if (!ids.length) return;
+  await fetchJson('/api/ai/inbox/batch-read', { method: 'POST', body: JSON.stringify({ ids }) });
+  state.inboxSelectedIds.clear();
+  showToast(`已将 ${ids.length} 条消息标为已读`);
+  await loadInbox();
+});
+$('#btn-inbox-batch-del')?.addEventListener('click', async () => {
+  const ids = Array.from(state.inboxSelectedIds);
+  if (!ids.length) return;
+  if (!confirm(`确定批量删除选中的 ${ids.length} 条消息吗？`)) return;
+  await fetchJson('/api/ai/inbox/batch-delete', { method: 'POST', body: JSON.stringify({ ids }) });
+  state.inboxSelectedIds.clear();
+  showToast(`已删除 ${ids.length} 条消息`);
+  await loadInbox();
+});
+$('#btn-inbox-clear-read')?.addEventListener('click', async () => {
+  const readCount = state.inboxItems.filter((x) => x.read).length;
+  if (!readCount) {
+    showToast('当前没有可清空的已读消息');
+    return;
+  }
+  if (!confirm(`确定清空全部 ${readCount} 条已读消息吗？`)) return;
+  await fetchJson('/api/ai/inbox/clear-read', { method: 'POST' });
+  showToast(`已清空 ${readCount} 条已读消息`);
+  await loadInbox();
+});
+$('#ai-inbox-list')?.addEventListener('change', (e) => {
+  const cb = e.target.closest('[data-inbox-cb]');
+  if (!cb) return;
+  const id = cb.dataset.inboxCb;
+  if (cb.checked) state.inboxSelectedIds.add(id);
+  else state.inboxSelectedIds.delete(id);
+  syncInboxBatchToolbar();
+});
 $('#ai-inbox-list')?.addEventListener('click', async (e) => {
+  const copyBtn = e.target.closest('.btn-copy-code');
+  if (copyBtn) {
+    const code = decodeURIComponent(copyBtn.dataset.code || '');
+    navigator.clipboard?.writeText(code);
+    showToast('已复制代码块');
+    return;
+  }
+  const readBtn = e.target.closest('[data-inbox-read]');
+  if (readBtn) {
+    await fetchJson(`/api/ai/inbox/${encodeURIComponent(readBtn.dataset.inboxRead)}/read`, { method: 'POST' });
+    await loadInbox();
+    return;
+  }
+  const toggleBtn = e.target.closest('[data-inbox-toggle]');
+  if (toggleBtn) {
+    const id = toggleBtn.dataset.inboxToggle;
+    if (state.inboxExpandedIds.has(id)) state.inboxExpandedIds.delete(id);
+    else state.inboxExpandedIds.add(id);
+    renderInboxList();
+    return;
+  }
   const chatBtn = e.target.closest('[data-inbox-chat]');
   if (chatBtn) {
     const res = await fetchJson(`/api/ai/inbox/${encodeURIComponent(chatBtn.dataset.inboxChat)}/open-chat`, { method: 'POST' });
@@ -590,6 +827,7 @@ $('#ai-inbox-list')?.addEventListener('click', async (e) => {
   const delBtn = e.target.closest('[data-inbox-del]');
   if (delBtn) {
     await fetchJson(`/api/ai/inbox/${encodeURIComponent(delBtn.dataset.inboxDel)}`, { method: 'DELETE' });
+    state.inboxSelectedIds.delete(delBtn.dataset.inboxDel);
     await loadInbox();
   }
 });
@@ -614,6 +852,7 @@ $('#btn-refresh-status')?.addEventListener('click', () => {
 // 启动流程
 initTheme();
 initNavigation();
+initInboxResizable();
 connectSse();
 (async () => {
   await loadStatusAndModels();

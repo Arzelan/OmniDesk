@@ -579,7 +579,39 @@ function listAllTools(bridge, filter = {}) {
     ? workspace.WORKSPACE_TOOL_SPECS.map((t) => ({ ...t, displayName: t.name, enabled: true }))
     : [];
 
-  let all = [...builtins, ...wsTools, ...customs, ...mcpTools];
+  // 3.0 工作流反向暴露为 2.0 Agent 可调用工具（Workflow as a Tool）
+  let wfTools = [];
+  try {
+    const workflowStore = require('../workflows/store');
+    wfTools = workflowStore
+      .listWorkflows()
+      .filter((wf) => wf.enabled !== false && wf.exposeAsTool)
+      .map((wf) => {
+        const props = {};
+        const required = [];
+        for (const inp of Array.isArray(wf.inputs) ? wf.inputs : []) {
+          if (!inp?.key) continue;
+          props[inp.key] = {
+            type: inp.type === 'number' ? 'number' : inp.type === 'boolean' ? 'boolean' : 'string',
+            description: inp.description || inp.label || inp.key
+          };
+          if (inp.required) required.push(inp.key);
+        }
+        return {
+          name: wf.toolName || `wf_${wf.id}`,
+          displayName: `${wf.icon || '⚡'} ${wf.name}`,
+          source: 'workflow',
+          workflowId: wf.id,
+          category: '⚡ 3.0 工作流',
+          permissionLevel: 'L1',
+          description: `[确定性工作流] ${wf.description || wf.name}`,
+          inputSchema: { type: 'object', properties: props, required },
+          enabled: true
+        };
+      });
+  } catch (_) {}
+
+  let all = [...builtins, ...wsTools, ...wfTools, ...customs, ...mcpTools];
 
   if (filter.onlyEnabled) {
     all = all.filter((t) => t.enabled);
@@ -726,6 +758,36 @@ async function executeToolByName(toolName, args, bridge, execCtx = {}) {
   const mcpTool = mcpTools.find((m) => m.fullName === toolName);
   if (mcpTool) {
     return mcpManager.callTool(mcpTool.serverId, mcpTool.toolName, args || {});
+  }
+
+  // 3.0 工作流作为 Agent 工具执行
+  try {
+    const workflowStore = require('../workflows/store');
+    const wf = workflowStore
+      .listWorkflows()
+      .find((w) => w.enabled !== false && w.exposeAsTool && (w.toolName === toolName || `wf_${w.id}` === toolName));
+    if (wf) {
+      const workflowEngine = require('../workflows/engine');
+      const wfRes = await workflowEngine.executeWorkflow(wf.id, args || {}, bridge, {
+        triggerType: 'agent_tool',
+        agentId: execCtx.agentId || '',
+        sessionId: execCtx.sessionId || '',
+        workspaceDir: execCtx.workspaceDir || '',
+        depth: Number(execCtx.workflowDepth || 0) + 1
+      });
+      if (!wfRes.ok) {
+        throw new Error(`工作流「${wf.name}」执行失败: ${wfRes.error || '未知错误'}`);
+      }
+      return {
+        workflowId: wf.id,
+        workflowName: wf.name,
+        runId: wfRes.runId,
+        durationMs: wfRes.durationMs,
+        output: wfRes.output
+      };
+    }
+  } catch (err) {
+    if (err && /工作流/.test(err.message || '')) throw err;
   }
 
   throw new Error(`未找到可执行的工具: ${toolName}`);

@@ -237,6 +237,101 @@ function listRecentRuns(limit = 30) {
   }));
 }
 
+/**
+ * 查询指定工作流（或全部工作流）的执行历史
+ */
+function listWorkflowRuns(workflowId = '', limit = 30) {
+  const db = getAiDb();
+  const safeLimit = Math.max(1, Math.min(200, Number(limit) || 30));
+  const wfId = String(workflowId || '').trim();
+  const rows = wfId
+    ? db.prepare(`
+        SELECT run_id, trigger_type, status, agent_id, session_id, workflow_id,
+               title, input_json, output_json, usage_json, error_text, started_at, ended_at
+        FROM runs
+        WHERE workflow_id = ?
+        ORDER BY started_at DESC
+        LIMIT ?
+      `).all(wfId, safeLimit)
+    : db.prepare(`
+        SELECT run_id, trigger_type, status, agent_id, session_id, workflow_id,
+               title, input_json, output_json, usage_json, error_text, started_at, ended_at
+        FROM runs
+        WHERE workflow_id != ''
+        ORDER BY started_at DESC
+        LIMIT ?
+      `).all(safeLimit);
+
+  return rows.map((r) => ({
+    runId: r.run_id,
+    triggerType: r.trigger_type,
+    status: r.status,
+    agentId: r.agent_id,
+    sessionId: r.session_id,
+    workflowId: r.workflow_id,
+    title: r.title,
+    input: safeParseJson(r.input_json, {}),
+    output: safeParseJson(r.output_json, {}),
+    usage: safeParseJson(r.usage_json, {}),
+    errorText: r.error_text,
+    startedAt: r.started_at,
+    endedAt: r.ended_at,
+    durationMs: r.ended_at && r.started_at ? Math.max(0, r.ended_at - r.started_at) : null
+  }));
+}
+
+/**
+ * 获取单次 Run 及其全部节点执行步骤详情
+ */
+function getRunDetailWithSteps(runId) {
+  const db = getAiDb();
+  const r = db.prepare(`
+    SELECT run_id, trigger_type, status, agent_id, session_id, workflow_id,
+           title, input_json, output_json, usage_json, error_text, started_at, ended_at
+    FROM runs
+    WHERE run_id = ?
+  `).get(String(runId || ''));
+  if (!r) return null;
+
+  const stepRows = db.prepare(`
+    SELECT step_id, run_id, node_id, node_type, status,
+           input_json, output_json, error_text, started_at, ended_at
+    FROM run_steps
+    WHERE run_id = ?
+    ORDER BY started_at ASC
+  `).all(r.run_id);
+
+  return {
+    runId: r.run_id,
+    triggerType: r.trigger_type,
+    status: r.status,
+    agentId: r.agent_id,
+    sessionId: r.session_id,
+    workflowId: r.workflow_id,
+    title: r.title,
+    input: safeParseJson(r.input_json, {}),
+    output: safeParseJson(r.output_json, {}),
+    usage: safeParseJson(r.usage_json, {}),
+    errorText: r.error_text,
+    startedAt: r.started_at,
+    endedAt: r.ended_at,
+    durationMs: r.ended_at && r.started_at ? Math.max(0, r.ended_at - r.started_at) : null,
+    steps: stepRows.map((s) => ({
+      stepId: s.step_id,
+      runId: s.run_id,
+      nodeId: s.node_id,
+      nodeType: s.node_type,
+      status: s.status,
+      input: safeParseJson(s.input_json, {}),
+      output: safeParseJson(s.output_json, {}),
+      errorText: s.error_text,
+      startedAt: s.started_at,
+      endedAt: s.ended_at,
+      durationMs: s.ended_at && s.started_at ? Math.max(0, s.ended_at - s.started_at) : null
+    }))
+  };
+}
+
 function safeParseJson(text, fallback) {
   try {
     return JSON.parse(text);
@@ -270,5 +365,7 @@ module.exports = {
   getDbStatus,
   upsertRun,
   upsertRunStep,
-  listRecentRuns
+  listRecentRuns,
+  listWorkflowRuns,
+  getRunDetailWithSteps
 };

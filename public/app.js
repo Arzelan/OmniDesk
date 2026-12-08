@@ -4411,8 +4411,57 @@ function bindEvents() {
   $('#btn-bench-stop').addEventListener('click', () => state.benchAborts.forEach(a => a.abort()));
 }
 
+/**
+ * 为主页面所有新增/编辑弹窗统一启用自由拖动调整大小，并自动记忆各自尺寸
+ */
+function initResizableModals() {
+  const skipIds = new Set(['memo-lightbox', 'vault-unlock-modal', 'rem-ack-modal']);
+  const cards = $$('.modal-backdrop > .modal-card, .modal-backdrop > .modal');
+  cards.forEach((card) => {
+    const backdrop = card.closest('.modal-backdrop');
+    const modalId = backdrop?.id || '';
+    if (!modalId || skipIds.has(modalId)) return;
+
+    // 将行内 max-width 转为初始 width，解除放大时的最大宽度锁死限制
+    const inlineMaxW = card.style.maxWidth;
+    if (inlineMaxW && /^\d+px$/i.test(inlineMaxW.trim())) {
+      card.style.width = `min(${inlineMaxW.trim()}, 92vw)`;
+      card.style.maxWidth = '96vw';
+    }
+    card.style.maxHeight = '94vh';
+    card.style.resize = 'both';
+    card.style.overflow = 'auto';
+
+    // 恢复上次拖动保存的尺寸
+    const storageKey = `omnidesk_modal_size_${modalId}`;
+    try {
+      const saved = JSON.parse(localStorage.getItem(storageKey) || 'null');
+      if (saved && saved.w >= 360 && saved.h >= 220) {
+        card.style.width = `${Math.min(saved.w, Math.floor(window.innerWidth * 0.96))}px`;
+        card.style.height = `${Math.min(saved.h, Math.floor(window.innerHeight * 0.94))}px`;
+      }
+    } catch (_) {}
+
+    if (typeof ResizeObserver !== 'undefined') {
+      let timer = null;
+      const ro = new ResizeObserver(() => {
+        if (backdrop.classList.contains('hidden')) return;
+        clearTimeout(timer);
+        timer = setTimeout(() => {
+          const rect = card.getBoundingClientRect();
+          if (rect.width >= 360 && rect.height >= 220) {
+            localStorage.setItem(storageKey, JSON.stringify({ w: Math.round(rect.width), h: Math.round(rect.height) }));
+          }
+        }, 250);
+      });
+      ro.observe(card);
+    }
+  });
+}
+
 async function bootstrap() {
   initTheme();
+  initResizableModals();
   initNotifCenter();
   initPrivacyMask();
   bindEvents();
