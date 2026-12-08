@@ -12,6 +12,17 @@ const fs = require('fs');
 const path = require('path');
 const { Readable } = require('stream');
 const { execFileSync, spawn } = require('child_process');
+const {
+  THINKING_CONTROL_OPTIONS,
+  THINKING_FEATURES,
+  getDefaultThinkingPolicy,
+  sanitizeThinkingControl,
+  sanitizeThinkingPolicy,
+  resolveFeatureThinking,
+  applyThinkingParams,
+  stripThinkingParams,
+  shouldRetryWithoutThinking
+} = require('./src/core/thinking-policy');
 
 const PORT = Number(process.env.PORT || 3456);
 const HOST = process.env.HOST || '127.0.0.1';
@@ -241,7 +252,8 @@ function readSettings() {
       salt: '',
       verifyToken: '',
       autoLockSeconds: 15
-    }
+    },
+    thinkingPolicy: getDefaultThinkingPolicy()
   };
   if (!fs.existsSync(SETTINGS_FILE)) return defaults;
   try {
@@ -251,7 +263,8 @@ function readSettings() {
       ...defaults,
       ...parsed,
       home: { ...defaults.home, ...(parsed.home && typeof parsed.home === 'object' ? parsed.home : {}) },
-      vault: { ...defaults.vault, ...(parsed.vault && typeof parsed.vault === 'object' ? parsed.vault : {}) }
+      vault: { ...defaults.vault, ...(parsed.vault && typeof parsed.vault === 'object' ? parsed.vault : {}) },
+      thinkingPolicy: sanitizeThinkingPolicy(parsed.thinkingPolicy)
     };
   } catch (_) {
     return defaults;
@@ -1241,10 +1254,63 @@ function buildAssistantRuntimeSnapshot(modelId) {
     apiKey: model.apiKey,
     protocol: resolveProtocol(model.protocol, model.baseUrl),
     endpoints: sanitizeEndpointsMap(model.endpoints),
+    thinkingControl: sanitizeThinkingControl(model.thinkingControl),
     useProxy: Boolean(model.useProxy),
     isDemo: Boolean(model.isDemo),
     updatedAt: Date.now()
   };
+}
+
+/**
+ * 统一非流式 /chat/completions 调用封装：
+ * 1. 按场景注册表（thinkingPolicy）自动决定是否开启思考模式；
+ * 2. 按模型协议适配（enable_thinking / thinking.type / reasoning_effort / none）注入参数；
+ * 3. 若上游返回 400/422 且因不识别思考字段导致失败，自动剥离字段重试一次并记日志。
+ */
+async function postChatCompletionWithThinking(model, upstreamUrl, basePayload, options = {}) {
+  const {
+    featureKey = '',
+    enableThinking = undefined,
+    timeoutMs = 60000,
+    logCategory = 'AI'
+  } = options || {};
+  const wantThink = resolveFeatureThinking(readSettings(), featureKey, enableThinking);
+  const { payload, injectedKeys, mode } = applyThinkingParams(basePayload, model, wantThink);
+
+  let resp = await httpRequestBuffer(upstreamUrl, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${model.apiKey}`
+    },
+    body: JSON.stringify(payload),
+    useProxy: Boolean(model.useProxy),
+    timeoutMs
+  });
+
+  if (resp.status >= 400) {
+    const errText = resp.buffer.toString('utf8');
+    if (shouldRetryWithoutThinking(resp.status, errText, injectedKeys)) {
+      writeAppLog('WARN', logCategory, `上游不识别思考控制参数 (${mode})，已自动剥离并降级重试`, {
+        featureKey,
+        model: model.displayName || model.modelName,
+        status: resp.status,
+        injectedKeys
+      });
+      const fallbackPayload = stripThinkingParams(payload);
+      resp = await httpRequestBuffer(upstreamUrl, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${model.apiKey}`
+        },
+        body: JSON.stringify(fallbackPayload),
+        useProxy: Boolean(model.useProxy),
+        timeoutMs
+      });
+    }
+  }
+  return { resp, wantThink, mode };
 }
 
 // 下发给前端的配置视图：严格剥离服务端托管的 assistantRuntime，确保 F12 零明文泄露
@@ -1253,6 +1319,9 @@ function prepareSettingsForClient(settings) {
   const { assistantRuntime, ...safe } = s;
   return {
     ...safe,
+    thinkingPolicy: sanitizeThinkingPolicy(s.thinkingPolicy),
+    thinkingFeatures: THINKING_FEATURES,
+    thinkingControlOptions: THINKING_CONTROL_OPTIONS,
     assistantReady: Boolean(assistantRuntime && assistantRuntime.modelId === s.assistantModelId && assistantRuntime.apiKey)
   };
 }
@@ -1373,15 +1442,10 @@ async function callAssistantExtract(target, inputText, overrideModelId = '') {
   };
 
   const startMs = Date.now();
-  const resp = await httpRequestBuffer(upstreamUrl, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${model.apiKey}`
-    },
-    body: JSON.stringify(payload),
-    useProxy: Boolean(model.useProxy),
-    timeoutMs: 35000
+  const { resp } = await postChatCompletionWithThinking(model, upstreamUrl, payload, {
+    featureKey: 'smart_extract',
+    timeoutMs: 35000,
+    logCategory: 'AI_EXTRACT'
   });
 
   const text = resp.buffer.toString('utf8');
@@ -1677,15 +1741,10 @@ function extractAssistantMessageContent(data, rawText, meta = {}) {
     readFilesCount: packed.readFilesCount,
     useProxy: Boolean(model.useProxy)
   });
-  const resp = await httpRequestBuffer(upstreamUrl, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${model.apiKey}`
-    },
-    body: JSON.stringify(payload),
-    useProxy: Boolean(model.useProxy),
-    timeoutMs: 60000
+  const { resp } = await postChatCompletionWithThinking(model, upstreamUrl, payload, {
+    featureKey: 'memo_assist',
+    timeoutMs: 60000,
+    logCategory: 'AI_MEMO'
   });
   const text = resp.buffer.toString('utf8');
   if (resp.status < 200 || resp.status >= 300) {
@@ -2716,6 +2775,7 @@ function resolveAssistantModelOrThrow(actionLabel = 'AI 分析', overrideModelId
       apiKey: model.apiKey,
       protocol: resolveProtocol(model.protocol, model.baseUrl),
       endpoints: sanitizeEndpointsMap(model.endpoints),
+      thinkingControl: sanitizeThinkingControl(model.thinkingControl),
       useProxy: Boolean(model.useProxy),
       isDemo: Boolean(model.isDemo),
       updatedAt: Date.now()
@@ -2749,10 +2809,10 @@ async function callAssistantCommuteAdvice(weatherData) {
     endpoints: model.endpoints
   });
   const startMs = Date.now();
-  const resp = await httpRequestBuffer(upstreamUrl, {
-    method: 'POST',
-    headers: { Authorization: `Bearer ${model.apiKey}`, 'Content-Type': 'application/json' },
-    body: JSON.stringify({
+  const { resp } = await postChatCompletionWithThinking(
+    model,
+    upstreamUrl,
+    {
       model: model.modelName,
       messages: [
         { role: 'system', content: systemPrompt },
@@ -2760,10 +2820,9 @@ async function callAssistantCommuteAdvice(weatherData) {
       ],
       temperature: 0.3,
       stream: false
-    }),
-    useProxy: Boolean(model.useProxy),
-    timeoutMs: 35000
-  });
+    },
+    { featureKey: 'commute_advice', timeoutMs: 35000, logCategory: 'AI_COMMUTE' }
+  );
   const text = resp.buffer.toString('utf8');
   if (resp.status < 200 || resp.status >= 300) {
     throw new Error(`AI 接口返回 HTTP ${resp.status}: ${text.slice(0, 200)}`);
@@ -2821,10 +2880,10 @@ async function callAssistantMemoTodos(days = 7) {
     endpoints: model.endpoints
   });
   const startMs = Date.now();
-  const resp = await httpRequestBuffer(upstreamUrl, {
-    method: 'POST',
-    headers: { Authorization: `Bearer ${model.apiKey}`, 'Content-Type': 'application/json' },
-    body: JSON.stringify({
+  const { resp } = await postChatCompletionWithThinking(
+    model,
+    upstreamUrl,
+    {
       model: model.modelName,
       messages: [
         { role: 'system', content: systemPrompt },
@@ -2832,10 +2891,9 @@ async function callAssistantMemoTodos(days = 7) {
       ],
       temperature: 0.2,
       stream: false
-    }),
-    useProxy: Boolean(model.useProxy),
-    timeoutMs: 40000
-  });
+    },
+    { featureKey: 'memo_assist', timeoutMs: 40000, logCategory: 'AI_HOME_TODOS' }
+  );
   const text = resp.buffer.toString('utf8');
   if (resp.status < 200 || resp.status >= 300) {
     throw new Error(`AI 接口返回 HTTP ${resp.status}: ${text.slice(0, 200)}`);
@@ -3266,15 +3324,10 @@ async function callAssistantDetectReminder(inputText, attachments = []) {
     imageCount: packed.imageCount,
     useProxy: Boolean(model.useProxy)
   });
-  const resp = await httpRequestBuffer(upstreamUrl, {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${model.apiKey}`,
-      'Content-Type': 'application/json'
-    },
-    body: JSON.stringify(payload),
-    useProxy: Boolean(model.useProxy),
-    timeoutMs: 60000
+  const { resp } = await postChatCompletionWithThinking(model, upstreamUrl, payload, {
+    featureKey: 'memo_assist',
+    timeoutMs: 60000,
+    logCategory: 'AI_REMINDER'
   });
   const text = resp.buffer.toString('utf8');
   if (resp.status < 200 || resp.status >= 300) {
@@ -3794,17 +3847,17 @@ const reminderScheduler = createReminderScheduler({
 /**
  * 通用结构化 JSON 大模型调用（供快速翻译、英语生词包生成、AI 口语陪练复用）
  */
-async function callAssistantJson({ actionLabel = 'AI 分析', systemPrompt, userText, overrideModelId = '', temperature = 0.3, timeoutMs = 90000 }) {
+async function callAssistantJson({ actionLabel = 'AI 分析', featureKey = '', enableThinking = undefined, systemPrompt, userText, overrideModelId = '', temperature = 0.3, timeoutMs = 90000 }) {
   const model = resolveAssistantModelOrThrow(actionLabel, overrideModelId);
   const upstreamUrl = buildUpstreamUrl(model.baseUrl, '/chat/completions', {
     protocol: model.protocol,
     endpoints: model.endpoints
   });
   const startMs = Date.now();
-  const resp = await httpRequestBuffer(upstreamUrl, {
-    method: 'POST',
-    headers: { Authorization: `Bearer ${model.apiKey}`, 'Content-Type': 'application/json' },
-    body: JSON.stringify({
+  const { resp } = await postChatCompletionWithThinking(
+    model,
+    upstreamUrl,
+    {
       model: model.modelName,
       messages: [
         { role: 'system', content: systemPrompt },
@@ -3812,10 +3865,14 @@ async function callAssistantJson({ actionLabel = 'AI 分析', systemPrompt, user
       ],
       temperature,
       stream: false
-    }),
-    useProxy: Boolean(model.useProxy),
-    timeoutMs: Math.max(15000, Number(timeoutMs) || 90000)
-  });
+    },
+    {
+      featureKey,
+      enableThinking,
+      timeoutMs: Math.max(15000, Number(timeoutMs) || 90000),
+      logCategory: 'AI_JSON'
+    }
+  );
   const text = resp.buffer.toString('utf8');
   if (resp.status < 200 || resp.status >= 300) {
     throw new Error(`AI 接口返回 HTTP ${resp.status}: ${text.slice(0, 200)}`);
@@ -3843,7 +3900,7 @@ const learningManager = createLearningManager({
  * 多模态视觉结构化 JSON 调用（供 AI 摄影拉片与个人评片室使用）
  * 优先使用 2.0 视觉槽位 / 支持 vision 的助手模型 / 模型库首个可用视觉模型
  */
-async function callVisionJson({ actionLabel = 'AI 视觉分析', systemPrompt, userText, imageDataUrl, temperature = 0.4 }) {
+async function callVisionJson({ actionLabel = 'AI 视觉分析', featureKey = 'vision_photo_review', enableThinking = undefined, systemPrompt, userText, imageDataUrl, temperature = 0.4 }) {
   const baseModel = resolveAssistantModelOrThrow(actionLabel);
   const resolved = resolveMemoModelForMultimodal(baseModel, true);
   if (!resolved.canVision) {
@@ -3857,10 +3914,10 @@ async function callVisionJson({ actionLabel = 'AI 视觉分析', systemPrompt, u
     endpoints: model.endpoints
   });
   const startMs = Date.now();
-  const resp = await httpRequestBuffer(upstreamUrl, {
-    method: 'POST',
-    headers: { Authorization: `Bearer ${model.apiKey}`, 'Content-Type': 'application/json' },
-    body: JSON.stringify({
+  const { resp } = await postChatCompletionWithThinking(
+    model,
+    upstreamUrl,
+    {
       model: model.modelName,
       messages: [
         { role: 'system', content: systemPrompt },
@@ -3874,10 +3931,9 @@ async function callVisionJson({ actionLabel = 'AI 视觉分析', systemPrompt, u
       ],
       temperature,
       stream: false
-    }),
-    useProxy: Boolean(model.useProxy),
-    timeoutMs: 60000
-  });
+    },
+    { featureKey, enableThinking, timeoutMs: 60000, logCategory: 'AI_VISION' }
+  );
   const text = resp.buffer.toString('utf8');
   if (resp.status < 200 || resp.status >= 300) {
     throw new Error(`视觉模型返回 HTTP ${resp.status}: ${text.slice(0, 220)}`);
@@ -4391,6 +4447,7 @@ const server = http.createServer(async (req, res) => {
           createdAt: String(item.createdAt || getLocalDateStr()).trim(),
           expiresAt: String(item.expiresAt || prov?.expiresAt || '').trim(),
           notes: String(item.notes || '').trim(),
+          thinkingControl: sanitizeThinkingControl(item.thinkingControl),
           useProxy: prov ? Boolean(prov.useProxy) : Boolean(item.useProxy),
           isDemo: Boolean(item.isDemo),
           demoProfile: item.demoProfile || undefined,
@@ -4465,6 +4522,7 @@ const server = http.createServer(async (req, res) => {
           apiKey: resolvedKey,
           source: targetProv ? targetProv.name : (patch.source !== undefined ? patch.source : currentPlain.source),
           sourceUrl: targetProv ? (targetProv.sourceUrl || '') : (patch.sourceUrl !== undefined ? (patch.sourceUrl ? normalizeBaseUrl(patch.sourceUrl) : '') : (currentPlain.sourceUrl || '')),
+          thinkingControl: patch.thinkingControl !== undefined ? sanitizeThinkingControl(patch.thinkingControl) : sanitizeThinkingControl(currentPlain.thinkingControl),
           useProxy: targetProv ? Boolean(targetProv.useProxy) : (patch.useProxy !== undefined ? Boolean(patch.useProxy) : Boolean(currentPlain.useProxy))
         };
         // 如果编辑了核心连接信息，检查是否与其他已有模型完全重复
@@ -5004,7 +5062,10 @@ const server = http.createServer(async (req, res) => {
         vault: {
           ...cur.vault,
           ...(patch.vaultAutoLockSeconds !== undefined ? { autoLockSeconds: Math.max(10, Number(patch.vaultAutoLockSeconds) || 15) } : {})
-        }
+        },
+        thinkingPolicy: patch.thinkingPolicy && typeof patch.thinkingPolicy === 'object'
+          ? sanitizeThinkingPolicy({ ...cur.thinkingPolicy, ...patch.thinkingPolicy })
+          : sanitizeThinkingPolicy(cur.thinkingPolicy)
       };
       if (nextRuntime) next.assistantRuntime = nextRuntime;
       else delete next.assistantRuntime;
@@ -5411,6 +5472,7 @@ const server = http.createServer(async (req, res) => {
           try {
             const { parsed } = await callAssistantJson({
               actionLabel: 'AI 海龟汤出题',
+              featureKey: 'fun_turtle_soup',
               systemPrompt: `你是海龟汤主持人。请原创一道简短精妙、无血腥的「${style}」海龟汤。严格只输出一个 JSON 对象：{"title":"6~12字标题","surface":"40~80字汤面","bottom":"60~120字汤底","hint":"20字内方向提示"}`,
               userText: `请出一道「${style}」海龟汤（随机号 ${Date.now() % 10000}）。`,
               temperature: 0.85,
@@ -5441,6 +5503,7 @@ const server = http.createServer(async (req, res) => {
           }
           const { parsed } = await callAssistantJson({
             actionLabel: 'AI 海龟汤裁判',
+            featureKey: 'fun_turtle_soup',
             systemPrompt: `你是海龟汤主持人。根据汤面和汤底判断玩家提问。严格只输出 JSON：{"verdict":"是/否/无关/部分正确/恭喜猜中真相！","comment":"25字内简短回应不剧透","solved":false}`,
             userText: JSON.stringify({ surface, bottom, question }),
             temperature: 0.2,

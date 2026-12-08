@@ -214,6 +214,7 @@ function createLearningManager({ dataDir, readJsonArrayFile, writeJsonArrayFile,
 
     const { parsed, modelName, ms } = await callAssistantJson({
       actionLabel: '快速翻译',
+      featureKey: 'translate',
       systemPrompt,
       userText: raw,
       overrideModelId,
@@ -381,6 +382,7 @@ function createLearningManager({ dataDir, readJsonArrayFile, writeJsonArrayFile,
 
     const { parsed, modelName, ms } = await callAssistantJson({
       actionLabel: 'AI 生成英语词包',
+      featureKey: 'learning_vocab_oral',
       systemPrompt,
       userText: `请生成 ${safeCount} 个关于「${safeTopic}」的高频英文表达，尽量避开过于基础的词（如 hello/good）。`,
       overrideModelId,
@@ -450,6 +452,7 @@ function createLearningManager({ dataDir, readJsonArrayFile, writeJsonArrayFile,
 
     const { parsed, modelName, ms } = await callAssistantJson({
       actionLabel: 'AI 英语口语陪练',
+      featureKey: 'learning_vocab_oral',
       systemPrompt,
       userText,
       overrideModelId,

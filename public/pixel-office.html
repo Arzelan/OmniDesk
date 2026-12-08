@@ -1,0 +1,65 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>OmniDesk 像素办公室 · 实时监控小窗</title>
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+  <link rel="stylesheet" href="/styles.css" />
+  <link rel="stylesheet" href="/ai/ai.css" />
+  <style>
+    body { margin: 0; height: 100vh; display: flex; flex-direction: column; background: #0b0f1a; color: #f8fafc; overflow: hidden; }
+    .po-standalone-main { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+  </style>
+</head>
+<body>
+  <div class="po-header-bar" style="background:#111827; border-bottom-color:#1f2937;">
+    <div class="row" style="gap:10px; flex-wrap:wrap; align-items:center;">
+      <strong style="font-size:14px;">🏢 OmniDesk 像素办公室（独立小窗）</strong>
+      <div id="po-stats" class="row" style="gap:6px; flex-wrap:wrap;"></div>
+    </div>
+    <div class="row" style="gap:6px;">
+      <button type="button" class="btn btn-outline btn-xs" id="btn-po-demo">🎬 模拟演示</button>
+      <button type="button" class="btn btn-outline btn-xs" id="btn-po-refresh">🔄 刷新</button>
+      <a href="/ai.html" class="btn btn-primary btn-xs" style="text-decoration:none;">← 返回 AI 工作台</a>
+    </div>
+  </div>
+  <main class="po-standalone-main">
+    <div class="po-body-grid" style="height:100%;">
+      <div class="po-stage-card">
+        <canvas id="po-canvas" class="po-canvas" width="768" height="448"></canvas>
+        <div class="po-legend text-xs text-muted">
+          共享全站 SharedWorker SSE 实时事件流 · 可直接缩小窗口挂在副屏角落
+        </div>
+      </div>
+      <aside class="po-side-panel">
+        <div class="po-side-box" style="background:#111827; border-color:#1f2937;">
+          <div class="fw-600 text-xs" style="margin-bottom:8px;">👥 在岗花名册</div>
+          <div id="po-roster" class="col" style="gap:5px;"></div>
+        </div>
+        <div class="po-side-box" style="background:#111827; border-color:#1f2937;">
+          <div class="fw-600 text-xs" style="margin-bottom:8px;">📋 角色详情</div>
+          <div id="po-detail"></div>
+        </div>
+      </aside>
+    </div>
+  </main>
+  <script src="/sse-client.js"></script>
+  <script type="module">
+    import { createPixelOfficeModule } from '/ai/pixel-office.js';
+    const office = createPixelOfficeModule({
+      canvasEl: document.getElementById('po-canvas'),
+      statsEl: document.getElementById('po-stats'),
+      rosterEl: document.getElementById('po-roster'),
+      detailEl: document.getElementById('po-detail'),
+      onTalkToAgent: () => { window.open('/ai.html', '_blank'); }
+    });
+    document.getElementById('btn-po-demo')?.addEventListener('click', () => office.runDemoSequence());
+    document.getElementById('btn-po-refresh')?.addEventListener('click', () => office.refreshFromServer());
+    office.start();
+    if (window.OmniSse) {
+      window.OmniSse.subscribe('ai', (evName, parsed) => office.handleSseEvent(evName, parsed));
+    }
+  </script>
+</body>
+</html>

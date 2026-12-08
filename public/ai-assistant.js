@@ -47,6 +47,8 @@
       $('#cfg-img-proxy').checked = Boolean(cfgState.settings.imageSearchUseProxy);
     }
 
+    renderThinkingPolicyList();
+
     const infoEl = $('#cfg-system-info');
     if (infoEl) {
       try {
@@ -63,6 +65,44 @@
         }
       } catch (_) {}
     }
+  }
+
+  function renderThinkingPolicyList() {
+    const box = $('#cfg-thinking-policy-list');
+    if (!box) return;
+    const features = Array.isArray(cfgState.settings.thinkingFeatures) ? cfgState.settings.thinkingFeatures : [];
+    const policy = cfgState.settings.thinkingPolicy || {};
+    if (!features.length) {
+      box.innerHTML = '<div class="text-muted">暂无可配置的思考模式场景</div>';
+      return;
+    }
+    box.innerHTML = features.map((feat) => {
+      const enabled = policy[feat.key] !== undefined ? Boolean(policy[feat.key]) : Boolean(feat.defaultEnabled);
+      const badge = enabled
+        ? '<span class="badge" style="background:rgba(99,102,241,0.14); color:var(--primary); padding:2px 6px; border-radius:4px;">🧠 深度思考</span>'
+        : '<span class="badge" style="background:rgba(16,185,129,0.14); color:var(--success, #10b981); padding:2px 6px; border-radius:4px;">⚡ 极速直出</span>';
+      return `
+        <label class="row-between" style="padding:8px 10px; border-radius:8px; background:var(--surface-2); border:1px solid var(--border); cursor:pointer; gap:10px;">
+          <div class="col" style="gap:2px; flex:1; min-width:0;">
+            <div class="row" style="gap:6px; align-items:center;">
+              <span class="fw-600">${escapeHtml(feat.label)}</span>
+              ${badge}
+            </div>
+            <div class="text-muted" style="font-size:11px;">${escapeHtml(feat.desc || '')}</div>
+          </div>
+          <input type="checkbox" class="cfg-thinking-toggle" data-feature-key="${escapeHtml(feat.key)}" ${enabled ? 'checked' : ''} />
+        </label>
+      `;
+    }).join('');
+  }
+
+  function collectThinkingPolicyFromDom() {
+    const next = {};
+    document.querySelectorAll('.cfg-thinking-toggle[data-feature-key]').forEach((el) => {
+      const key = el.getAttribute('data-feature-key');
+      if (key) next[key] = Boolean(el.checked);
+    });
+    return next;
   }
 
   // ==================== 将 AI 提取的 JSON 自动填入 4 个模块的表单 ====================
@@ -277,9 +317,52 @@
       try {
         await apiSaveSettings({
           assistantModelId: $('#cfg-assistant-model')?.value || '',
-          imageSearchUseProxy: Boolean($('#cfg-img-proxy')?.checked)
+          imageSearchUseProxy: Boolean($('#cfg-img-proxy')?.checked),
+          thinkingPolicy: collectThinkingPolicyFromDom()
         });
+        renderThinkingPolicyList();
         toast('配置已保存到本地 data/settings.json', 'success');
+      } catch (err) {
+        toast(err.message, 'error');
+      }
+    });
+
+    // 单个场景思考开关变更时实时刷新徽章并持久化
+    $('#cfg-thinking-policy-list')?.addEventListener('change', async (e) => {
+      const input = e.target.closest('.cfg-thinking-toggle[data-feature-key]');
+      if (!input) return;
+      try {
+        await apiSaveSettings({ thinkingPolicy: collectThinkingPolicyFromDom() });
+        renderThinkingPolicyList();
+        toast('思考模式策略已实时生效', 'success');
+      } catch (err) {
+        toast(err.message, 'error');
+      }
+    });
+
+    // 一键全部极速直出（全部关闭思考）
+    $('#btn-cfg-thinking-fast')?.addEventListener('click', async () => {
+      const features = Array.isArray(cfgState.settings.thinkingFeatures) ? cfgState.settings.thinkingFeatures : [];
+      const allOff = {};
+      features.forEach((f) => { allOff[f.key] = false; });
+      try {
+        await apiSaveSettings({ thinkingPolicy: allOff });
+        renderThinkingPolicyList();
+        toast('已将全部场景切换为「⚡ 极速直出（关闭思考）」', 'success');
+      } catch (err) {
+        toast(err.message, 'error');
+      }
+    });
+
+    // 恢复推荐默认思考策略
+    $('#btn-cfg-thinking-default')?.addEventListener('click', async () => {
+      const features = Array.isArray(cfgState.settings.thinkingFeatures) ? cfgState.settings.thinkingFeatures : [];
+      const defaults = {};
+      features.forEach((f) => { defaults[f.key] = Boolean(f.defaultEnabled); });
+      try {
+        await apiSaveSettings({ thinkingPolicy: defaults });
+        renderThinkingPolicyList();
+        toast('已恢复推荐思考模式策略', 'success');
       } catch (err) {
         toast(err.message, 'error');
       }

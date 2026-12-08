@@ -3527,6 +3527,7 @@ function openModal(model = null, presetProviderId = '') {
   if ($('#f-createdAt')) $('#f-createdAt').value = model ? (model.createdAt || getTodayDateStr()) : getTodayDateStr();
   if ($('#f-expiresAt')) $('#f-expiresAt').value = model ? (model.expiresAt || '') : '';
   $('#f-notes').value = model ? (model.notes || '') : '';
+  if ($('#f-thinkingControl')) $('#f-thinkingControl').value = model?.thinkingControl || 'auto';
   $('#f-useProxy').checked = Boolean(model?.useProxy);
   $('#f-isDemo').checked = Boolean(model?.isDemo);
   // 编辑绑定了服务商的模型时，仅回显模型级自定义覆盖（不重复填服务商默认值）
@@ -4058,6 +4059,7 @@ function bindEvents() {
       createdAt: ($('#f-createdAt')?.value || '').trim() || getTodayDateStr(),
       expiresAt: ($('#f-expiresAt')?.value || '').trim() || conn.provider?.expiresAt || '',
       notes: $('#f-notes').value.trim(),
+      thinkingControl: $('#f-thinkingControl')?.value || 'auto',
       useProxy: conn.useProxy,
       isDemo: $('#f-isDemo').checked
     };

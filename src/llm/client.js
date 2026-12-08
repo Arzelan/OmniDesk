@@ -8,6 +8,7 @@
 const { saveAssetFromBuffer, saveAssetFromBase64, readAssetBuffer, readAssetDataUrl, createMediaJob, updateMediaJob, getMediaJob } = require('../core/assets');
 const { aiEventBus } = require('../core/event-bus');
 const { nodeTypeRegistry } = require('../core/runnable');
+const { applyThinkingParams, stripThinkingParams, shouldRetryWithoutThinking } = require('../core/thinking-policy');
 
 function makeVaultLockedError(msg = '加密金库已锁定，请先点击顶部「🔒 解锁金库」后再调用真实模型') {
   const err = new Error(msg);
@@ -186,22 +187,20 @@ async function chatStream(model, options, bridge) {
   }
 
   const apiMessages = buildApiMessages(messages, systemPrompt);
-  const payload = {
+  const basePayload = {
     model: model.modelName,
     messages: apiMessages,
     stream: true,
     temperature
   };
-  if (maxTokens) payload.max_tokens = Number(maxTokens);
-  if (enableThinking) {
-    payload.enable_thinking = true;
-  }
+  if (maxTokens) basePayload.max_tokens = Number(maxTokens);
   if (Array.isArray(tools) && tools.length > 0) {
-    payload.tools = tools;
-    payload.tool_choice = 'auto';
+    basePayload.tools = tools;
+    basePayload.tool_choice = 'auto';
   }
+  const { payload, injectedKeys } = applyThinkingParams(basePayload, model, Boolean(enableThinking));
 
-  const resp = await upstreamRequest(
+  let resp = await upstreamRequest(
     model,
     'chat',
     {
@@ -216,7 +215,28 @@ async function chatStream(model, options, bridge) {
 
   if (!resp.ok) {
     const errText = await resp.text().catch(() => '');
-    throw new Error(`模型请求失败 (${resp.status}): ${errText.slice(0, 400)}`);
+    // 若上游不识别思考控制字段（如严格校验网关返回 400/422），自动剥离字段降级重试一次
+    if (shouldRetryWithoutThinking(resp.status, errText, injectedKeys)) {
+      const fallbackPayload = stripThinkingParams(payload);
+      resp = await upstreamRequest(
+        model,
+        'chat',
+        {
+          method: 'POST',
+          endpointPath: '/chat/completions',
+          headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream' },
+          body: JSON.stringify(fallbackPayload),
+          signal
+        },
+        bridge
+      );
+      if (!resp.ok) {
+        const retryErrText = await resp.text().catch(() => '');
+        throw new Error(`模型请求失败 (${resp.status}): ${retryErrText.slice(0, 400)}`);
+      }
+    } else {
+      throw new Error(`模型请求失败 (${resp.status}): ${errText.slice(0, 400)}`);
+    }
   }
 
   const contentType = String(resp.headers['content-type'] || '').toLowerCase();

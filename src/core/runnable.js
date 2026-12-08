@@ -61,13 +61,23 @@ function renderTemplate(template, scope = {}) {
 class RunContext {
   constructor(options = {}) {
     this.runId = options.runId || ('run-' + Date.now().toString(36) + '-' + crypto.randomBytes(3).toString('hex'));
-    this.triggerType = options.triggerType || 'chat'; // 'chat' | 'heartbeat' | 'workflow'
+    this.traceId = options.traceId || ('trace-' + Date.now().toString(36) + '-' + crypto.randomBytes(3).toString('hex'));
+    this.rootRunId = options.rootRunId || this.runId;
+    this.parentRunId = options.parentRunId || '';
+    this.depth = Math.max(0, Number(options.depth) || 0);
+    this.maxDepth = Math.max(1, Math.min(5, Number(options.maxDepth) || 2));
+    this.triggerType = options.triggerType || 'chat'; // 'chat' | 'heartbeat' | 'workflow' | 'delegation'
     this.agentId = options.agentId || '';
+    this.agentName = options.agentName || '';
+    this.callStack = Array.isArray(options.callStack) && options.callStack.length > 0
+      ? [...options.callStack]
+      : (this.agentId ? [this.agentId] : []);
     this.sessionId = options.sessionId || '';
     this.workflowId = options.workflowId || '';
     this.workspaceDir = options.workspaceDir || '';
     this.agentModelSlots = options.agentModelSlots || {};
     this.bridge = options.bridge || null;
+    this.delegateAgent = typeof options.delegateAgent === 'function' ? options.delegateAgent : null;
     this.abortController = options.abortController || new AbortController();
     this.startedAt = Date.now();
     this.vars = { ...(options.initialVars || {}) };
@@ -78,13 +88,32 @@ class RunContext {
   }
 
   /**
-   * 发射标准化 RunEvent 至全局 SSE 总线
+   * 发射标准化 RunEvent 至全局 SSE 总线（附带分布式追踪元数据）
    */
   emit(eventType, payload = {}) {
-    return aiEventBus.emit(eventType, payload, {
+    return aiEventBus.emit(eventType, {
+      ...payload,
+      traceId: this.traceId,
+      rootRunId: this.rootRunId,
+      parentRunId: this.parentRunId,
+      depth: this.depth
+    }, {
       runId: this.runId,
       sessionId: this.sessionId,
       agentId: this.agentId
+    });
+  }
+
+  /**
+   * 广播 Agent 运行态变化（统一喂给聊天 UI、未来像素办公室与跨页小墨）
+   */
+  emitAgentState(state, action = '', extra = {}) {
+    return this.emit('agent.state', {
+      agentId: this.agentId || 'default',
+      agentName: this.agentName || this.agentId || 'AI 助手',
+      state, // 'idle' | 'working' | 'waiting_approval'
+      action: String(action || ''),
+      ...extra
     });
   }
 

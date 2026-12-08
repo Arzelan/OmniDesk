@@ -24,6 +24,8 @@ const promptStore = require('../prompts/store');
 const llmClient = require('../llm/client');
 const agentStore = require('../agent/store');
 const { runAgentLoop } = require('../agent/loop');
+const { activeRunManager } = require('../agent/run-manager');
+const { createAgentDelegator } = require('../agent/orchestrator');
 const { mcpManager } = require('../mcp/manager');
 const toolRegistry = require('../tools/registry');
 const { approvalGateway } = require('../core/approval');
@@ -338,19 +340,42 @@ function createAiRouter(bridge) {
 
     if (req.method === 'GET' && pathname === '/api/ai/runs') {
       const limit = Number(urlObj.searchParams.get('limit') || 30);
-      return sendJson(res, 200, { runs: listRecentRuns(limit) }), true;
+      return sendJson(res, 200, { runs: listRecentRuns(limit), activeRuns: activeRunManager.listActiveRuns() }), true;
+    }
+
+    if (req.method === 'GET' && pathname === '/api/ai/runs/active') {
+      return sendJson(res, 200, { activeRuns: activeRunManager.listActiveRuns() }), true;
+    }
+
+    const runStreamMatch = pathname.match(/^\/api\/ai\/runs\/([^/]+)\/stream$/);
+    if (req.method === 'GET' && runStreamMatch) {
+      const runId = decodeURIComponent(runStreamMatch[1]);
+      const afterSeq = Number(urlObj.searchParams.get('afterSeq') || req.headers['last-event-id'] || 0);
+      const attached = activeRunManager.attachHttpStream(runId, req, res, afterSeq);
+      if (!attached) {
+        return sendJson(res, 404, { error: '该运行任务不存在或缓冲已过期' }), true;
+      }
+      return true;
     }
 
     const abortMatch = pathname.match(/^\/api\/ai\/runs\/([^/]+)\/abort$/);
     if (req.method === 'POST' && abortMatch) {
       const runId = decodeURIComponent(abortMatch[1]);
+      let aborted = activeRunManager.abortRun(runId);
       const ctrl = activeRunControllers.get(runId);
       if (ctrl) {
         ctrl.abort();
         activeRunControllers.delete(runId);
-        return sendJson(res, 200, { ok: true, aborted: true }), true;
+        aborted = true;
       }
-      return sendJson(res, 200, { ok: true, aborted: false }), true;
+      return sendJson(res, 200, { ok: true, aborted }), true;
+    }
+
+    const sessActiveRunMatch = pathname.match(/^\/api\/ai\/sessions\/([^/]+)\/active-run$/);
+    if (req.method === 'GET' && sessActiveRunMatch) {
+      const sessionId = decodeURIComponent(sessActiveRunMatch[1]);
+      const active = activeRunManager.getActiveRunBySession(sessionId);
+      return sendJson(res, 200, { activeRun: active ? activeRunManager.getRunSnapshot(active.runId) : null }), true;
     }
 
     /* ==================== 1.7 主动消息收件箱 & 后台反思 Curator ==================== */
@@ -1009,131 +1034,208 @@ function createAiRouter(bridge) {
         return sendJson(res, 400, { error: '消息内容和附件不能同时为空' }), true;
       }
 
-      res.writeHead(200, {
-        'Content-Type': 'text/event-stream; charset=utf-8',
-        'Cache-Control': 'no-cache, no-transform',
-        'Connection': 'keep-alive',
-        'X-Accel-Buffering': 'no'
-      });
-      res.flushHeaders?.();
-      const writeSse = (event, data) => {
-        if (!res.writableEnded) {
-          res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
-        }
-      };
-
-      const abortController = new AbortController();
-      req.on('close', () => {
-        if (!res.writableEnded) abortController.abort();
-      });
-
       const effAgentId = String(body?.agentId || meta.agentId || 'default').trim();
       const agent = agentStore.getAgentById(effAgentId);
       const effWorkspaceDir = String(body?.workspaceDir !== undefined ? body.workspaceDir : (meta.workspaceDir || '')).trim();
+      const abortController = new AbortController();
 
-      const ctx = new RunContext({
+      // 解析手动 @助手 委派意图（支持前端传 mentionedAgentIds 或正文直接输入 @助手名 / @id）
+      const allAgents = agentStore.listAgents();
+      const rawMentionIds = Array.isArray(body?.mentionedAgentIds) ? body.mentionedAgentIds.map((x) => String(x || '').trim()) : [];
+      const mentionSet = new Set(rawMentionIds.filter(Boolean));
+      if (content) {
+        for (const a of allAgents) {
+          if (a.id === (agent?.id || 'default')) continue;
+          if (content.includes(`@${a.name}`) || new RegExp(`@${a.id.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\w-])`).test(content)) {
+            mentionSet.add(a.id);
+          }
+        }
+      }
+      const mentionedAgents = Array.from(mentionSet)
+        .filter((id) => id !== (agent?.id || 'default'))
+        .map((id) => allAgents.find((a) => a.id === id))
+        .filter(Boolean);
+
+      const mentionSystemAddon = mentionedAgents.length > 0
+        ? `\n\n【用户手动 @ 指定协同要求】用户在本次消息中明确点名了以下专长助手：${mentionedAgents.map((a) => `「${a.name}」(targetAgentId="${a.id}")`).join('、')}。请务必优先调用 delegate_to_agent 工具将对应子任务委派给被点名的助手处理，然后整合其真实输出答复用户。`
+        : '';
+
+      const delegationMap = new Map();
+      let ctx = null;
+      const emitRunEvent = (evName, payload) => {
+        if (ctx) activeRunManager.pushEvent(ctx.runId, evName, payload);
+      };
+
+      const delegator = createAgentDelegator({
+        onDelegationEvent: (evType, payload) => {
+          const cid = payload?.callId || payload?.subRunId || '';
+          if (evType === 'delegation.start' && cid) {
+            delegationMap.set(cid, {
+              ...payload,
+              status: 'running',
+              toolCalls: []
+            });
+          } else if (evType === 'delegation.tool' && cid) {
+            const rec = delegationMap.get(cid);
+            if (rec && payload?.traceItem) {
+              const tItem = payload.traceItem;
+              const idx = rec.toolCalls.findIndex((t) => (t.callId || t.toolName) === (tItem.callId || tItem.toolName));
+              if (idx >= 0) rec.toolCalls[idx] = { ...tItem };
+              else rec.toolCalls.push({ ...tItem });
+            }
+          } else if (evType === 'delegation.end' && cid) {
+            const prev = delegationMap.get(cid) || {};
+            delegationMap.set(cid, {
+              ...prev,
+              ...payload,
+              toolCalls: Array.isArray(payload.toolCalls) && payload.toolCalls.length ? payload.toolCalls : (prev.toolCalls || [])
+            });
+          }
+          emitRunEvent(evType, payload);
+        }
+      });
+
+      ctx = new RunContext({
         triggerType: 'chat',
         agentId: agent?.id || 'default',
+        agentName: agent?.name || 'AI 助手',
         sessionId,
         workspaceDir: effWorkspaceDir,
         agentModelSlots: agent?.modelSlots || {},
         bridge,
-        abortController
+        abortController,
+        delegateAgent: delegator
       });
       activeRunControllers.set(ctx.runId, abortController);
 
-      try {
-        let userNode = null;
-        let parentForAssistant = '';
+      // 注册为后台解耦 Run（Detached Run）：切页/刷新断开 HTTP 连接绝不杀掉后台任务
+      activeRunManager.createRun({
+        runId: ctx.runId,
+        sessionId,
+        agentId: agent?.id || 'default',
+        agentName: agent?.name || 'AI 助手',
+        abortController,
+        pendingUserContent: regenerateFromNodeId ? '' : content,
+        pendingUserAssets: regenerateFromNodeId ? [] : assets,
+        regenerateFromNodeId
+      });
+      activeRunManager.attachHttpStream(ctx.runId, req, res, 0);
 
-        if (regenerateFromNodeId) {
-          parentForAssistant = regenerateFromNodeId;
-        } else {
-          const parentId = body?.parentId !== undefined ? String(body.parentId || '') : meta.activeLeafId;
-          userNode = sessionStore.appendMessage(sessionId, {
-            parentId,
-            role: 'user',
-            content,
-            assets,
-            runId: ctx.runId
-          }, bridge);
-          parentForAssistant = userNode.id;
-        }
+      // 独立异步执行主 Agent 循环（不受 HTTP 连接断开影响）
+      (async () => {
+        let finalRunStatus = 'completed';
+        try {
+          let userNode = null;
+          let parentForAssistant = '';
 
-        sessionStore.switchBranch(sessionId, parentForAssistant);
-        const detail = sessionStore.getSessionDetail(sessionId);
-        const historyMessages = detail.activePath;
+          if (regenerateFromNodeId) {
+            parentForAssistant = regenerateFromNodeId;
+          } else {
+            const parentId = body?.parentId !== undefined ? String(body.parentId || '') : meta.activeLeafId;
+            userNode = sessionStore.appendMessage(sessionId, {
+              parentId,
+              role: 'user',
+              content,
+              assets,
+              runId: ctx.runId
+            }, bridge);
+            parentForAssistant = userNode.id;
+          }
 
-        ctx.start(content ? content.slice(0, 40) : '重新生成回复', { sessionId, agentId: agent?.id || 'default' });
-        writeSse('meta', {
-          runId: ctx.runId,
-          sessionId,
-          userNode,
-          agentId: agent?.id || 'default',
-          agentName: agent?.name || 'AI 助手'
-        });
+          sessionStore.switchBranch(sessionId, parentForAssistant);
+          const detail = sessionStore.getSessionDetail(sessionId);
+          const historyMessages = detail.activePath;
 
-        const loopRes = await runAgentLoop(
-          {
-            agent,
-            historyMessages,
-            sessionSystemPrompt: meta.systemPrompt || '',
-            workspaceDir: effWorkspaceDir,
-            trustWriteInSession: Boolean(meta.trustWriteInSession),
-            onEnableTrustWrite: () => sessionStore.updateSessionMeta(sessionId, { trustWriteInSession: true }),
-            modelIdOverride: String(body?.modelId || meta.modelId || '').trim(),
-            enableThinking: body?.enableThinking !== undefined ? !!body.enableThinking : !!agent?.enableThinking,
-            temperature: body?.temperature,
-            onDelta: (delta) => writeSse('delta', delta),
-            onToolEvent: (evType, traceItem) => writeSse(evType, traceItem)
-          },
-          ctx
-        );
-
-        const hasPartialOutput = Boolean(
-          (loopRes.content && loopRes.content.trim()) ||
-          (loopRes.reasoning && loopRes.reasoning.trim()) ||
-          (loopRes.toolCalls && loopRes.toolCalls.length)
-        );
-
-        let assistantNode = null;
-        if (!loopRes.aborted || hasPartialOutput) {
-          const savedContent = loopRes.content || (loopRes.aborted ? '（已手动停止生成）' : '');
-          const nodeMeta = {};
-          if (loopRes.toolCalls?.length) nodeMeta.toolCalls = loopRes.toolCalls;
-          if (loopRes.aborted) nodeMeta.aborted = true;
-
-          assistantNode = sessionStore.appendMessage(sessionId, {
-            parentId: parentForAssistant,
-            role: 'assistant',
-            content: savedContent,
-            reasoning: loopRes.reasoning || '',
-            modelId: loopRes.modelId || '',
-            modelName: `${agent?.avatar || '🤖'} ${agent?.name || 'AI'} · ${loopRes.modelName || ''}`,
-            usage: loopRes.usage || null,
+          ctx.start(content ? content.slice(0, 40) : '重新生成回复', { sessionId, agentId: agent?.id || 'default' });
+          ctx.emitAgentState('working', content ? `思考与处理：${content.slice(0, 30)}` : '重新生成回复');
+          emitRunEvent('meta', {
             runId: ctx.runId,
-            meta: Object.keys(nodeMeta).length ? nodeMeta : null
-          }, bridge);
-        }
+            sessionId,
+            userNode,
+            agentId: agent?.id || 'default',
+            agentName: agent?.name || 'AI 助手',
+            mentionedAgents: mentionedAgents.map((a) => ({ id: a.id, name: a.name, avatar: a.avatar || '🤖' }))
+          });
 
-        ctx.finish(
-          { assistantNodeId: assistantNode?.id || '', toolCallsCount: loopRes.toolCalls?.length || 0, aborted: !!loopRes.aborted },
-          loopRes.usage || {}
-        );
-        const updatedDetail = sessionStore.getSessionDetail(sessionId);
-        writeSse('done', {
-          runId: ctx.runId,
-          aborted: !!loopRes.aborted,
-          assistantNode,
-          session: updatedDetail.meta
-        });
-      } catch (err) {
-        ctx.fail(err);
-        writeSse('error', { code: err.code || '', error: err.message || '对话生成失败' });
-      } finally {
-        activeRunControllers.delete(ctx.runId);
-        if (!res.writableEnded) res.end();
-      }
+          const loopRes = await runAgentLoop(
+            {
+              agent,
+              historyMessages,
+              sessionSystemPrompt: `${meta.systemPrompt || ''}${mentionSystemAddon}`.trim(),
+              workspaceDir: effWorkspaceDir,
+              trustWriteInSession: Boolean(meta.trustWriteInSession),
+              onEnableTrustWrite: () => sessionStore.updateSessionMeta(sessionId, { trustWriteInSession: true }),
+              modelIdOverride: String(body?.modelId || meta.modelId || '').trim(),
+              enableThinking: body?.enableThinking !== undefined ? !!body.enableThinking : !!agent?.enableThinking,
+              temperature: body?.temperature,
+              onDelta: (delta) => emitRunEvent('delta', delta),
+              onToolEvent: (evType, traceItem) => {
+                if (evType === 'approval.required') {
+                  ctx.emitAgentState('waiting_approval', `等待审批：${traceItem?.title || traceItem?.toolName || ''}`);
+                }
+                emitRunEvent(evType, traceItem);
+              }
+            },
+            ctx
+          );
+
+          const delegations = Array.from(delegationMap.values());
+          const hasPartialOutput = Boolean(
+            (loopRes.content && loopRes.content.trim()) ||
+            (loopRes.reasoning && loopRes.reasoning.trim()) ||
+            (loopRes.toolCalls && loopRes.toolCalls.length) ||
+            delegations.length
+          );
+
+          let assistantNode = null;
+          if (!loopRes.aborted || hasPartialOutput) {
+            const savedContent = loopRes.content || (loopRes.aborted ? '（已手动停止生成）' : '');
+            const nodeMeta = {};
+            if (loopRes.toolCalls?.length) nodeMeta.toolCalls = loopRes.toolCalls;
+            if (delegations.length) nodeMeta.delegations = delegations;
+            if (loopRes.aborted) nodeMeta.aborted = true;
+
+            assistantNode = sessionStore.appendMessage(sessionId, {
+              parentId: parentForAssistant,
+              role: 'assistant',
+              content: savedContent,
+              reasoning: loopRes.reasoning || '',
+              modelId: loopRes.modelId || '',
+              modelName: `${agent?.avatar || '🤖'} ${agent?.name || 'AI'} · ${loopRes.modelName || ''}`,
+              usage: loopRes.usage || null,
+              runId: ctx.runId,
+              meta: Object.keys(nodeMeta).length ? nodeMeta : null
+            }, bridge);
+          }
+
+          finalRunStatus = loopRes.aborted ? 'aborted' : 'completed';
+          ctx.finish(
+            {
+              assistantNodeId: assistantNode?.id || '',
+              toolCallsCount: loopRes.toolCalls?.length || 0,
+              delegationsCount: delegations.length,
+              aborted: !!loopRes.aborted
+            },
+            loopRes.usage || {}
+          );
+          ctx.emitAgentState('idle', '');
+          const updatedDetail = sessionStore.getSessionDetail(sessionId);
+          emitRunEvent('done', {
+            runId: ctx.runId,
+            aborted: !!loopRes.aborted,
+            assistantNode,
+            session: updatedDetail.meta
+          });
+        } catch (err) {
+          finalRunStatus = 'failed';
+          ctx.fail(err);
+          ctx.emitAgentState('idle', '');
+          emitRunEvent('error', { code: err.code || '', error: err.message || '对话生成失败' });
+        } finally {
+          activeRunControllers.delete(ctx.runId);
+          activeRunManager.finishRun(ctx.runId, finalRunStatus);
+        }
+      })();
       return true;
     }
 

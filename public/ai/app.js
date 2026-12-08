@@ -11,6 +11,7 @@ import { createMcpToolsModule } from './mcp-tools.js';
 import { createMemorySkillsModule } from './memory-skills.js';
 import { createEmailModule } from './email.js';
 import { createWorkflowsModule } from './workflows.js';
+import { createPixelOfficeModule } from './pixel-office.js';
 
 const state = {
   status: null,
@@ -52,6 +53,8 @@ function switchView(target) {
   if (target === 'mcp') mcpToolsMod.loadAll();
   if (target === 'email') emailMod.loadConfig();
   if (target === 'workflows') workflowsMod.loadAll();
+  if (target === 'office') pixelOfficeMod.start();
+  else pixelOfficeMod.stop();
 }
 
 function initNavigation() {
@@ -102,6 +105,17 @@ function connectSse() {
     }
 
     pushEventLog(evName, parsed?.payload || parsed);
+    if (
+      evName === 'agent.state' ||
+      evName === 'run.start' ||
+      evName === 'run.end' ||
+      evName === 'run.error' ||
+      evName === 'delegation.start' ||
+      evName === 'delegation.end' ||
+      evName === 'node.approval_required'
+    ) {
+      pixelOfficeMod.handleSseEvent(evName, parsed);
+    }
     if (evName.startsWith('workflow.')) {
       workflowsMod.handleSseEvent(evName, { ...(parsed?.payload || {}), runId: parsed?.runId || parsed?.payload?.runId || '' });
     }
@@ -703,6 +717,19 @@ const workflowsMod = createWorkflowsModule({
   onStatusChanged: () => loadStatusAndModels(),
   ensureVaultUnlocked: (reason) => openVaultUnlockModal(reason)
 });
+
+const pixelOfficeMod = createPixelOfficeModule({
+  canvasEl: $('#po-canvas'),
+  statsEl: $('#po-stats'),
+  rosterEl: $('#po-roster'),
+  detailEl: $('#po-detail'),
+  onTalkToAgent: (agentId) => {
+    switchView('chat');
+    chatMod.createNewSession(agentId);
+  }
+});
+$('#btn-po-demo')?.addEventListener('click', () => pixelOfficeMod.runDemoSequence());
+$('#btn-po-refresh')?.addEventListener('click', () => pixelOfficeMod.refreshFromServer());
 
 const chatMod = createChatModule({
   getModels: () => state.models,

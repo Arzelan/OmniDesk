@@ -91,6 +91,66 @@ export function createChatModule({ getModels, getPrompts, getAgents, onSwitchToC
     updateSendButtonState();
     renderMessages();
     refreshWorkspaceInspector();
+    // 探测该会话是否有后台解耦执行中的 Run（如从主工作台切回），有则自动补帧续传
+    if (!state.activeStreams.has(sessionId)) {
+      attachActiveRunIfNeeded(sessionId);
+    }
+  }
+
+  async function attachActiveRunIfNeeded(sessionId) {
+    try {
+      const res = await fetchJson(`/api/ai/sessions/${encodeURIComponent(sessionId)}/active-run`);
+      const snap = res?.activeRun;
+      if (!snap || snap.status !== 'running' || !snap.runId) return;
+      if (state.activeStreams.has(sessionId)) return;
+
+      const fetchAbort = new AbortController();
+      const streamState = {
+        sessionId,
+        runId: snap.runId,
+        agentName: snap.agentName || 'AI 后台执行中...',
+        pendingUserContent: '',
+        pendingUserAssets: [],
+        regenerateFromNodeId: snap.regenerateFromNodeId || '',
+        reasoning: '',
+        content: '',
+        toolCalls: [],
+        delegations: [],
+        approvals: [],
+        openToolKeys: new Set(),
+        openDelegationKeys: new Set(),
+        thinkingOpen: true,
+        stopping: false,
+        errorText: '',
+        abortController: fetchAbort
+      };
+      state.activeStreams.set(sessionId, streamState);
+      updateSendButtonState();
+      renderSessionList();
+      if (state.currentSessionId === sessionId) renderMessages();
+
+      const resp = await fetch(`/api/ai/runs/${encodeURIComponent(snap.runId)}/stream?afterSeq=0`, {
+        method: 'GET',
+        signal: fetchAbort.signal
+      });
+      if (!resp.ok) {
+        state.activeStreams.delete(sessionId);
+        updateSendButtonState();
+        return;
+      }
+
+      await consumeRunSseStream(resp, sessionId, streamState);
+      state.activeStreams.delete(sessionId);
+      await loadSessions(false);
+      if (state.currentSessionId === sessionId) {
+        await selectSession(sessionId);
+      }
+      onRunsChanged?.();
+    } catch (err) {
+      state.activeStreams.delete(sessionId);
+      updateSendButtonState();
+      renderSessionList();
+    }
   }
 
   function syncWorkspaceUi() {
@@ -285,14 +345,72 @@ export function createChatModule({ getModels, getPrompts, getAgents, onSwitchToC
       .join('')}</div>`;
   }
 
+  function renderDelegationCardsHtml(delegations = [], openKeySet = null, isLive = false) {
+    if (!Array.isArray(delegations) || !delegations.length) return '';
+    return delegations
+      .map((d, idx) => {
+        const dKey = String(d.callId || d.subRunId || `dlg-${idx}`);
+        const isRunning = d.status === 'running';
+        const isOpen = isLive
+          ? (openKeySet instanceof Set ? (openKeySet.has(dKey) || (isRunning && !openKeySet.has(`closed:${dKey}`))) : isRunning)
+          : false;
+        const stBadge = isRunning
+          ? '⏳ 协同执行中...'
+          : d.status === 'failed'
+            ? '❌ 执行失败'
+            : d.status === 'aborted'
+              ? '⏹ 已中止'
+              : `✅ 完成 (${d.durationMs || 0}ms)`;
+        const subTools = Array.isArray(d.toolCalls) ? d.toolCalls : [];
+        const subToolsHtml = subTools.length
+          ? `<div class="msg-delegation-subtools">${subTools
+              .map((tc, tIdx) => {
+                const tcSt = tc.status === 'running' ? '⏳ 执行中...' : (tc.status === 'failed' ? '❌ 失败' : `✅ ${tc.durationMs || 0}ms`);
+                const argsJson = JSON.stringify(tc.arguments || {}, null, 2);
+                const resText = tc.error || tc.resultPreview || '';
+                const subKey = `${dKey}::${tc.callId || tc.toolName || tIdx}`;
+                const subOpen = isLive && openKeySet instanceof Set && openKeySet.has(subKey);
+                return `<details class="msg-tool-card" data-live-tool-key="${escapeHtml(subKey)}"${subOpen ? ' open' : ''}>
+                  <summary>🔧 子工具：<code>${escapeHtml(tc.toolName)}</code> · ${tcSt}</summary>
+                  <div class="text-xs text-muted" style="margin-top:4px;">参数：</div>
+                  <pre class="msg-tool-pre mono">${escapeHtml(argsJson)}</pre>
+                  ${resText ? `<div class="text-xs text-muted" style="margin-top:4px;">结果：</div><pre class="msg-tool-pre mono">${escapeHtml(resText)}</pre>` : ''}
+                </details>`;
+              })
+              .join('')}</div>`
+          : `<div class="text-xs text-muted">${isRunning ? '正在思考或准备调用工具...' : '（未调用外部工具，直接完成推理）'}</div>`;
+        const summaryHtml = d.error
+          ? `<div class="text-xs" style="color:var(--error);">错误：${escapeHtml(d.error)}</div>`
+          : d.summaryPreview
+            ? `<div class="text-xs text-muted">回报摘要：</div><pre class="msg-tool-pre mono">${escapeHtml(d.summaryPreview)}</pre>`
+            : '';
+
+        return `<details class="msg-delegation-card" data-live-delegation-key="${escapeHtml(dKey)}"${isOpen ? ' open' : ''}>
+          <summary>
+            <span>🤝 委派子助手：${escapeHtml(d.toAgentAvatar || '🤖')} ${escapeHtml(d.toAgentName || d.toAgentId || '子助手')} · 工具 ${subTools.length} 步</span>
+            <span class="text-xs text-muted">${stBadge}</span>
+          </summary>
+          <div class="msg-delegation-body">
+            ${d.task ? `<div class="msg-delegation-task">📋 任务：${escapeHtml(d.task)}</div>` : ''}
+            ${subToolsHtml}
+            ${summaryHtml}
+          </div>
+        </details>`;
+      })
+      .join('');
+  }
+
   function buildLiveStreamHtml(stream) {
     const thinkingOpenAttr = stream.thinkingOpen !== false ? ' open' : '';
     const thinkingHtml = stream.reasoning
       ? `<details class="msg-thinking" data-live-thinking="1"${thinkingOpenAttr}><summary>💭 思考过程（${stream.reasoning.length} 字）</summary><div class="msg-thinking-body">${escapeHtml(stream.reasoning)}</div></details>`
       : '';
     const openSet = stream.openToolKeys instanceof Set ? stream.openToolKeys : new Set();
+    const openDlgSet = stream.openDelegationKeys instanceof Set ? stream.openDelegationKeys : new Set();
+    const delegationsHtml = renderDelegationCardsHtml(stream.delegations || [], openDlgSet, true);
     const toolsHtml = stream.toolCalls.length
       ? stream.toolCalls
+          .filter((tc) => tc.toolName !== 'delegate_to_agent')
           .map((tc, idx) => {
             const cid = String(tc.callId || `${tc.toolName || 'tool'}-${idx}`);
             const isOpen = openSet.has(cid);
@@ -346,7 +464,7 @@ export function createChatModule({ getModels, getPrompts, getAgents, onSwitchToC
     return `
       <div class="msg-head"><span class="msg-role">${escapeHtml(stream.agentName || 'AI 思考中...')}</span><span class="session-streaming-tag">⏳ 生成中</span></div>
       ${thinkingHtml}
-      ${(toolsHtml || approvalsHtml) ? `<div class="msg-tools-wrap">${toolsHtml}${approvalsHtml}</div>` : ''}
+      ${(delegationsHtml || toolsHtml || approvalsHtml) ? `<div class="msg-tools-wrap">${delegationsHtml}${toolsHtml}${approvalsHtml}</div>` : ''}
       <div class="msg-md">${contentHtml}</div>
     `;
   }
@@ -370,11 +488,28 @@ export function createChatModule({ getModels, getPrompts, getAgents, onSwitchToC
       const thinkEl = bubble.querySelector('details[data-live-thinking]');
       if (thinkEl) stream.thinkingOpen = thinkEl.open;
       if (!(stream.openToolKeys instanceof Set)) stream.openToolKeys = new Set();
+      if (!(stream.openDelegationKeys instanceof Set)) stream.openDelegationKeys = new Set();
       bubble.querySelectorAll('details[data-live-tool-key]').forEach((el) => {
         const k = el.dataset.liveToolKey;
         if (!k) return;
-        if (el.open) stream.openToolKeys.add(k);
-        else stream.openToolKeys.delete(k);
+        if (el.open) {
+          stream.openToolKeys.add(k);
+          stream.openDelegationKeys.add(k);
+        } else {
+          stream.openToolKeys.delete(k);
+          stream.openDelegationKeys.delete(k);
+        }
+      });
+      bubble.querySelectorAll('details[data-live-delegation-key]').forEach((el) => {
+        const k = el.dataset.liveDelegationKey;
+        if (!k) return;
+        if (el.open) {
+          stream.openDelegationKeys.add(k);
+          stream.openDelegationKeys.delete(`closed:${k}`);
+        } else {
+          stream.openDelegationKeys.delete(k);
+          stream.openDelegationKeys.add(`closed:${k}`);
+        }
       });
     }
 
@@ -422,9 +557,13 @@ export function createChatModule({ getModels, getPrompts, getAgents, onSwitchToC
               </span>`
             : '';
 
-        const toolCalls = Array.isArray(m.meta?.toolCalls) ? m.meta.toolCalls : [];
-        const toolsHtml = toolCalls.length
-          ? `<div class="msg-tools-wrap">${toolCalls
+        const delegations = Array.isArray(m.meta?.delegations) ? m.meta.delegations : [];
+        const delegationsHtml = renderDelegationCardsHtml(delegations, null, false);
+        const toolCalls = Array.isArray(m.meta?.toolCalls)
+          ? m.meta.toolCalls.filter((tc) => !(tc.toolName === 'delegate_to_agent' && delegations.length > 0))
+          : [];
+        const toolsHtml = (delegationsHtml || toolCalls.length)
+          ? `<div class="msg-tools-wrap">${delegationsHtml}${toolCalls
               .map(
                 (tc) => `
               <details class="msg-tool-card">
@@ -501,6 +640,105 @@ export function createChatModule({ getModels, getPrompts, getAgents, onSwitchToC
   }
 
   /* ==================== 流式发送与中止（支持多会话并发与切换无损恢复） ==================== */
+  async function consumeRunSseStream(resp, targetSessionId, streamState, onMeta = null) {
+    const reader = resp.body.getReader();
+    const decoder = new TextDecoder('utf-8');
+    let buf = '';
+    let currentEvent = 'message';
+
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buf += decoder.decode(value, { stream: true });
+      const lines = buf.split(/\r?\n/);
+      buf = lines.pop() || '';
+
+      for (const line of lines) {
+        if (line.startsWith('event:')) {
+          currentEvent = line.slice(6).trim();
+        } else if (line.startsWith('data:')) {
+          const raw = line.slice(5).trim();
+          if (!raw) continue;
+          let parsed;
+          try { parsed = JSON.parse(raw); } catch (_) { continue; }
+
+          if (currentEvent === 'meta') {
+            streamState.runId = parsed.runId || streamState.runId;
+            if (parsed.agentName || parsed.modelName) streamState.agentName = parsed.agentName || parsed.modelName;
+            onMeta?.(parsed);
+            syncLiveStreamDom(targetSessionId);
+          } else if (currentEvent === 'delegation.start') {
+            if (!Array.isArray(streamState.delegations)) streamState.delegations = [];
+            const cid = parsed.callId || parsed.subRunId;
+            const idx = streamState.delegations.findIndex((d) => (d.callId || d.subRunId) === cid);
+            const nextDlg = { ...parsed, status: 'running', toolCalls: [] };
+            if (idx >= 0) streamState.delegations[idx] = nextDlg;
+            else streamState.delegations.push(nextDlg);
+            syncLiveStreamDom(targetSessionId);
+          } else if (currentEvent === 'delegation.tool') {
+            if (!Array.isArray(streamState.delegations)) streamState.delegations = [];
+            const cid = parsed.callId || parsed.subRunId;
+            const rec = streamState.delegations.find((d) => (d.callId || d.subRunId) === cid);
+            if (rec && parsed.traceItem) {
+              const tItem = parsed.traceItem;
+              const tKey = tItem.callId || tItem.toolName;
+              const tIdx = rec.toolCalls.findIndex((t) => (t.callId || t.toolName) === tKey);
+              if (tIdx >= 0) rec.toolCalls[tIdx] = { ...tItem };
+              else rec.toolCalls.push({ ...tItem });
+              syncLiveStreamDom(targetSessionId);
+            }
+          } else if (currentEvent === 'delegation.end') {
+            if (!Array.isArray(streamState.delegations)) streamState.delegations = [];
+            const cid = parsed.callId || parsed.subRunId;
+            const idx = streamState.delegations.findIndex((d) => (d.callId || d.subRunId) === cid);
+            if (idx >= 0) {
+              const prev = streamState.delegations[idx];
+              streamState.delegations[idx] = {
+                ...prev,
+                ...parsed,
+                toolCalls: Array.isArray(parsed.toolCalls) && parsed.toolCalls.length ? parsed.toolCalls : (prev.toolCalls || [])
+              };
+            } else {
+              streamState.delegations.push({ ...parsed });
+            }
+            syncLiveStreamDom(targetSessionId);
+          } else if (currentEvent === 'tool.start' || currentEvent === 'tool.end') {
+            const cid = parsed.callId || parsed.toolName;
+            const idx = streamState.toolCalls.findIndex((t) => (t.callId || t.toolName) === cid);
+            const nextTc = { ...parsed, status: currentEvent === 'tool.start' ? 'running' : (parsed.status || 'completed') };
+            if (idx >= 0) streamState.toolCalls[idx] = nextTc;
+            else streamState.toolCalls.push(nextTc);
+            syncLiveStreamDom(targetSessionId);
+            if (currentEvent === 'tool.end' && String(parsed.toolName || '').startsWith('ws_') && state.currentSessionId === targetSessionId) {
+              refreshWorkspaceInspector();
+            }
+          } else if (currentEvent === 'approval.required') {
+            const exists = streamState.approvals.some((a) => a.approvalId === parsed.approvalId);
+            if (!exists) {
+              streamState.approvals.push({ ...parsed, decidedLabel: '' });
+              syncLiveStreamDom(targetSessionId);
+            }
+          } else if (currentEvent === 'delta') {
+            if (parsed.type === 'reasoning') {
+              streamState.reasoning += parsed.text || '';
+            } else if (parsed.type === 'content') {
+              streamState.content += parsed.text || '';
+            }
+            syncLiveStreamDom(targetSessionId);
+          } else if (currentEvent === 'done') {
+            if (parsed.aborted) {
+              showToast('⏹ 已停止生成，已保存当前输出内容');
+            }
+          } else if (currentEvent === 'error') {
+            const e = new Error(parsed.error || '生成异常');
+            e.code = parsed.code || '';
+            throw e;
+          }
+        }
+      }
+    }
+  }
+
   async function sendChat({ regenerateFromNodeId = '', sessionIdOverride = '', contentOverride = undefined, parentIdOverride = undefined } = {}) {
     let targetSessionId = sessionIdOverride || state.currentSessionId;
     if (!targetSessionId) {
@@ -539,8 +777,10 @@ export function createChatModule({ getModels, getPrompts, getAgents, onSwitchToC
       reasoning: '',
       content: '',
       toolCalls: [],
+      delegations: [],
       approvals: [],
       openToolKeys: new Set(),
+      openDelegationKeys: new Set(),
       thinkingOpen: true,
       stopping: false,
       errorText: '',
@@ -582,64 +822,9 @@ export function createChatModule({ getModels, getPrompts, getAgents, onSwitchToC
         throw new Error(errData.error || `请求失败 (${resp.status})`);
       }
 
-      const reader = resp.body.getReader();
-      const decoder = new TextDecoder('utf-8');
-      let buf = '';
-      let currentEvent = 'message';
-
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        buf += decoder.decode(value, { stream: true });
-        const lines = buf.split(/\r?\n/);
-        buf = lines.pop() || '';
-
-        for (const line of lines) {
-          if (line.startsWith('event:')) {
-            currentEvent = line.slice(6).trim();
-          } else if (line.startsWith('data:')) {
-            const raw = line.slice(5).trim();
-            if (!raw) continue;
-            let parsed;
-            try { parsed = JSON.parse(raw); } catch (_) { continue; }
-
-            if (currentEvent === 'meta') {
-              streamState.runId = parsed.runId || '';
-              if (parsed.userNode?.id) createdUserNodeId = parsed.userNode.id;
-              if (parsed.agentName || parsed.modelName) streamState.agentName = parsed.agentName || parsed.modelName;
-              syncLiveStreamDom(targetSessionId);
-            } else if (currentEvent === 'tool.start' || currentEvent === 'tool.end') {
-              const cid = parsed.callId || parsed.toolName;
-              const idx = streamState.toolCalls.findIndex((t) => (t.callId || t.toolName) === cid);
-              const nextTc = { ...parsed, status: currentEvent === 'tool.start' ? 'running' : (parsed.status || 'completed') };
-              if (idx >= 0) streamState.toolCalls[idx] = nextTc;
-              else streamState.toolCalls.push(nextTc);
-              syncLiveStreamDom(targetSessionId);
-              if (currentEvent === 'tool.end' && String(parsed.toolName || '').startsWith('ws_') && state.currentSessionId === targetSessionId) {
-                refreshWorkspaceInspector();
-              }
-            } else if (currentEvent === 'approval.required') {
-              streamState.approvals.push({ ...parsed, decidedLabel: '' });
-              syncLiveStreamDom(targetSessionId);
-            } else if (currentEvent === 'delta') {
-              if (parsed.type === 'reasoning') {
-                streamState.reasoning += parsed.text || '';
-              } else if (parsed.type === 'content') {
-                streamState.content += parsed.text || '';
-              }
-              syncLiveStreamDom(targetSessionId);
-            } else if (currentEvent === 'done') {
-              if (parsed.aborted) {
-                showToast('⏹ 已停止生成，已保存当前输出内容');
-              }
-            } else if (currentEvent === 'error') {
-              const e = new Error(parsed.error || '生成异常');
-              e.code = parsed.code || '';
-              throw e;
-            }
-          }
-        }
-      }
+      await consumeRunSseStream(resp, targetSessionId, streamState, (metaParsed) => {
+        if (metaParsed.userNode?.id) createdUserNodeId = metaParsed.userNode.id;
+      });
 
       state.activeStreams.delete(targetSessionId);
       await loadSessions(false);
@@ -987,12 +1172,45 @@ export function createChatModule({ getModels, getPrompts, getAgents, onSwitchToC
     }
   }
 
-  /* ==================== "/" 提示词快捷弹窗 ==================== */
+  /* ==================== "/" 提示词 & "@" 协同助手快捷弹窗 ==================== */
   function updateSlashPopup() {
     const input = $('#chat-input');
     const popup = $('#chat-slash-popup');
     if (!input || !popup) return;
     const val = input.value;
+
+    // 1. 支持在光标处输入 @ 呼出可协作子助手列表
+    const caret = typeof input.selectionStart === 'number' ? input.selectionStart : val.length;
+    const beforeCaret = val.slice(0, caret);
+    const atMatch = beforeCaret.match(/(?:^|\s)@([^\s@]{0,24})$/);
+    if (atMatch) {
+      const q = (atMatch[1] || '').trim().toLowerCase();
+      const curAgentId = $('#chat-agent-select')?.value || 'default';
+      const agents = (typeof getAgents === 'function' ? getAgents() : [])
+        .filter((a) => a.id !== curAgentId)
+        .filter((a) => !q || (a.name || '').toLowerCase().includes(q) || (a.id || '').toLowerCase().includes(q) || (a.description || '').toLowerCase().includes(q))
+        .slice(0, 8);
+      if (!agents.length) {
+        popup.classList.add('hidden');
+        return;
+      }
+      popup.classList.remove('hidden');
+      popup.innerHTML = agents
+        .map(
+          (a) => `
+          <div class="slash-item" data-mention-agent-id="${escapeHtml(a.id)}" data-mention-agent-name="${escapeHtml(a.name)}">
+            <div class="row" style="gap:6px;">
+              <strong>${escapeHtml(a.avatar || '🤖')} ${escapeHtml(a.name)}</strong>
+              <span class="prompt-slash-pill mono">@${escapeHtml(a.id)}</span>
+            </div>
+            <div class="text-xs text-muted truncate">${escapeHtml(a.description || '专业子助手协同')}</div>
+          </div>`
+        )
+        .join('');
+      return;
+    }
+
+    // 2. 输入开头 "/" 呼出提示词模板
     if (!val.startsWith('/') || val.includes('\n')) {
       popup.classList.add('hidden');
       return;
@@ -1248,6 +1466,22 @@ export function createChatModule({ getModels, getPrompts, getAgents, onSwitchToC
     });
 
     $('#chat-slash-popup')?.addEventListener('click', (e) => {
+      const mentionRow = e.target.closest('[data-mention-agent-id]');
+      if (mentionRow) {
+        const agentName = mentionRow.dataset.mentionAgentName || mentionRow.dataset.mentionAgentId || '';
+        const input = $('#chat-input');
+        if (input && agentName) {
+          const val = input.value;
+          const caret = typeof input.selectionStart === 'number' ? input.selectionStart : val.length;
+          const before = val.slice(0, caret).replace(/@([^\s@]{0,24})$/, `@${agentName} `);
+          const after = val.slice(caret);
+          input.value = before + after;
+          input.focus();
+          input.setSelectionRange(before.length, before.length);
+        }
+        $('#chat-slash-popup')?.classList.add('hidden');
+        return;
+      }
       const row = e.target.closest('[data-slash-prompt]');
       if (!row) return;
       const p = getPrompts().find((x) => x.id === row.dataset.slashPrompt);

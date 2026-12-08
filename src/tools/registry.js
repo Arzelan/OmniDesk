@@ -21,6 +21,45 @@ const emailManager = require('../email/manager');
 function createBuiltinTools(bridge) {
   return [
     {
+      name: 'delegate_to_agent',
+      source: 'builtin',
+      category: '多 Agent 协同',
+      permissionLevel: 'L0',
+      description: '将明确的子任务委派给另一位专长小助手协同完成，并获取其结构化执行结果。禁止委派给自己或形成循环委派。',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          targetAgentId: {
+            type: 'string',
+            description: '目标小助手 ID（请从系统提示的「可协作子助手名录」中选择准确 ID）'
+          },
+          task: {
+            type: 'string',
+            description: '清晰、自包含的子任务说明与期望输出格式'
+          },
+          contextSummary: {
+            type: 'string',
+            description: '可选：与本子任务直接相关的精简背景摘要（不要整段照搬无关历史对话）'
+          },
+          inheritWorkspace: {
+            type: 'boolean',
+            description: '可选：是否继承当前会话绑定的本地工作区目录，默认 true'
+          }
+        },
+        required: ['targetAgentId', 'task']
+      },
+      async execute(args = {}, execCtx = {}) {
+        const delegator = execCtx.runCtx?.delegateAgent;
+        if (typeof delegator !== 'function') {
+          return { ok: false, error: '当前运行环境未启用多 Agent 委派编排器' };
+        }
+        return delegator(execCtx.runCtx, args, {
+          callId: execCtx.callId || '',
+          onApprovalEmit: execCtx.onApprovalEmit
+        });
+      }
+    },
+    {
       name: 'omnidesk_current_time',
       source: 'builtin',
       category: '系统基础',
@@ -643,6 +682,11 @@ function toOpenAiTools(toolList) {
  * 执行任意已注册工具（内置 / 本地工作区 + 三级审批 / 自定义 / MCP）
  */
 async function executeToolByName(toolName, args, bridge, execCtx = {}) {
+  // 0. 严格工具白名单防线（防止子 Agent 幻觉调用未授权工具导致权限提升）
+  if (execCtx.allowedToolNames instanceof Set && !execCtx.allowedToolNames.has(toolName)) {
+    throw new Error(`权限拒绝：当前小助手未被授权调用工具「${toolName}」`);
+  }
+
   // 1. 本地工作区 6 大原语（带严格沙箱边界与 Human-in-the-Loop 审批）
   if (toolName.startsWith('ws_')) {
     const wsDir = execCtx.workspaceDir || '';
@@ -818,6 +862,9 @@ nodeTypeRegistry.register({
       trustWriteInSession: Boolean(input.trustWriteInSession),
       sessionId: ctx.sessionId || '',
       runId: ctx.runId || '',
+      callId: input.callId || '',
+      runCtx: ctx,
+      allowedToolNames: input.allowedToolNames instanceof Set ? input.allowedToolNames : null,
       abortSignal: ctx.abortSignal,
       onApprovalEmit: input.onApprovalEmit,
       onEnableTrustWrite: input.onEnableTrustWrite

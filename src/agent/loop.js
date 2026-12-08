@@ -12,11 +12,12 @@ const { listAllTools, toOpenAiTools } = require('../tools/registry');
 const { resolveModelSlot } = require('../core/ai-settings');
 const memoryManager = require('../memory/manager');
 const skillManager = require('../skills/manager');
+const agentStore = require('./store');
 
 /**
  * 按确定性层次拼装小助手的 System Prompt（静态层在前利于 Prompt Caching，动态层在后）
  */
-function buildAgentSystemPrompt(agent, sessionSystemPrompt = '', workspaceDir = '') {
+function buildAgentSystemPrompt(agent, sessionSystemPrompt = '', workspaceDir = '', peerAgents = []) {
   const sections = [];
 
   if (agent?.soulMd && agent.soulMd.trim()) {
@@ -52,7 +53,10 @@ function buildAgentSystemPrompt(agent, sessionSystemPrompt = '', workspaceDir = 
   const wsHint = workspaceDir
     ? `\n当前已授权本地工作区目录：${workspaceDir}。你可以使用 ws_list / ws_read / ws_grep / ws_write / ws_edit / ws_exec 工具在该目录内开展文件分析、代码修改与命令执行工作（修改文件前请先用 ws_read 查看上下文，保持改动精准可控）。`
     : '';
-  sections.push(`=== 运行环境上下文 ===\n当前本地时间：${now.toLocaleString('zh-CN')}；操作系统：Windows；你可以按需调用已授权工具来查询真实信息。${wsHint}`);
+  const peerBlock = Array.isArray(peerAgents) && peerAgents.length > 0
+    ? `\n\n=== 可协作子助手名录（可通过 delegate_to_agent 工具委派专长子任务）===\n${peerAgents.map((p) => `- ID: \`${p.id}\` | 名称: ${p.avatar || '🤖'} ${p.name} | 专长: ${p.description || '通用协作'}`).join('\n')}\n使用原则：仅当任务明显属于某位子助手专长、或用户通过 @名称 明确指定时，再调用 \`delegate_to_agent\` 派发精炼子任务并汇总结果；普通简单问题请直接回答。`
+    : '';
+  sections.push(`=== 运行环境上下文 ===\n当前本地时间：${now.toLocaleString('zh-CN')}；操作系统：Windows；你可以按需调用已授权工具来查询真实信息。${wsHint}${peerBlock}`);
   return sections.join('\n\n');
 }
 
@@ -123,15 +127,26 @@ async function runAgentLoop(options, ctx) {
   }
 
   // 2. 收集该小助手被授权使用的全部工具（内置 1.0 联动 + 绑定工作区原语 + 自定义 + 已连接 MCP）
-  const allowedTools = listAllTools(ctx.bridge, {
+  const canDelegate = typeof ctx.delegateAgent === 'function' && (Number(ctx.depth) || 0) < (Number(ctx.maxDepth) || 2);
+  let allowedTools = listAllTools(ctx.bridge, {
     onlyEnabled: true,
     workspaceDir,
     enabledTools: agent?.enabledTools || ['*'],
     enabledMcpServers: agent?.enabledMcpServers || ['*']
   });
+  if (!canDelegate) {
+    allowedTools = allowedTools.filter((t) => t.name !== 'delegate_to_agent');
+  }
+  const allowedToolNames = new Set(allowedTools.map((t) => t.name));
   const openAiTools = targetModel?.isDemo ? [] : toOpenAiTools(allowedTools);
 
-  const systemPrompt = buildAgentSystemPrompt(agent, sessionSystemPrompt, workspaceDir);
+  // 收集可委派的同僚小助手（排除当前调用栈中已有助手，防环路提示）
+  const currentStack = Array.isArray(ctx.callStack) ? ctx.callStack : [agent?.id || 'default'];
+  const peerAgents = canDelegate && allowedToolNames.has('delegate_to_agent')
+    ? agentStore.listAgents().filter((a) => !currentStack.includes(a.id))
+    : [];
+
+  const systemPrompt = buildAgentSystemPrompt(agent, sessionSystemPrompt, workspaceDir, peerAgents);
   const maxSteps = Math.max(1, Math.min(20, Number(agent?.maxToolSteps) || 8));
   const effTemp = temperature !== undefined ? temperature : (agent?.temperature ?? 0.7);
 
@@ -237,6 +252,7 @@ async function runAgentLoop(options, ctx) {
       };
       toolTrace.push(traceItem);
       onToolEvent('tool.start', traceItem);
+      ctx.emitAgentState?.('working', `调用工具：${fnName}`);
 
       let toolOutputStr = '';
       try {
@@ -245,6 +261,8 @@ async function runAgentLoop(options, ctx) {
           {
             toolName: fnName,
             arguments: parsedArgs,
+            callId: tc.id,
+            allowedToolNames,
             agentId: agent?.id || 'default',
             workspaceDir,
             trustWriteInSession: currentTrustWrite,

@@ -206,6 +206,7 @@ function createLearningStudio({ dataDir, callAssistantJson, callVisionJson, http
 
     const { parsed, modelName, ms } = await callAssistantJson({
       actionLabel: `架构师精讲 · ${topic.title}`,
+      featureKey: 'learning_studio_text',
       systemPrompt,
       userText: `请为我深度精讲「${topic.title}」，偏重真实生产环境落地与架构取舍。`,
       temperature: 0.35
@@ -270,6 +271,7 @@ function createLearningStudio({ dataDir, callAssistantJson, callVisionJson, http
 
     const { parsed, modelName, ms } = await callAssistantJson({
       actionLabel: '系统设计评审',
+      featureKey: 'learning_studio_text',
       systemPrompt,
       userText,
       temperature: 0.4
@@ -340,6 +342,7 @@ function createLearningStudio({ dataDir, callAssistantJson, callVisionJson, http
 
     const { parsed, modelName, ms } = await callAssistantJson({
       actionLabel: `摄影精讲 · ${topic.title}`,
+      featureKey: 'learning_studio_text',
       systemPrompt,
       userText: `请精讲摄影知识「${topic.title}」。`,
       temperature: 0.4
@@ -381,6 +384,7 @@ function createLearningStudio({ dataDir, callAssistantJson, callVisionJson, http
 
     const { parsed, modelName, ms } = await callAssistantJson({
       actionLabel: '摄影场景参数建议',
+      featureKey: 'learning_studio_text',
       systemPrompt,
       userText: `拍摄场景：${cleanScene}\n使用器材：${gear}`,
       temperature: 0.35
@@ -510,6 +514,7 @@ function createLearningStudio({ dataDir, callAssistantJson, callVisionJson, http
 
     return callVisionJson({
       actionLabel: isUserOwnPhoto ? 'AI 摄影评片' : 'AI 大师摄影拉片解析',
+      featureKey: 'vision_photo_review',
       systemPrompt,
       userText,
       imageDataUrl,

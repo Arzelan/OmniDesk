@@ -34,7 +34,9 @@
       fallbackAiEs = es;
       [
         'system.connected', 'system.reload', 'system.settings_updated',
-        'run.start', 'run.end', 'run.error', 'media.job_updated',
+        'run.start', 'run.end', 'run.error',
+        'agent.state', 'delegation.start', 'delegation.tool', 'delegation.end', 'node.approval_required',
+        'media.job_updated',
         'inbox.new', 'inbox.updated', 'workflow.run_start',
         'workflow.step_start', 'workflow.step_end', 'workflow.run_end'
       ].forEach((evName) => {
