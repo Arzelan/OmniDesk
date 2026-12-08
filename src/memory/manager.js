@@ -775,7 +775,73 @@ function buildAgentMemoryPrompt(agentId) {
   return sections.join('\n\n');
 }
 
-/* ==================== 长期记忆草案审核队列 ==================== */
+/* ==================== 长期记忆草案审核队列（含语义防重与一键清理） ==================== */
+function normalizeTextForDedupe(text) {
+  return String(text || '')
+    .toLowerCase()
+    .replace(/^\s*[-*]\s*\[\d{4}-\d{2}-\d{2}\]\s*/g, '')
+    .replace(/[`*_#>\[\]()（）【】：:，,。.！!？?；;'"“”‘’\-—\s]+/g, '')
+    .trim();
+}
+
+function buildCharBigrams(normStr) {
+  const set = new Set();
+  if (!normStr) return set;
+  if (normStr.length <= 2) {
+    set.add(normStr);
+    return set;
+  }
+  for (let i = 0; i < normStr.length - 1; i++) {
+    set.add(normStr.slice(i, i + 2));
+  }
+  return set;
+}
+
+/**
+ * 计算两段中英文文本的相似度（归一化包含判定 + Bigram Jaccard 系数）
+ */
+function computeTextSimilarity(a, b) {
+  const na = normalizeTextForDedupe(a);
+  const nb = normalizeTextForDedupe(b);
+  if (!na || !nb) return 0;
+  if (na === nb) return 1;
+  const shorter = na.length <= nb.length ? na : nb;
+  const longer = na.length <= nb.length ? nb : na;
+  if (shorter.length >= 10 && longer.includes(shorter)) {
+    return 0.92;
+  }
+  const sa = buildCharBigrams(na);
+  const sb = buildCharBigrams(nb);
+  let inter = 0;
+  for (const g of sa) {
+    if (sb.has(g)) inter++;
+  }
+  const union = sa.size + sb.size - inter;
+  return union > 0 ? inter / union : 0;
+}
+
+function extractMemoryLines(mdText) {
+  return String(mdText || '')
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter((l) => l.length >= 6 && !l.startsWith('#') && !l.startsWith('>'));
+}
+
+function isDuplicateMemoryContent(cleanText, existingMemoryMd, existingDrafts = []) {
+  const memLines = extractMemoryLines(existingMemoryMd);
+  for (const line of memLines) {
+    if (computeTextSimilarity(cleanText, line) >= 0.62) {
+      return { duplicate: true, where: 'memory', matched: line };
+    }
+  }
+  for (const d of existingDrafts) {
+    if (computeTextSimilarity(cleanText, d.content || '') >= 0.62) {
+      return { duplicate: true, where: 'draft', matched: d.content };
+    }
+  }
+  return { duplicate: false };
+}
+
 function listMemoryDrafts(agentId) {
   const p = ensureAgentMemoryDirs(agentId);
   const list = readJsonSafe(p.draftsFile, []);
@@ -789,14 +855,26 @@ function proposeLongTermMemory(agentId, content, reason = '', source = 'agent', 
   const cleanText = String(content || '').trim();
   if (!cleanText) throw new Error('记忆内容不能为空');
 
+  const curMemoryMd = readLongTermMemory(p.agentId);
+  const drafts = listMemoryDrafts(p.agentId);
+  const dup = isDuplicateMemoryContent(cleanText, curMemoryMd, drafts);
+  if (dup.duplicate) {
+    return {
+      status: 'duplicate',
+      skipped: true,
+      where: dup.where,
+      message: dup.where === 'memory'
+        ? '长期记忆中已存在相似条目，已自动去重跳过'
+        : '待审核队列中已存在相似草案，已自动去重跳过'
+    };
+  }
+
   if (mode === 'auto') {
-    const cur = readLongTermMemory(p.agentId);
-    const merged = `${cur.trimEnd()}\n\n- [${getLocalDateStr(0)}] ${cleanText}\n`;
+    const merged = `${curMemoryMd.trimEnd()}\n\n- [${getLocalDateStr(0)}] ${cleanText}\n`;
     writeLongTermMemory(p.agentId, merged, bridge);
     return { status: 'applied', mode: 'auto', message: '已自动写入 MEMORY.md' };
   }
 
-  const drafts = listMemoryDrafts(p.agentId);
   const draft = {
     id: 'mdft-' + Date.now().toString(36) + '-' + crypto.randomBytes(2).toString('hex'),
     agentId: p.agentId,
@@ -808,6 +886,36 @@ function proposeLongTermMemory(agentId, content, reason = '', source = 'agent', 
   drafts.unshift(draft);
   writeJsonAtomic(p.draftsFile, drafts);
   return { status: 'draft', mode: 'draft', draft, message: '已生成长期记忆草案，待用户在「记忆 & Skill」中一键批准' };
+}
+
+/**
+ * 清理指定小助手的存量重复长期记忆草案（剔除与 MEMORY.md 重复或队列内部雷同的旧条目）
+ */
+function dedupeMemoryDrafts(agentId) {
+  const p = ensureAgentMemoryDirs(agentId);
+  const curMemoryMd = readLongTermMemory(p.agentId);
+  const drafts = listMemoryDrafts(p.agentId);
+  const kept = [];
+  let removed = 0;
+
+  for (const d of drafts) {
+    const text = String(d?.content || '').trim();
+    if (!text) {
+      removed++;
+      continue;
+    }
+    const dup = isDuplicateMemoryContent(text, curMemoryMd, kept);
+    if (dup.duplicate) {
+      removed++;
+      continue;
+    }
+    kept.push(d);
+  }
+
+  if (removed > 0) {
+    writeJsonAtomic(p.draftsFile, kept);
+  }
+  return { ok: true, before: drafts.length, after: kept.length, removed };
 }
 
 function approveMemoryDraft(agentId, draftId, bridge = null) {
@@ -976,6 +1084,7 @@ module.exports = {
   buildAgentMemoryPrompt,
   listMemoryDrafts,
   proposeLongTermMemory,
+  dedupeMemoryDrafts,
   approveMemoryDraft,
   rejectMemoryDraft,
   rebuildMemoryIndex

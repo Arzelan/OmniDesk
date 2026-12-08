@@ -241,6 +241,14 @@ function createAiRouter(bridge) {
       }), true;
     }
 
+    const memDedupeMatch = pathname.match(/^\/api\/ai\/memory\/agent\/([^/]+)\/drafts\/dedupe$/);
+    if (req.method === 'POST' && memDedupeMatch) {
+      const aid = decodeURIComponent(memDedupeMatch[1]);
+      const result = memoryManager.dedupeMemoryDrafts(aid);
+      bridge.writeAppLog('INFO', 'AI_MEMORY', `清理重复长期记忆草案 (${aid})`, result);
+      return sendJson(res, 200, result), true;
+    }
+
     /* ==================== 1.6 Skill 管理（SKILL.md / 草案批准 / 审计回滚） ==================== */
     if (req.method === 'GET' && pathname === '/api/ai/skills') {
       const status = urlObj.searchParams.get('status') || '';
@@ -252,6 +260,12 @@ function createAiRouter(bridge) {
       const saved = skillManager.saveSkill(body || {}, { reason: body?.reason || '网页端保存' });
       bridge.writeAppLog('INFO', 'AI_SKILL', `保存 Skill: ${saved.slug}`, { status: saved.status });
       return sendJson(res, 200, { ok: true, skill: saved }), true;
+    }
+
+    if (req.method === 'POST' && pathname === '/api/ai/skills/dedupe') {
+      const result = skillManager.dedupeSkills();
+      bridge.writeAppLog('INFO', 'AI_SKILL', '一键清理重复 Skill', result);
+      return sendJson(res, 200, result), true;
     }
 
     if (req.method === 'GET' && pathname === '/api/ai/skills/ledger') {

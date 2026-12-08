@@ -210,21 +210,92 @@ function saveSkill(payload = {}, options = {}) {
   return getSkillBySlug(slug);
 }
 
+/* ==================== Skill 语义防重与存量清理 ==================== */
+function normalizeSkillText(text) {
+  return String(text || '')
+    .toLowerCase()
+    .replace(/[`*_#>\[\]()（）【】：:，,。.！!？?；;'"“”‘’\-—_\s]+/g, '')
+    .trim();
+}
+
+function skillBigramSim(a, b) {
+  const na = normalizeSkillText(a);
+  const nb = normalizeSkillText(b);
+  if (!na || !nb) return 0;
+  if (na === nb) return 1;
+  const shorter = na.length <= nb.length ? na : nb;
+  const longer = na.length <= nb.length ? nb : na;
+  if (shorter.length >= 8 && longer.includes(shorter)) return 0.9;
+  const mk = (s) => {
+    const set = new Set();
+    for (let i = 0; i < Math.max(1, s.length - 1); i++) set.add(s.slice(i, i + 2));
+    return set;
+  };
+  const sa = mk(na);
+  const sb = mk(nb);
+  let inter = 0;
+  for (const g of sa) if (sb.has(g)) inter++;
+  const union = sa.size + sb.size - inter;
+  return union > 0 ? inter / union : 0;
+}
+
+function slugTokenSim(slugA, slugB) {
+  const ta = new Set(String(slugA || '').toLowerCase().split(/[-_]+/).filter((x) => x.length >= 2));
+  const tb = new Set(String(slugB || '').toLowerCase().split(/[-_]+/).filter((x) => x.length >= 2));
+  if (!ta.size || !tb.size) return 0;
+  let inter = 0;
+  for (const t of ta) if (tb.has(t)) inter++;
+  const union = ta.size + tb.size - inter;
+  return union > 0 ? inter / union : 0;
+}
+
+function isSkillSimilar(cand, other) {
+  if (!cand || !other) return false;
+  if (cand.slug && other.slug && cand.slug === other.slug) return true;
+  if (slugTokenSim(cand.slug, other.slug) >= 0.6) return true;
+  if (skillBigramSim(cand.name, other.name) >= 0.62) return true;
+  if (skillBigramSim(cand.description, other.description) >= 0.58) return true;
+  const bodyA = String(cand.body || cand.content || '').slice(0, 500);
+  const bodyB = String(other.body || other.content || '').slice(0, 500);
+  if (bodyA.length >= 40 && bodyB.length >= 40 && skillBigramSim(bodyA, bodyB) >= 0.65) return true;
+  return false;
+}
+
 /**
- * 供 AI 助手或后台反思提炼经验沉淀为 Skill（遵循半自动草案审核流）
+ * 供 AI 助手或后台反思提炼经验沉淀为 Skill（遵循半自动草案审核流 + 自动防重）
  */
 function proposeSkill(payload = {}, reason = '', source = 'agent') {
   const settings = readAiSettings();
   const mode = settings.skills?.approvalMode || 'draft';
   const status = mode === 'auto' ? 'active' : 'draft';
+  const slug = sanitizeSlug(payload.slug || payload.name);
+  const cand = {
+    slug,
+    name: payload.name || slug,
+    description: payload.description || '由 AI 经验总结生成的 Skill',
+    body: payload.body || payload.content || ''
+  };
+
+  const existing = listSkills({ includeDrafts: true });
+  const dup = existing.find((s) => isSkillSimilar(cand, s));
+  if (dup) {
+    return {
+      status: 'duplicate',
+      skipped: true,
+      duplicateOf: dup.slug,
+      skill: dup,
+      message: `技能库中已存在相似 Skill [${dup.slug}]（${dup.name}），已自动去重跳过`
+    };
+  }
+
   const saved = saveSkill(
     {
-      slug: payload.slug || payload.name,
-      name: payload.name || payload.slug,
-      description: payload.description || '由 AI 经验总结生成的 Skill',
+      slug: cand.slug,
+      name: cand.name,
+      description: cand.description,
       scope: payload.scope || 'global',
       status,
-      body: payload.body || payload.content || ''
+      body: cand.body
     },
     { action: 'propose', reason: reason || 'AI 自主经验总结', source }
   );
@@ -234,6 +305,44 @@ function proposeSkill(payload = {}, reason = '', source = 'agent') {
     message: status === 'active'
       ? `Skill [${saved.slug}] 已自动生效并记录审计账本`
       : `Skill 草案 [${saved.slug}] 已生成，待用户在「记忆 & Skill」中一键批准生效`
+  };
+}
+
+/**
+ * 一键清理存量重复 Skill（优先保留已生效 active，同状态保留正文更详尽/更新的一条）
+ */
+function dedupeSkills() {
+  const all = listSkills({ includeDrafts: true });
+  // 排序优先级：active 在前，其次按正文长度与更新时间降序
+  const sorted = [...all].sort((a, b) => {
+    const sa = a.status === 'active' ? 1 : 0;
+    const sb = b.status === 'active' ? 1 : 0;
+    if (sa !== sb) return sb - sa;
+    const la = String(a.body || '').length;
+    const lb = String(b.body || '').length;
+    if (Math.abs(la - lb) > 60) return lb - la;
+    return (b.updatedAt || 0) - (a.updatedAt || 0);
+  });
+
+  const kept = [];
+  const removedSlugs = [];
+  for (const sk of sorted) {
+    const dup = kept.find((k) => isSkillSimilar(sk, k));
+    if (dup) {
+      try {
+        deleteSkill(sk.slug);
+        removedSlugs.push(sk.slug);
+      } catch (_) {}
+    } else {
+      kept.push(sk);
+    }
+  }
+  return {
+    ok: true,
+    before: all.length,
+    after: kept.length,
+    removed: removedSlugs.length,
+    removedSlugs
   };
 }
 
@@ -315,6 +424,7 @@ module.exports = {
   getSkillBySlug,
   saveSkill,
   proposeSkill,
+  dedupeSkills,
   approveSkillDraft,
   rollbackSkillByLedgerEntry,
   deleteSkill,

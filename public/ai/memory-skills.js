@@ -429,6 +429,29 @@ export function createMemorySkillsModule({ getAgents, onGotoSlots, onOpenSession
 
     $('#btn-mem-goto-slots')?.addEventListener('click', () => onGotoSlots?.());
     $('#btn-mem-save-strategy')?.addEventListener('click', saveSearchStrategy);
+    // 勾选混合检索 / 自动向量化 / Rerank 开关或调整阈值时，立即自动持久化，避免漏点保存导致刷新丢失
+    ['#mem-enable-vector', '#mem-auto-embed', '#mem-enable-rerank', '#mem-rerank-min-score'].forEach((sel) => {
+      $(sel)?.addEventListener('change', () => saveSearchStrategy());
+    });
+    $('#btn-mem-dedupe-drafts')?.addEventListener('click', async () => {
+      const aid = $('#mem-agent-select')?.value || 'default';
+      try {
+        const res = await fetchJson(`/api/ai/memory/agent/${encodeURIComponent(aid)}/drafts/dedupe`, { method: 'POST' });
+        showToast(res.removed > 0 ? `🧹 已清理 ${res.removed} 条重复记忆草案（剩余 ${res.after} 条）` : '当前没有重复的记忆草案');
+        await loadAgentMemory(aid);
+      } catch (err) {
+        showToast(`去重失败: ${err.message}`);
+      }
+    });
+    $('#btn-dedupe-skills')?.addEventListener('click', async () => {
+      try {
+        const res = await fetchJson('/api/ai/skills/dedupe', { method: 'POST' });
+        showToast(res.removed > 0 ? `🧹 已清理 ${res.removed} 个重复 Skill（剩余 ${res.after} 个）` : '当前技能库没有重复 Skill');
+        await loadSkills();
+      } catch (err) {
+        showToast(`去重失败: ${err.message}`);
+      }
+    });
     $('#btn-mem-vec-incremental')?.addEventListener('click', () => runVectorize('incremental'));
     $('#btn-mem-vec-full')?.addEventListener('click', () => runVectorize('full'));
     $('#mem-search-results')?.addEventListener('click', (e) => {

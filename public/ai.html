@@ -452,7 +452,10 @@
           </div>
 
           <div id="mem-drafts-box" class="hidden" style="margin-bottom:12px; padding:12px; border-radius:10px; border:1px solid var(--warning); background:rgba(217,119,6,0.08);">
-            <div class="text-xs fw-600" style="margin-bottom:8px; color:var(--warning);">✨ 待审核的长期记忆草案（由 AI 提炼，批准后合并入 MEMORY.md）</div>
+            <div class="row-between" style="margin-bottom:8px; gap:8px; flex-wrap:wrap;">
+              <div class="text-xs fw-600" style="color:var(--warning);">✨ 待审核的长期记忆草案（由 AI 提炼，已开启语义防重，批准后合并入 MEMORY.md）</div>
+              <button type="button" class="btn btn-outline btn-xs" id="btn-mem-dedupe-drafts" title="自动清理与 MEMORY.md 或队列内重复的旧草案">🧹 一键去重</button>
+            </div>
             <div id="mem-drafts-list" class="col" style="gap:8px;"></div>
           </div>
 
@@ -489,7 +492,10 @@
               <h2 class="ai-card-title">Skill 技能库（渐进式披露 · SKILL.md）</h2>
               <div class="ai-card-sub">System Prompt 仅注入 Skill 简介，小助手按需调用 <code>skill_view</code> 加载全文，亦可通过 <code>skill_propose</code> 沉淀经验。</div>
             </div>
-            <button type="button" class="btn btn-primary btn-xs" id="btn-new-skill">+ 新建 Skill</button>
+            <div class="row" style="gap:6px;">
+              <button type="button" class="btn btn-outline btn-xs" id="btn-dedupe-skills" title="自动识别并清理名称/描述/内容高度重复的冗余 Skill（优先保留已生效版本）">🧹 清理重复</button>
+              <button type="button" class="btn btn-primary btn-xs" id="btn-new-skill">+ 新建 Skill</button>
+            </div>
           </div>
 
           <div id="skill-editor-card" class="slot-item hidden" style="margin-bottom:12px; gap:8px;">
@@ -648,177 +654,101 @@
         </div>
       </section>
 
-      <!-- ==================== 视图 8：3.0 声明式工作流与快捷指令卡片编排 ==================== -->
+      <!-- ==================== 视图 8：3.0 自动化工作流（流程图 + 右侧配置抽屉 + 场景向导） ==================== -->
       <section class="ai-view" data-view="workflows" data-active="false">
-        <!-- 顶部 AI 对话生成工作流横幅 -->
-        <div class="ai-card wf-ai-banner">
-          <div class="row-between" style="gap:10px; flex-wrap:wrap; margin-bottom:8px;">
-            <div>
-              <h2 class="ai-card-title" style="display:flex; align-items:center; gap:8px;">
-                ⚡ OmniDesk 3.0 声明式工作流引擎
-                <span class="wf-preview-badge">快捷指令卡片流</span>
-              </h2>
-              <div class="ai-card-sub">确定性流水线编排 + 内嵌 2.0 小助手 + 反向暴露为 Agent 工具。输入一句话，直接让 AI 帮你生成或修改工作流。</div>
+        <!-- 顶部精简操作条 -->
+        <div class="ai-card wf-topbar-card">
+          <div class="row-between" style="gap:10px; flex-wrap:wrap;">
+            <div class="row" style="gap:10px; align-items:center; min-width:0;">
+              <strong style="font-size:15px; white-space:nowrap;">⚡ 3.0 自动化工作流</strong>
+              <span class="wf-preview-badge">所见即所得流程图</span>
+              <span class="text-xs text-muted truncate">点左侧挑流程，点中间任意卡片在右侧填人话配置，不会写公式也能 10 秒上手。</span>
             </div>
-            <div class="row" style="gap:6px;">
-              <button type="button" class="btn btn-outline btn-xs" id="btn-wf-tour" title="手把手学习如何编排与试跑 3.0 卡片式工作流">📖 玩法引导</button>
-              <button type="button" class="btn btn-outline btn-xs" id="btn-wf-new">+ 新建空白</button>
-              <button type="button" class="btn btn-outline btn-xs" id="btn-wf-refresh">🔄 刷新</button>
+            <div class="row" style="gap:6px; flex-shrink:0;">
+              <button type="button" class="btn btn-primary btn-xs" id="btn-wf-open-wizard">✨ + 新建 / 选模板</button>
+              <button type="button" class="btn btn-outline btn-xs" id="btn-wf-tour" title="重新查看 3.0 工作流新手教学">📖 玩法引导</button>
+              <button type="button" class="btn btn-outline btn-xs" id="btn-wf-refresh" title="刷新工作流列表">🔄</button>
             </div>
-          </div>
-          <div class="row" style="gap:8px; flex-wrap:wrap;">
-            <input id="wf-ai-prompt" type="text" placeholder="例如：每天早上 8 点查询待办提醒和近期随手记，由 AI 汇总成三点行动建议并推送到收件箱..." style="flex:1; min-width:260px;" />
-            <button type="button" class="btn btn-primary btn-xs" id="btn-wf-ai-gen">✨ AI 生成新工作流</button>
-            <button type="button" class="btn btn-secondary btn-xs" id="btn-wf-ai-modify" title="基于当前正在编辑的工作流，按上方指令让 AI 调整">🪄 AI 改写当前流程</button>
           </div>
         </div>
 
-        <!-- 主体工作区：左侧目录 + 中央卡片流编排 + 下方/右侧试运行瀑布流 -->
-        <div class="wf-layout">
+        <!-- 三栏现代自动化 Studio：左栏列表 + 中栏精简流程图 + 右栏配置/试跑抽屉 -->
+        <div class="wf-studio-layout">
           <!-- 左栏：工作流目录 -->
-          <div class="ai-card wf-sidebar">
+          <div class="ai-card wf-studio-sidebar">
             <div class="row-between" style="margin-bottom:8px;">
-              <strong class="text-sm">工作流列表</strong>
+              <strong class="text-xs text-muted">我的工作流</strong>
               <span id="wf-count-badge" class="text-xs text-muted">0 条</span>
             </div>
-            <div id="wf-list" class="col" style="gap:6px; overflow-y:auto; max-height:calc(100vh - 280px);">
+            <div id="wf-list" class="col" style="gap:6px; overflow-y:auto; flex:1; min-height:0;">
               <div class="text-xs text-muted" style="padding:16px; text-align:center;">正在加载工作流...</div>
             </div>
           </div>
 
-          <!-- 右侧主编排区 -->
-          <div class="wf-main col" style="gap:12px; min-width:0;">
-            <div id="wf-empty-state" class="ai-card" style="padding:40px 20px; text-align:center;">
-              <div style="font-size:32px; margin-bottom:8px;">⚡</div>
-              <div class="fw-600" style="margin-bottom:6px;">选择左侧一条工作流开始编排，或在上方用 AI 一句话生成</div>
-              <div class="text-xs text-muted">所有工作流均以标准 JSON 保存在本地 <code>data/ai/workflows/</code>，支持手动、Cron 定时、Webhook 及 2.0 小助手调用。</div>
+          <!-- 中栏：居中精简流程图画布 -->
+          <div class="ai-card wf-studio-canvas-card">
+            <div id="wf-empty-state" style="padding:56px 20px; text-align:center;">
+              <div style="font-size:38px; margin-bottom:10px;">⚡</div>
+              <div class="fw-600" style="font-size:15px; margin-bottom:6px;">还没有选中工作流</div>
+              <div class="text-xs text-muted" style="margin-bottom:16px;">点击左侧任意流程查看，或点下方按钮从场景模板 / 3 步向导快速创建。</div>
+              <button type="button" class="btn btn-primary btn-xs" id="btn-wf-empty-wizard">✨ 打开模板广场 & 创建向导</button>
             </div>
 
-            <div id="wf-editor-wrap" class="col hidden" style="gap:12px;">
-              <!-- 1. 元数据与触发器卡片 -->
-              <div class="ai-card">
-                <div class="row-between" style="gap:10px; flex-wrap:wrap; margin-bottom:10px;">
-                  <div class="row" style="gap:8px; flex:1; min-width:240px;">
-                    <input id="wf-icon" type="text" value="⚡" style="width:46px; text-align:center; font-size:16px; padding:4px;" title="工作流图标 Emoji" />
-                    <input id="wf-name" type="text" placeholder="工作流名称" style="flex:1; font-weight:600; font-size:15px;" />
-                  </div>
-                  <div class="row" style="gap:8px; flex-wrap:wrap;">
-                    <label class="row text-xs" style="gap:4px; cursor:pointer;" title="停用后不会响应 Cron 定时、Webhook 或 Agent 工具调用">
-                      <input id="wf-enabled" type="checkbox" checked /> 启用
-                    </label>
-                    <label class="row text-xs" style="gap:4px; cursor:pointer;" title="开启后，所有 2.0 小助手在对话中可直接把此工作流当作工具调用">
-                      <input id="wf-expose-tool" type="checkbox" /> 暴露为 Agent 工具
-                    </label>
-                    <button type="button" class="btn btn-primary btn-xs" id="btn-wf-save">💾 保存工作流</button>
-                    <button type="button" class="btn btn-outline btn-xs" id="btn-wf-delete" style="color:var(--error);">🗑 删除</button>
+            <div id="wf-canvas-wrap" class="wf-canvas-wrap hidden">
+              <!-- 画布顶部标题与主操作条 -->
+              <div class="wf-canvas-header">
+                <div class="row" style="gap:8px; min-width:0; flex:1;">
+                  <span id="wf-header-icon" style="font-size:18px;">⚡</span>
+                  <div style="min-width:0;">
+                    <div id="wf-header-name" class="fw-600 truncate" style="font-size:14.5px;">工作流名称</div>
+                    <div id="wf-header-sub" class="text-xs text-muted truncate">点击下方任意节点卡片即可在右侧修改配置</div>
                   </div>
                 </div>
-
-                <div style="margin-bottom:10px;">
-                  <input id="wf-desc" type="text" placeholder="一句话说明此工作流的用途（同时也是 2.0 Agent 调用时的工具描述）..." style="width:100%; font-size:12px;" />
-                </div>
-
-                <!-- 触发器配置条 -->
-                <div class="wf-meta-grid">
-                  <div class="wf-meta-box">
-                    <div class="text-xs fw-600" style="margin-bottom:6px;">⏱ 触发方式</div>
-                    <div class="row" style="gap:6px; flex-wrap:wrap;">
-                      <select id="wf-trigger-type" style="width:auto; font-size:12px;">
-                        <option value="manual">手动 / Agent 调用</option>
-                        <option value="cron">Cron 定时自动执行</option>
-                        <option value="webhook">Webhook HTTP 触发</option>
-                      </select>
-                      <div id="wf-cron-box" class="row hidden" style="gap:6px; flex:1; min-width:180px;">
-                        <input id="wf-trigger-cron" type="text" class="mono" placeholder="0 8 * * *" style="width:120px; font-size:12px;" title="5位 Cron：分 时 日 月 周" />
-                        <select id="wf-cron-preset" style="width:auto; font-size:11px;">
-                          <option value="">常用预设...</option>
-                          <option value="0 8 * * *">每天 08:00</option>
-                          <option value="0 9 * * 1-5">工作日 09:00</option>
-                          <option value="0 20 * * 5">每周五 20:00</option>
-                          <option value="*/30 * * * *">每 30 分钟</option>
-                        </select>
-                      </div>
-                      <div id="wf-webhook-box" class="row hidden" style="gap:6px; flex:1; min-width:200px;">
-                        <input id="wf-webhook-url" type="text" class="mono" readonly style="flex:1; font-size:11px;" />
-                        <button type="button" class="btn btn-outline btn-xs" id="btn-wf-copy-webhook">复制</button>
-                      </div>
-                    </div>
-                  </div>
-
-                  <div class="wf-meta-box">
-                    <div class="row-between" style="margin-bottom:6px;">
-                      <span class="text-xs fw-600">📥 输入参数定义（供 <code>{{input.key}}</code> 引用）</span>
-                      <button type="button" class="btn btn-outline btn-xs" id="btn-wf-add-input">+ 添加参数</button>
-                    </div>
-                    <div id="wf-inputs-editor" class="col" style="gap:4px;"></div>
-                  </div>
+                <div class="row" style="gap:6px; flex-shrink:0; flex-wrap:wrap;">
+                  <label class="row text-xs" style="gap:4px; cursor:pointer;" title="开启后才会响应定时、Webhook 或小助手工具调用">
+                    <input id="wf-enabled" type="checkbox" checked /> 启用
+                  </label>
+                  <button type="button" class="btn btn-primary btn-xs" id="btn-wf-run">▶ 试跑</button>
+                  <button type="button" class="btn btn-outline btn-xs hidden" id="btn-wf-abort" style="color:var(--error); border-color:var(--error);">⏹ 停止</button>
+                  <button type="button" class="btn btn-secondary btn-xs" id="btn-wf-save">💾 保存</button>
+                  <button type="button" class="btn btn-outline btn-xs" id="btn-wf-ai-quick-mod" title="用一句话让 AI 帮我修改当前工作流">🪄 AI 改写</button>
+                  <button type="button" class="btn btn-outline btn-xs" id="btn-wf-delete" style="color:var(--error);" title="删除此工作流">🗑</button>
                 </div>
               </div>
 
-              <!-- 2. 变量胶囊快捷条 + 积木卡片流编辑器 -->
-              <div class="ai-card">
-                <div class="row-between" style="margin-bottom:8px; flex-wrap:wrap; gap:6px;">
-                  <div>
-                    <h3 class="ai-card-title" style="font-size:14px;">🧱 流程积木编排（自上而下顺序执行）</h3>
-                    <div class="text-xs text-muted">点击下方任意变量胶囊可直接插入到当前光标处（或复制到剪贴板）；支持卡片上移/下移与条件分支嵌套。</div>
-                  </div>
-                  <span id="wf-tool-name-hint" class="text-xs mono text-muted"></span>
-                </div>
-
-                <!-- 可用变量胶囊栏 -->
-                <div id="wf-var-pills" class="wf-var-pills" style="margin-bottom:12px;"></div>
-
-                <!-- 积木卡片流容器 -->
-                <div id="wf-steps-container" class="wf-steps-container"></div>
-
-                <!-- 底部添加积木工具栏 -->
-                <div class="wf-add-bar">
-                  <span class="text-xs text-muted fw-600">+ 添加积木步骤：</span>
-                  <button type="button" class="btn btn-outline btn-xs" data-add-step="tool">🔧 工具 / MCP</button>
-                  <button type="button" class="btn btn-outline btn-xs" data-add-step="llm">🤖 大模型推理</button>
-                  <button type="button" class="btn btn-outline btn-xs" data-add-step="agent">🧠 2.0 小助手</button>
-                  <button type="button" class="btn btn-outline btn-xs" data-add-step="condition">🔀 条件分支</button>
-                  <button type="button" class="btn btn-outline btn-xs" data-add-step="http">🌐 HTTP 请求</button>
-                  <button type="button" class="btn btn-outline btn-xs" data-add-step="template">🧩 模板转换</button>
-                  <button type="button" class="btn btn-outline btn-xs" data-add-step="notify">📬 推送收件箱</button>
-                  <button type="button" class="btn btn-outline btn-xs" data-add-step="email">📧 推送提醒邮箱</button>
-                </div>
+              <!-- 居中竖向精简流程图区域 -->
+              <div class="wf-flow-stage" id="wf-flow-stage">
+                <div id="wf-flow-nodes" class="wf-flow-column"></div>
               </div>
+            </div>
+          </div>
 
-              <!-- 3. 试运行与执行瀑布流检视面板 -->
-              <div class="ai-card">
-                <div class="row-between" style="margin-bottom:10px; flex-wrap:wrap; gap:8px;">
-                  <div>
-                    <h3 class="ai-card-title" style="font-size:14px;">▶ 试运行 & 步骤执行瀑布流</h3>
-                    <div class="text-xs text-muted">直接基于当前画布草稿试跑（无需先保存也可测试），每一步输入输出与耗时均写入本地 SQLite。</div>
-                  </div>
-                  <div class="row" style="gap:6px;">
-                    <button type="button" class="btn btn-primary btn-xs" id="btn-wf-run">▶ 立即试跑</button>
-                    <button type="button" class="btn btn-outline btn-xs hidden" id="btn-wf-abort" style="color:var(--error); border-color:var(--error);">⏹ 中止运行</button>
-                  </div>
-                </div>
+          <!-- 右栏：属性配置 & 试跑瀑布流双 Tab 抽屉 -->
+          <div class="ai-card wf-studio-drawer" id="wf-studio-drawer">
+            <div class="wf-drawer-tabs">
+              <button type="button" class="wf-drawer-tab" data-drawer-tab="config" data-active="true">⚙ 节点配置</button>
+              <button type="button" class="wf-drawer-tab" data-drawer-tab="runs" data-active="false">📊 试跑与历史</button>
+            </div>
 
-                <!-- 动态试跑输入表单 -->
-                <div id="wf-run-inputs-form" class="wf-run-inputs-grid" style="margin-bottom:10px;"></div>
+            <!-- Tab 1：当前选中节点的人话属性表单 -->
+            <div id="wf-drawer-config" class="wf-drawer-body">
+              <div class="text-xs text-muted" style="padding:28px 12px; text-align:center;">
+                点击中间流程图中的<strong>触发起点</strong>或任意<strong>步骤卡片</strong>，在这里轻松编辑配置。
+              </div>
+            </div>
 
-                <!-- 左右分栏：近期历史记录 + 选中 Run 的步骤瀑布流 -->
-                <div class="wf-runs-grid">
-                  <div class="wf-runs-list-wrap">
-                    <div class="text-xs fw-600 text-muted" style="margin-bottom:6px;">执行历史</div>
-                    <div id="wf-runs-list" class="col" style="gap:5px; max-height:320px; overflow-y:auto;">
-                      <div class="text-xs text-muted" style="padding:12px; text-align:center;">暂无执行记录</div>
-                    </div>
-                  </div>
-                  <div class="wf-run-detail-wrap">
-                    <div class="row-between" style="margin-bottom:6px;">
-                      <span class="text-xs fw-600 text-muted">步骤轨迹瀑布流</span>
-                      <span id="wf-run-summary" class="text-xs text-muted"></span>
-                    </div>
-                    <div id="wf-run-waterfall" class="col" style="gap:6px; max-height:320px; overflow-y:auto;">
-                      <div class="text-xs text-muted" style="padding:18px; text-align:center;">点击「▶ 立即试跑」或左侧历史记录查看完整步骤输入输出。</div>
-                    </div>
-                  </div>
-                </div>
+            <!-- Tab 2：试跑输入与步骤瀑布流 -->
+            <div id="wf-drawer-runs" class="wf-drawer-body hidden">
+              <div id="wf-run-inputs-form" class="col" style="gap:8px; margin-bottom:10px;"></div>
+              <div class="row-between" style="margin-bottom:8px;">
+                <span class="text-xs fw-600 text-muted">最近执行记录</span>
+                <span id="wf-run-summary" class="text-xs text-muted"></span>
+              </div>
+              <div id="wf-runs-list" class="wf-runs-pills" style="margin-bottom:10px;">
+                <div class="text-xs text-muted">暂无执行记录</div>
+              </div>
+              <div id="wf-run-waterfall" class="col" style="gap:6px;">
+                <div class="text-xs text-muted" style="padding:18px; text-align:center;">点击上方「▶ 试跑」即可查看每一步的真实输入输出与耗时。</div>
               </div>
             </div>
           </div>
@@ -869,6 +799,98 @@
         </div>
       </div>
     </aside>
+  </div>
+
+  <!-- ==================== 3.0 工作流零门槛新建向导（场景模板 / 3步填空 / AI生成） ==================== -->
+  <div id="ai-wf-wizard-modal" class="ai-modal-backdrop hidden">
+    <div class="ai-modal-card" style="max-width:740px; max-height:86vh; display:flex; flex-direction:column;">
+      <div class="ai-card-header" style="margin-bottom:10px; flex-shrink:0;">
+        <div>
+          <h3 class="ai-card-title">✨ 快速创建自动化工作流</h3>
+          <div class="ai-card-sub">挑一个现成场景、填三句话、或直接让 AI 帮你生成，无需手写代码或公式。</div>
+        </div>
+        <button type="button" class="btn btn-outline btn-xs" id="btn-wf-wizard-close">关闭</button>
+      </div>
+
+      <div class="wf-drawer-tabs" id="wf-wizard-tabs" style="margin-bottom:12px; flex-shrink:0;">
+        <button type="button" class="wf-drawer-tab" data-wiz-tab="templates" data-active="true">📦 场景模板广场</button>
+        <button type="button" class="wf-drawer-tab" data-wiz-tab="guided" data-active="false">🪄 3 步填空建流程</button>
+        <button type="button" class="wf-drawer-tab" data-wiz-tab="ai" data-active="false">🤖 AI 一句话生成</button>
+      </div>
+
+      <div style="overflow-y:auto; flex:1; min-height:0;">
+        <!-- Tab 1: 场景模板广场 -->
+        <div id="wf-wiz-pane-templates" class="wf-tpl-grid"></div>
+
+        <!-- Tab 2: 3 步填空建流程 -->
+        <div id="wf-wiz-pane-guided" class="col hidden" style="gap:12px;">
+          <div class="wf-meta-box">
+            <div class="text-xs fw-600" style="margin-bottom:6px;">第 1 步：给它起个名字 & 什么时候自动跑？</div>
+            <div class="row" style="gap:8px; flex-wrap:wrap;">
+              <input id="wiz-name" type="text" placeholder="例如：每日工作晨报" style="flex:1; min-width:180px;" />
+              <select id="wiz-schedule" style="width:auto;">
+                <option value="manual">仅手动 / 聊天时调用</option>
+                <option value="0 8 * * *">每天早上 08:00</option>
+                <option value="0 9 * * 1-5">每个工作日 09:00</option>
+                <option value="0 18 * * 5">每周五 18:00（周报）</option>
+                <option value="0 21 * * *">每天晚上 21:00（复盘）</option>
+              </select>
+            </div>
+          </div>
+          <div class="wf-meta-box">
+            <div class="text-xs fw-600" style="margin-bottom:6px;">第 2 步：读取哪些个人数据 + 让 AI 帮你做什么？</div>
+            <div class="row" style="gap:12px; flex-wrap:wrap; margin-bottom:8px;">
+              <label class="row text-xs" style="gap:4px; cursor:pointer;"><input type="checkbox" class="wiz-src" value="reminders" checked /> 📅 待办提醒</label>
+              <label class="row text-xs" style="gap:4px; cursor:pointer;"><input type="checkbox" class="wiz-src" value="memos" checked /> 📝 近期随手记</label>
+              <label class="row text-xs" style="gap:4px; cursor:pointer;"><input type="checkbox" class="wiz-src" value="subs" /> 💳 订阅清单</label>
+              <label class="row text-xs" style="gap:4px; cursor:pointer;"><input type="checkbox" class="wiz-src" value="assets" /> 📦 物品资产</label>
+            </div>
+            <textarea id="wiz-ai-goal" rows="3" style="width:100%; font-size:12px;" placeholder="告诉 AI 你想要什么结果，例如：帮我整理成不超过 300 字的今日必做 Top 3 清单，语气简洁有力。">请根据以上信息，用清晰的 Markdown 整理出重点事项、风险提醒与 3 条具体行动建议。</textarea>
+          </div>
+          <div class="wf-meta-box">
+            <div class="text-xs fw-600" style="margin-bottom:6px;">第 3 步：结果送到哪里？</div>
+            <div class="row" style="gap:14px; flex-wrap:wrap;">
+              <label class="row text-xs" style="gap:4px; cursor:pointer;"><input id="wiz-out-inbox" type="checkbox" checked /> 📬 推送到统一消息收件箱</label>
+              <label class="row text-xs" style="gap:4px; cursor:pointer;"><input id="wiz-out-email" type="checkbox" /> 📧 发送到系统提醒邮箱</label>
+              <label class="row text-xs" style="gap:4px; cursor:pointer;"><input id="wiz-expose-agent" type="checkbox" checked /> 🤖 允许 2.0 小助手在聊天中调用</label>
+            </div>
+          </div>
+          <div class="row" style="justify-content:flex-end; gap:8px;">
+            <button type="button" class="btn btn-outline btn-xs" id="btn-wf-new-blank">仅创建空白流程</button>
+            <button type="button" class="btn btn-primary btn-xs" id="btn-wf-wiz-build">⚡ 一键装配工作流</button>
+          </div>
+        </div>
+
+        <!-- Tab 3: AI 一句话生成 -->
+        <div id="wf-wiz-pane-ai" class="col hidden" style="gap:10px;">
+          <div class="text-xs text-muted">直接用大白话描述你想要什么自动化，AI 会自动帮你选工具、连好上下文并配好通知：</div>
+          <div class="row" style="gap:6px; flex-wrap:wrap;" id="wf-ai-ideas">
+            <button type="button" class="wf-var-pill" data-ai-idea="每天早上 8 点查询待办提醒和最近随手记，由 AI 总结今日重点 Top 3 并发送到我的提醒邮箱">☀️ 每日早报发邮箱</button>
+            <button type="button" class="wf-var-pill" data-ai-idea="每周一早上 9 点检查我的软件和 VPN 订阅，找出 30 天内即将到期的项目并推送到收件箱">💳 每周一订阅到期预警</button>
+            <button type="button" class="wf-var-pill" data-ai-idea="每周五晚上 6 点汇总最近 10 条随手记，整理成一份精炼的周报发到收件箱和邮箱">📝 周五自动随手记周报</button>
+            <button type="button" class="wf-var-pill" data-ai-idea="输入一个技术主题，让 2.0 小助手自主检索我的记忆与工具产出深度研报并推送到收件箱">🧠 主题深度研报助手</button>
+          </div>
+          <textarea id="wf-ai-prompt" rows="4" style="width:100%; font-size:13px;" placeholder="例如：每天早上 8 点查一下我的待办和随手记，整理成简洁早报发到提醒邮箱..."></textarea>
+          <div class="row" style="justify-content:flex-end; gap:8px;">
+            <button type="button" class="btn btn-primary btn-xs" id="btn-wf-ai-gen">✨ 开始 AI 生成</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== 3.0 积木步骤 8 宫格选择弹窗 ==================== -->
+  <div id="ai-wf-picker-modal" class="ai-modal-backdrop hidden">
+    <div class="ai-modal-card" style="max-width:580px;">
+      <div class="ai-card-header" style="margin-bottom:10px;">
+        <div>
+          <h3 class="ai-card-title">🧱 选择要插入的积木步骤</h3>
+          <div class="ai-card-sub">插入后会自动衔接上一步的输出结果，无需手敲变量公式。</div>
+        </div>
+        <button type="button" class="btn btn-outline btn-xs" id="btn-wf-picker-close">取消</button>
+      </div>
+      <div id="wf-picker-grid" class="wf-picker-grid"></div>
+    </div>
   </div>
 
   <!-- ==================== 统一消息中心 · 收件箱弹窗（支持自由拖拽调整大小 + Markdown + 批量管理） ==================== -->

@@ -1,62 +1,307 @@
 /**
- * OmniDesk 3.0 声明式工作流前端模块（方案 A · 快捷指令式卡片编排器）
- * - 支持 7 种积木卡片编排、条件分支双栏嵌套、变量胶囊一键插入
- * - 支持 AI 一句话生成 / 改写工作流草案
- * - 支持实时试跑、SSE 步骤脉冲状态高亮、执行历史瀑布流回溯
- * - 支持暴露为 2.0 Agent 工具、Cron 定时与 Webhook 触发配置
+ * OmniDesk 3.0 自动化工作流前端 Studio（所见即所得流程图 + 右侧人话配置抽屉 + 场景模板与 3 步向导）
+ * - 居中精简竖向流程图：每张卡片只展示图标、名称与人话摘要，节点间带 `+` 号随时插入积木
+ * - 右侧双 Tab 抽屉：点节点自动展示极简中文表单（工具 Schema 自动表单化、定时可视化选择器、高级参数折叠、下拉一键引用前步结果）
+ * - 零门槛创建向导：6 大场景模板一键套用 + 3 步填空自动装配 + AI 一句话生成/改写
  */
 
-import { $, escapeHtml, fetchJson, formatTime, showToast } from './api.js';
+import { $, $$, escapeHtml, fetchJson, formatTime, showToast } from './api.js';
 
 const STEP_META = {
-  tool: { icon: '🔧', label: '工具 / MCP' },
-  llm: { icon: '🤖', label: '大模型推理' },
-  agent: { icon: '🧠', label: '2.0 小助手' },
-  condition: { icon: '🔀', label: '条件分支' },
-  http: { icon: '🌐', label: 'HTTP 请求' },
-  template: { icon: '🧩', label: '模板转换' },
-  notify: { icon: '📬', label: '推送收件箱' },
-  email: { icon: '📧', label: '推送提醒邮箱' }
+  tool:      { icon: '🔧', label: '查数据 / 调工具', desc: '读取随手记、提醒、订阅、邮件或调用 MCP 工具' },
+  llm:       { icon: '🤖', label: 'AI 智能处理',     desc: '让大模型总结、提炼、翻译、打分或写报告' },
+  agent:     { icon: '🧠', label: '2.0 小助手执行',  desc: '交给具备记忆与工具权限的小助手自主完成复杂任务' },
+  condition: { icon: '🔀', label: '条件分叉',        desc: '按结果是否为空或包含关键词分两条路线执行' },
+  http:      { icon: '🌐', label: 'HTTP 网页/接口',  desc: '请求外部 API、抓网页数据或调用 Webhook' },
+  template:  { icon: '🧩', label: '文本排版模板',    desc: '零 Token 确定性拼接格式化文本或 JSON' },
+  notify:    { icon: '📬', label: '推送到收件箱',    desc: '发送至 OmniDesk 统一消息收件箱与小宠物联动' },
+  email:     { icon: '📧', label: '发到提醒邮箱',    desc: '通过已配置 SMTP 自动转为精美 HTML 邮件发出' }
 };
 
 const OPERATORS = [
-  { value: 'not_empty', label: '非空 (not_empty)' },
-  { value: 'is_empty', label: '为空 (is_empty)' },
-  { value: 'equals', label: '等于 (equals)' },
-  { value: 'not_equals', label: '不等于 (not_equals)' },
-  { value: 'contains', label: '包含 (contains)' },
-  { value: 'not_contains', label: '不包含 (not_contains)' },
-  { value: 'gt', label: '大于 (>)' },
-  { value: 'gte', label: '大于等于 (>=)' },
-  { value: 'lt', label: '小于 (<)' },
-  { value: 'lte', label: '小于等于 (<=)' },
-  { value: 'regex', label: '正则匹配 (regex)' }
+  { value: 'not_empty', label: '有内容（不为空）' },
+  { value: 'is_empty', label: '没有内容（为空）' },
+  { value: 'contains', label: '包含文字' },
+  { value: 'not_contains', label: '不包含文字' },
+  { value: 'equals', label: '完全等于' },
+  { value: 'not_equals', label: '不等于' },
+  { value: 'gt', label: '数值大于 (>)' },
+  { value: 'lt', label: '数值小于 (<)' },
+  { value: 'regex', label: '匹配正则' }
+];
+
+const BUILTIN_SCENARIO_TEMPLATES = [
+  {
+    badge: '最受欢迎',
+    icon: '☀️',
+    name: '每日早报（收件箱 + 邮箱双推送）',
+    desc: '每天早上 8 点汇总待办提醒和近期随手记，生成今日必做 Top 3，同时推到收件箱和提醒邮箱。',
+    workflow: {
+      name: '每日个人早报（双推送）',
+      icon: '☀️',
+      description: '汇总待办提醒与近期随手记，生成简洁早报推送至收件箱与提醒邮箱',
+      enabled: true,
+      exposeAsTool: true,
+      trigger: { type: 'cron', cron: '0 8 * * *' },
+      inputs: [{ key: 'focus', label: '今日重点关注', type: 'string', default: '工作优先级与临期事项', required: false }],
+      steps: [
+        { id: 'step_reminders', name: '读取待办提醒', type: 'tool', config: { toolName: 'omnidesk_list_reminders', arguments: { status: 'pending', limit: 15 } } },
+        { id: 'step_memos', name: '读取近期随手记', type: 'tool', config: { toolName: 'omnidesk_search_memos', arguments: { limit: 8 } } },
+        {
+          id: 'step_summary',
+          name: 'AI 汇总每日早报',
+          type: 'llm',
+          config: {
+            slot: 'chat',
+            systemPrompt: '你是高效克制的个人助理，请输出结构化 Markdown 早报：1）今日必做 Top 3；2）待跟进随手记；3）一句建议。',
+            prompt: '日期：{{sys.date}}\n重点：{{input.focus}}\n\n【待办提醒】\n{{step_reminders}}\n\n【近期随手记】\n{{step_memos}}',
+            temperature: 0.4
+          }
+        },
+        { id: 'step_inbox', name: '推送至收件箱', type: 'notify', config: { title: '☀️ {{sys.date}} 每日早报', content: '{{step_summary.content}}' } },
+        { id: 'step_email', name: '发送到提醒邮箱', type: 'email', config: { to: '', subject: '☀️ {{sys.date}} 每日个人早报', content: '{{step_summary.content}}', renderMarkdownHtml: true } }
+      ]
+    }
+  },
+  {
+    badge: '省钱防忘',
+    icon: '💳',
+    name: '每周订阅到期巡检预警',
+    desc: '每周一早上 9 点检查软件与 VPN 订阅，筛出 30 天内到期项并给精简建议。',
+    workflow: {
+      name: '每周订阅到期巡检',
+      icon: '💳',
+      description: '自动排查近期到期的软件与 VPN 订阅并推送预警报告',
+      enabled: true,
+      exposeAsTool: true,
+      trigger: { type: 'cron', cron: '0 9 * * 1' },
+      inputs: [{ key: 'days', label: '预警天数', type: 'number', default: 30, required: false }],
+      steps: [
+        { id: 'step_subs', name: '拉取订阅清单', type: 'tool', config: { toolName: 'omnidesk_list_subscriptions', arguments: {} } },
+        {
+          id: 'step_audit',
+          name: 'AI 评估到期风险',
+          type: 'llm',
+          config: {
+            slot: 'chat',
+            systemPrompt: '你是细心的订阅管家，请用 Markdown 表格列出即将到期的项目并给出续费/精简建议。',
+            prompt: '今天是 {{sys.date}}，请重点检查未来 {{input.days}} 天内到期的订阅：\n{{step_subs}}',
+            temperature: 0.3
+          }
+        },
+        { id: 'step_notify', name: '推送巡检报告', type: 'notify', config: { title: '💳 {{sys.date}} 订阅巡检报告', content: '{{step_audit.content}}' } }
+      ]
+    }
+  },
+  {
+    badge: '打工人必备',
+    icon: '📝',
+    name: '周五随手记自动整理周报',
+    desc: '每周五 18:00 汇总近期随手记，自动提炼成「本周成果 / 下周计划 / 风险点」发到邮箱。',
+    workflow: {
+      name: '周五随手记自动周报',
+      icon: '📝',
+      description: '汇总近期随手记并自动整理为结构化周报',
+      enabled: true,
+      exposeAsTool: true,
+      trigger: { type: 'cron', cron: '0 18 * * 5' },
+      inputs: [{ key: 'tag', label: '按标签筛选（可留空）', type: 'string', default: '', required: false }],
+      steps: [
+        { id: 'step_memos', name: '检索近期随手记', type: 'tool', config: { toolName: 'omnidesk_search_memos', arguments: { tag: '{{input.tag}}', limit: 20 } } },
+        {
+          id: 'step_weekly',
+          name: 'AI 生成结构化周报',
+          type: 'llm',
+          config: {
+            slot: 'chat',
+            systemPrompt: '请将用户的零散随手记整理成一份可直接汇报的周报，包含：一、本周核心成果；二、进行中与待办；三、下周重点计划。',
+            prompt: '周报日期：{{sys.date}}\n\n【近期随手记】\n{{step_memos}}',
+            temperature: 0.45
+          }
+        },
+        { id: 'step_notify', name: '推送周报到收件箱', type: 'notify', config: { title: '📝 {{sys.date}} 本周工作周报', content: '{{step_weekly.content}}' } }
+      ]
+    }
+  },
+  {
+    badge: '2.0 联动',
+    icon: '🧠',
+    name: '2.0 小助手深度主题研报',
+    desc: '输入任意主题，交给 2.0 小助手自主调工具/查记忆深度调研，再按模板输出整洁研报。',
+    workflow: {
+      name: '主题深度研报助手',
+      icon: '🧠',
+      description: '调用 2.0 小助手自主检索与分析并输出结构化主题研报',
+      enabled: true,
+      exposeAsTool: false,
+      trigger: { type: 'manual', cron: '0 20 * * 5' },
+      inputs: [{ key: 'topic', label: '研究主题', type: 'string', default: '梳理我近期随手记里的技术想法', required: true }],
+      steps: [
+        { id: 'step_agent', name: '2.0 小助手自主调研', type: 'agent', config: { agentId: 'default', prompt: '请围绕主题「{{input.topic}}」按需调用工具与记忆展开深入调研，给出清晰结论与建议。', maxSteps: 6 } },
+        { id: 'step_tpl', name: '排版封装研报', type: 'template', config: { template: '# 研报：{{input.topic}}\n- 生成时间：{{sys.date}} {{sys.time}}\n\n---\n\n{{step_agent.content}}' } },
+        { id: 'step_notify', name: '推送到收件箱', type: 'notify', config: { title: '🧠 研报：{{input.topic}}', content: '{{step_tpl.text}}' } }
+      ]
+    }
+  },
+  {
+    badge: '邮箱自动化',
+    icon: '📨',
+    name: '未读邮件核心要点速递',
+    desc: '拉取最近未读邮件，由 AI 提取重要发件人、紧急待办与无需理会的通知，一键推送摘要。',
+    workflow: {
+      name: '未读邮件核心要点速递',
+      icon: '📨',
+      description: '拉取近期未读邮件并提炼核心行动项',
+      enabled: true,
+      exposeAsTool: true,
+      trigger: { type: 'manual', cron: '0 9 * * 1-5' },
+      inputs: [{ key: 'limit', label: '拉取封数', type: 'number', default: 10, required: false }],
+      steps: [
+        { id: 'step_mail', name: '拉取最近未读邮件', type: 'tool', config: { toolName: 'omnidesk_email_list', arguments: { unreadOnly: true, limit: '{{input.limit}}' } } },
+        {
+          id: 'step_digest',
+          name: 'AI 提炼邮件重点',
+          type: 'llm',
+          config: {
+            slot: 'chat',
+            systemPrompt: '请按「🔴 紧急需回复 / 🟡 待办事项 / ⚪ 一般通知」三类总结邮件列表，简洁明了。',
+            prompt: '今天是 {{sys.date}}，以下是未读邮件清单：\n{{step_mail}}',
+            temperature: 0.3
+          }
+        },
+        { id: 'step_notify', name: '推送邮件速递', type: 'notify', config: { title: '📨 {{sys.date}} 未读邮件重点', content: '{{step_digest.content}}' } }
+      ]
+    }
+  },
+  {
+    badge: '外部数据',
+    icon: '🌐',
+    name: '外部接口 / 网页定时摘要',
+    desc: '定时请求一个 HTTP JSON/文本地址，让 AI 提炼重点变化并通知你。',
+    workflow: {
+      name: '外部接口定时摘要',
+      icon: '🌐',
+      description: '请求指定 URL 并由 AI 提炼核心要点',
+      enabled: true,
+      exposeAsTool: false,
+      trigger: { type: 'manual', cron: '0 9 * * *' },
+      inputs: [{ key: 'url', label: '目标网址 / API', type: 'string', default: 'https://api.github.com/zen', required: true }],
+      steps: [
+        { id: 'step_http', name: '请求外部数据', type: 'http', config: { method: 'GET', url: '{{input.url}}', headers: {}, body: '' } },
+        { id: 'step_llm', name: 'AI 解读与翻译', type: 'llm', config: { slot: 'chat', systemPrompt: '请用简洁中文解读以下接口返回内容的核心含义。', prompt: '{{step_http.text}}', temperature: 0.5 } },
+        { id: 'step_notify', name: '推送解读结果', type: 'notify', config: { title: '🌐 外部数据摘要', content: '{{step_llm.content}}' } }
+      ]
+    }
+  }
 ];
 
 function deepClone(obj) {
   return JSON.parse(JSON.stringify(obj));
 }
 
-function createDefaultStep(type, seq = 1) {
+function getVarExprForStep(step) {
+  if (!step) return '';
+  if (step.type === 'llm' || step.type === 'agent') return `{{${step.id}.content}}`;
+  if (step.type === 'template') return `{{${step.id}.text}}`;
+  if (step.type === 'http') return `{{${step.id}.text}}`;
+  return `{{${step.id}}}`;
+}
+
+/**
+ * 把 5 位 Cron 表达式翻译成大白话
+ */
+function describeCron(cronExpr) {
+  const s = String(cronExpr || '').trim();
+  const parts = s.split(/\s+/);
+  if (parts.length !== 5) return s || '定时执行';
+  const [m, h, dom, mon, dow] = parts;
+  const pad = (v) => String(v).padStart(2, '0');
+  if (m.startsWith('*/') && h === '*' && dom === '*' && mon === '*' && dow === '*') {
+    return `每隔 ${m.slice(2)} 分钟`;
+  }
+  if (/^\d+$/.test(m) && /^\d+$/.test(h) && dom === '*' && mon === '*') {
+    const hm = `${pad(h)}:${pad(m)}`;
+    if (dow === '*') return `每天 ${hm}`;
+    if (dow === '1-5') return `每个工作日 ${hm}`;
+    const weekMap = { '0': '周日', '7': '周日', '1': '周一', '2': '周二', '3': '周三', '4': '周四', '5': '周五', '6': '周六' };
+    if (weekMap[dow]) return `每${weekMap[dow]} ${hm}`;
+  }
+  return `定时 (${s})`;
+}
+
+/**
+ * 解析 Cron 为可视化表单状态
+ */
+function parseCronToVisual(cronExpr) {
+  const parts = String(cronExpr || '0 8 * * *').trim().split(/\s+/);
+  if (parts.length !== 5) return { mode: 'custom', time: '08:00', dow: '1', intervalMin: 30 };
+  const [m, h, dom, mon, dow] = parts;
+  const pad = (v) => String(v).padStart(2, '0');
+  if (m.startsWith('*/') && h === '*' && dom === '*' && mon === '*' && dow === '*') {
+    return { mode: 'interval', time: '08:00', dow: '1', intervalMin: Number(m.slice(2)) || 30 };
+  }
+  if (/^\d+$/.test(m) && /^\d+$/.test(h) && dom === '*' && mon === '*') {
+    const time = `${pad(h)}:${pad(m)}`;
+    if (dow === '*') return { mode: 'daily', time, dow: '1', intervalMin: 30 };
+    if (dow === '1-5') return { mode: 'workdays', time, dow: '1', intervalMin: 30 };
+    if (/^[0-7]$/.test(dow)) return { mode: 'weekly', time, dow: dow === '7' ? '0' : dow, intervalMin: 30 };
+  }
+  return { mode: 'custom', time: '08:00', dow: '1', intervalMin: 30 };
+}
+
+function buildCronFromVisual(mode, time = '08:00', dow = '1', intervalMin = 30) {
+  const [hh = '8', mm = '0'] = String(time || '08:00').split(':');
+  const h = Number(hh) || 0;
+  const m = Number(mm) || 0;
+  if (mode === 'daily') return `${m} ${h} * * *`;
+  if (mode === 'workdays') return `${m} ${h} * * 1-5`;
+  if (mode === 'weekly') return `${m} ${h} * * ${dow}`;
+  if (mode === 'interval') return `*/${Math.max(1, Math.min(59, Number(intervalMin) || 30))} * * * *`;
+  return `${m} ${h} * * *`;
+}
+
+function createDefaultStep(type, seq = 1, prevStep = null) {
   const id = `step_${type}_${seq}_${Math.random().toString(36).slice(2, 5)}`;
   const meta = STEP_META[type] || STEP_META.template;
-  const base = { id, name: `${meta.label} ${seq}`, type, enabled: true, onError: 'stop', config: {} };
+  const prevVar = getVarExprForStep(prevStep);
+  const base = { id, name: `${meta.label}`, type, enabled: true, onError: 'stop', config: {} };
+
   if (type === 'tool') {
-    base.config = { toolName: 'omnidesk_current_time', arguments: {} };
+    base.name = '读取待办提醒';
+    base.config = { toolName: 'omnidesk_list_reminders', arguments: { status: 'pending', limit: 15 } };
   } else if (type === 'llm') {
-    base.config = { slot: 'chat', modelId: '', systemPrompt: '', prompt: '', temperature: 0.5, enableThinking: false };
+    base.name = 'AI 智能总结';
+    base.config = {
+      slot: 'chat',
+      modelId: '',
+      systemPrompt: '你是高效克制的个人助理，请输出清晰易读的 Markdown 结论。',
+      prompt: prevVar ? `请根据以下内容整理核心要点与行动建议：\n\n${prevVar}` : '请帮我整理以下内容：',
+      temperature: 0.5,
+      enableThinking: false
+    };
   } else if (type === 'agent') {
-    base.config = { agentId: 'default', prompt: '', workspaceDir: '', maxSteps: 6 };
+    base.name = '2.0 小助手执行';
+    base.config = {
+      agentId: 'default',
+      prompt: prevVar ? `请基于以下前置信息展开深入处理：\n${prevVar}` : '请帮我完成以下任务：',
+      workspaceDir: '',
+      maxSteps: 6
+    };
   } else if (type === 'condition') {
-    base.config = { left: '', operator: 'not_empty', right: '', thenSteps: [], elseSteps: [] };
+    base.name = '条件判断分叉';
+    base.config = { left: prevVar || '', operator: 'not_empty', right: '', thenSteps: [], elseSteps: [] };
   } else if (type === 'http') {
+    base.name = '请求外部接口';
     base.config = { method: 'GET', url: 'https://', headers: {}, body: '', timeoutMs: 15000 };
   } else if (type === 'template') {
-    base.config = { template: '', parseJson: false };
+    base.name = '整理排版输出';
+    base.config = { template: prevVar ? `# 结果汇总 ({{sys.date}})\n\n${prevVar}` : '', parseJson: false };
   } else if (type === 'notify') {
-    base.config = { title: '⚡ 工作流通知', content: '', agentId: 'default' };
+    base.name = '推送到收件箱';
+    base.config = { title: '⚡ {{sys.date}} 工作流通知', content: prevVar || '', agentId: 'default' };
   } else if (type === 'email') {
-    base.config = { to: '', subject: '📧 {{sys.date}} OmniDesk 工作流通知', content: '', renderMarkdownHtml: true };
+    base.name = '发送到提醒邮箱';
+    base.config = { to: '', subject: '📧 {{sys.date}} OmniDesk 工作流报告', content: prevVar || '', renderMarkdownHtml: true };
   }
   return base;
 }
@@ -66,15 +311,16 @@ export function createWorkflowsModule({ onStatusChanged, ensureVaultUnlocked }) 
     workflows: [],
     current: null,
     isNewDraft: false,
+    selectedTarget: 'trigger', // 'trigger' | step pathKey e.g. '0' | '1.then.0'
+    drawerTab: 'config',       // 'config' | 'runs'
+    pendingInsertTarget: null, // { listPath: '' | '1.then' | '1.else', insertIndex: number }
     tools: [],
     agents: [],
     models: [],
     runs: [],
     selectedRunId: '',
     runningRunId: '',
-    stepLiveStatus: {}, // { [stepId]: 'running' | 'completed' | 'failed' }
-    collapsedSteps: new Set(),
-    lastFocusedInput: null
+    stepLiveStatus: {}
   };
 
   /* ==================== 数据加载 ==================== */
@@ -109,65 +355,9 @@ export function createWorkflowsModule({ onStatusChanged, ensureVaultUnlocked }) 
     }
     if (!state.workflows.length && !state.current) {
       $('#wf-empty-state')?.classList.remove('hidden');
-      $('#wf-editor-wrap')?.classList.add('hidden');
+      $('#wf-canvas-wrap')?.classList.add('hidden');
     }
     setTimeout(() => startWorkflowTour(false), 320);
-  }
-
-  /**
-   * 3.0 卡片式工作流交互式教学引导（首次进入自动提示，可随时跳过或点击「📖 玩法引导」重学）
-   */
-  function startWorkflowTour(force = false) {
-    if (!window.OmniTour) return;
-    window.OmniTour.start({
-      id: 'workflow_v3',
-      title: '⚡ 3.0 卡片工作流教学',
-      force,
-      steps: [
-        {
-          selector: '.wf-ai-banner',
-          title: '1. 一句话让 AI 帮你搭好工作流',
-          content:
-            '不需要从零拼积木！直接在上方输入框用自然语言描述需求（例如“每天 8 点查提醒和随手记，总结后发我邮箱”），点击 <strong>✨ AI 生成新工作流</strong> 即可一键生成可运行草案；选中已有流程还能点 <strong>🪄 AI 改写当前流程</strong>。'
-        },
-        {
-          selector: '.wf-sidebar',
-          title: '2. 左侧工作流目录与开箱模板',
-          content:
-            '系统已内置 3 条实用模板（<strong>每日个人早报 / 订阅巡检 / 深度研报</strong>），点击任意条目即可在右侧查看和微调；所有工作流均以标准 JSON 保存在本地并支持 WebDAV 同步。'
-        },
-        {
-          selector: '.wf-meta-grid',
-          title: '3. 触发方式、输入参数与 Agent 双向互通',
-          content:
-            '支持 <strong>手动 / Cron 定时 / Webhook</strong> 三种触发方式。勾选顶部 <strong>「暴露为 Agent 工具」</strong> 后，2.0 小助手在聊天时也能直接把这条工作流当作确定性工具来调用！'
-        },
-        {
-          selector: '#wf-var-pills',
-          title: '4. 变量胶囊：零记忆成本串起上下文',
-          content:
-            '点击任意变量胶囊（如 <code>{{sys.date}}</code>、<code>{{input.xxx}}</code>、<code>{{前置stepId.content}}</code>），会自动插入到你刚才聚焦的输入框光标处，不用手敲变量名。'
-        },
-        {
-          selector: '#wf-steps-container',
-          title: '5. 自上而下的积木卡片流',
-          content:
-            '流程按卡片顺序执行，支持 <strong>↑/↓ 调整顺序、折叠收起、失败中断或继续</strong>，以及 <strong>🔀 条件分支（Then / Else）</strong> 左右双栏嵌套；执行时每张卡片会亮起实时状态边框。'
-        },
-        {
-          selector: '.wf-add-bar',
-          title: '6. 8 种确定性 + 智能积木随心组合',
-          content:
-            '点击这里随时追加积木：<strong>🔧 工具/MCP</strong>、<strong>🤖 大模型</strong>、<strong>🧠 内嵌 2.0 小助手</strong>、<strong>🔀 条件分支</strong>、<strong>🌐 HTTP</strong>、<strong>🧩 零 Token 模板</strong>、<strong>📬 推送收件箱</strong> 以及 <strong>📧 推送提醒邮箱</strong>。'
-        },
-        {
-          selector: '#btn-wf-run',
-          title: '7. 无需先保存，随时试跑看瀑布流',
-          content:
-            '改完积木直接点 <strong>▶ 立即试跑</strong> 即可基于当前草稿测试，下方瀑布流会完整记录每一步的输入、输出与耗时（写入 SQLite 可随时回溯）。满意后再点 <strong>💾 保存工作流</strong> 上线！'
-        }
-      ]
-    });
   }
 
   async function loadRuns(workflowId) {
@@ -177,14 +367,14 @@ export function createWorkflowsModule({ onStatusChanged, ensureVaultUnlocked }) 
       return;
     }
     try {
-      const res = await fetchJson(`/api/ai/workflows/${encodeURIComponent(workflowId)}/runs?limit=20`);
+      const res = await fetchJson(`/api/ai/workflows/${encodeURIComponent(workflowId)}/runs?limit=15`);
       state.runs = res.runs || [];
       renderRunsList();
       if (state.runs.length && (!state.selectedRunId || !state.runs.some((r) => r.runId === state.selectedRunId))) {
         await loadRunDetail(state.runs[0].runId);
       } else if (!state.runs.length) {
         $('#wf-run-waterfall').innerHTML =
-          '<div class="text-xs text-muted" style="padding:18px; text-align:center;">暂无历史记录，点击上方「▶ 立即试跑」测试此工作流。</div>';
+          '<div class="text-xs text-muted" style="padding:18px; text-align:center;">暂无历史记录，点上方「▶ 试跑」立刻看效果。</div>';
         $('#wf-run-summary').textContent = '';
       }
     } catch (_) {}
@@ -202,7 +392,127 @@ export function createWorkflowsModule({ onStatusChanged, ensureVaultUnlocked }) 
     }
   }
 
-  /* ==================== 列表与编辑器渲染 ==================== */
+  /* ==================== 路径与前置变量解析 ==================== */
+
+  function resolveStepContainer(pathKey) {
+    if (!state.current || !pathKey || pathKey === 'trigger') return null;
+    const parts = String(pathKey).split('.');
+    let list = state.current.steps;
+    for (let i = 0; i < parts.length - 1; i++) {
+      const token = parts[i];
+      if (token === 'then' || token === 'else') continue;
+      const idx = Number(token);
+      const step = list[idx];
+      if (!step) return null;
+      const nextToken = parts[i + 1];
+      if (nextToken === 'then') {
+        if (!Array.isArray(step.config.thenSteps)) step.config.thenSteps = [];
+        list = step.config.thenSteps;
+      } else if (nextToken === 'else') {
+        if (!Array.isArray(step.config.elseSteps)) step.config.elseSteps = [];
+        list = step.config.elseSteps;
+      }
+    }
+    const index = Number(parts[parts.length - 1]);
+    return { list, index, step: list[index] };
+  }
+
+  function resolveListByPath(listPath) {
+    if (!state.current) return null;
+    if (!listPath) {
+      if (!Array.isArray(state.current.steps)) state.current.steps = [];
+      return state.current.steps;
+    }
+    const parts = String(listPath).split('.');
+    const side = parts.pop();
+    const target = resolveStepContainer(parts.join('.'));
+    if (!target?.step) return null;
+    const key = side === 'then' ? 'thenSteps' : 'elseSteps';
+    if (!Array.isArray(target.step.config[key])) target.step.config[key] = [];
+    return target.step.config[key];
+  }
+
+  function collectVariableOptions(excludeStepId = '') {
+    const opts = [
+      { expr: '{{sys.date}}', label: '📅 今日日期' },
+      { expr: '{{sys.time}}', label: '🕒 当前时间' }
+    ];
+    for (const inp of state.current?.inputs || []) {
+      if (inp.key) opts.push({ expr: `{{input.${inp.key}}}`, label: `📥 输入：${inp.label || inp.key}` });
+    }
+    let seq = 0;
+    const walk = (steps) => {
+      for (const s of steps || []) {
+        seq++;
+        if (s.id !== excludeStepId) {
+          const meta = STEP_META[s.type] || STEP_META.template;
+          opts.push({ expr: getVarExprForStep(s), label: `${meta.icon} 第 ${seq} 步·${s.name} 的结果` });
+        }
+        if (s.type === 'condition') {
+          walk(s.config?.thenSteps || []);
+          walk(s.config?.elseSteps || []);
+        }
+      }
+    };
+    walk(state.current?.steps || []);
+    return opts;
+  }
+
+  function buildVarSelectHtml(targetFieldId, excludeStepId = '') {
+    const opts = collectVariableOptions(excludeStepId);
+    return `
+      <select class="wf-var-insert-select" data-insert-for="${escapeHtml(targetFieldId)}" title="选择前面步骤的结果自动插入">
+        <option value="">+ 引用前步结果 ▾</option>
+        ${opts.map((o) => `<option value="${escapeHtml(o.expr)}">${escapeHtml(o.label)}</option>`).join('')}
+      </select>
+    `;
+  }
+
+  /* ==================== 人话摘要生成器 ==================== */
+
+  function describeTrigger(wf) {
+    if (!wf) return '';
+    const t = wf.trigger?.type || 'manual';
+    if (t === 'cron') return `⏱ ${describeCron(wf.trigger?.cron)} 自动执行`;
+    if (t === 'webhook') return '🔗 外部 Webhook HTTP 触发';
+    return wf.exposeAsTool ? '▶ 手动运行 / 2.0 小助手随时调用' : '▶ 点击试跑按钮手动运行';
+  }
+
+  function describeStep(step) {
+    const cfg = step.config || {};
+    if (step.type === 'tool') {
+      const t = state.tools.find((x) => x.name === cfg.toolName);
+      return t ? `${t.displayName || t.name}` : `调用工具：${cfg.toolName || '未选择'}`;
+    }
+    if (step.type === 'llm') {
+      const txt = String(cfg.prompt || '').replace(/\s+/g, ' ').trim();
+      return txt ? txt.slice(0, 44) + (txt.length > 44 ? '…' : '') : '尚未填写让 AI 做什么';
+    }
+    if (step.type === 'agent') {
+      const ag = state.agents.find((a) => a.id === cfg.agentId);
+      return `交给「${ag?.name || cfg.agentId || '默认小助手'}」自主完成`;
+    }
+    if (step.type === 'condition') {
+      const opObj = OPERATORS.find((o) => o.value === cfg.operator);
+      return `如果 ${cfg.left || '某值'} ${opObj?.label || cfg.operator} ${cfg.right || ''}`.trim();
+    }
+    if (step.type === 'http') {
+      return `${cfg.method || 'GET'} ${cfg.url || '未填写地址'}`;
+    }
+    if (step.type === 'template') {
+      const txt = String(cfg.template || '').replace(/\s+/g, ' ').trim();
+      return txt ? txt.slice(0, 42) + (txt.length > 42 ? '…' : '') : '零 Token 文本排版';
+    }
+    if (step.type === 'notify') {
+      return `标题：${cfg.title || '工作流通知'}`;
+    }
+    if (step.type === 'email') {
+      return `发往：${cfg.to || '系统已配置提醒邮箱'} · ${cfg.subject || ''}`;
+    }
+    return '';
+  }
+
+  /* ==================== 渲染：左栏列表 + 中栏流程图 ==================== */
 
   function renderList() {
     const box = $('#wf-list');
@@ -211,36 +521,33 @@ export function createWorkflowsModule({ onStatusChanged, ensureVaultUnlocked }) 
     if (!box) return;
 
     if (!state.workflows.length) {
-      box.innerHTML = '<div class="text-xs text-muted" style="padding:16px; text-align:center;">暂无工作流，点击「+ 新建空白」或用 AI 生成。</div>';
+      box.innerHTML = '<div class="text-xs text-muted" style="padding:14px; text-align:center;">暂无工作流，点顶部「✨ + 新建 / 选模板」开始。</div>';
       return;
     }
 
     box.innerHTML = state.workflows
       .map((wf) => {
         const active = state.current && state.current.id === wf.id && !state.isNewDraft;
-        const trigBadge =
+        const trig =
           wf.trigger?.type === 'cron'
-            ? `<span class="wf-tag cron">⏱ ${escapeHtml(wf.trigger.cron || 'cron')}</span>`
-            : wf.trigger?.type === 'webhook'
-              ? '<span class="wf-tag">🔗 Webhook</span>'
-              : '<span class="wf-tag">▶ 手动</span>';
-        const statusBadge =
+            ? `<span class="wf-tag cron">⏱ ${escapeHtml(describeCron(wf.trigger.cron))}</span>`
+            : '<span class="wf-tag">▶ 手动</span>';
+        const st =
           wf.lastRunStatus === 'completed'
-            ? '<span class="wf-tag ok">✓ 成功</span>'
+            ? '<span class="wf-tag ok">✓</span>'
             : wf.lastRunStatus === 'failed'
-              ? '<span class="wf-tag err">✕ 失败</span>'
+              ? '<span class="wf-tag err">✕</span>'
               : '';
         return `
           <div class="wf-list-item ${active ? 'active' : ''}" data-wf-id="${escapeHtml(wf.id)}">
-            <div class="row-between" style="gap:6px; margin-bottom:4px;">
-              <strong class="truncate" style="font-size:13px;">${escapeHtml(wf.icon || '⚡')} ${escapeHtml(wf.name)}</strong>
-              ${wf.enabled === false ? '<span class="wf-tag">已停用</span>' : ''}
+            <div class="row-between" style="gap:4px; margin-bottom:4px;">
+              <strong class="truncate" style="font-size:12.5px;">${escapeHtml(wf.icon || '⚡')} ${escapeHtml(wf.name)}</strong>
+              ${st}
             </div>
-            <div class="text-xs text-muted truncate" style="margin-bottom:5px;">${escapeHtml(wf.description || `${(wf.steps || []).length} 个步骤`)}</div>
             <div class="row" style="gap:4px; flex-wrap:wrap;">
-              ${trigBadge}
-              ${wf.exposeAsTool ? '<span class="wf-tag tool">🤖 Agent工具</span>' : ''}
-              ${statusBadge}
+              ${trig}
+              ${wf.exposeAsTool ? '<span class="wf-tag tool">🤖工具</span>' : ''}
+              ${wf.enabled === false ? '<span class="wf-tag">停用</span>' : ''}
             </div>
           </div>
         `;
@@ -248,384 +555,515 @@ export function createWorkflowsModule({ onStatusChanged, ensureVaultUnlocked }) 
       .join('');
   }
 
-  function selectWorkflow(wf, isNewDraft = false) {
-    state.current = deepClone(wf);
-    state.isNewDraft = Boolean(isNewDraft);
-    state.stepLiveStatus = {};
-    state.selectedRunId = '';
-
-    $('#wf-empty-state')?.classList.add('hidden');
-    $('#wf-editor-wrap')?.classList.remove('hidden');
-
-    $('#wf-icon').value = state.current.icon || '⚡';
-    $('#wf-name').value = state.current.name || '';
-    $('#wf-desc').value = state.current.description || '';
-    $('#wf-enabled').checked = state.current.enabled !== false;
-    $('#wf-expose-tool').checked = Boolean(state.current.exposeAsTool);
-
-    const trigType = state.current.trigger?.type || 'manual';
-    $('#wf-trigger-type').value = trigType;
-    $('#wf-trigger-cron').value = state.current.trigger?.cron || '0 8 * * *';
-    updateTriggerVisibility();
-    updateToolNameHint();
-
-    renderList();
-    renderInputsEditor();
-    renderVarPills();
-    renderSteps();
-    renderRunInputsForm();
-    loadRuns(state.current.id);
-  }
-
-  function updateTriggerVisibility() {
+  function renderFlowHeader() {
     if (!state.current) return;
-    const t = $('#wf-trigger-type').value;
-    $('#wf-cron-box')?.classList.toggle('hidden', t !== 'cron');
-    $('#wf-webhook-box')?.classList.toggle('hidden', t !== 'webhook');
-    if (t === 'webhook') {
-      const origin = window.location.origin;
-      const token = state.current.trigger?.webhookToken || '保存后生成';
-      $('#wf-webhook-url').value = `${origin}/api/ai/workflows/${encodeURIComponent(state.current.id)}/webhook?token=${encodeURIComponent(token)}`;
+    if ($('#wf-header-icon')) $('#wf-header-icon').textContent = state.current.icon || '⚡';
+    if ($('#wf-header-name')) $('#wf-header-name').textContent = state.current.name || '未命名工作流';
+    if ($('#wf-header-sub')) {
+      const stepCount = (state.current.steps || []).length;
+      $('#wf-header-sub').textContent = `${describeTrigger(state.current)} · 共 ${stepCount} 个主步骤${state.isNewDraft ? '（未保存草稿）' : ''}`;
     }
+    if ($('#wf-enabled')) $('#wf-enabled').checked = state.current.enabled !== false;
   }
 
-  function updateToolNameHint() {
-    const el = $('#wf-tool-name-hint');
-    if (!el || !state.current) return;
-    if (state.current.exposeAsTool) {
-      el.textContent = `2.0 Agent 工具名: ${state.current.toolName || 'wf_' + state.current.id}`;
-    } else {
-      el.textContent = '未向 2.0 Agent 暴露工具';
+  function renderFlowNodeHtml(step, idx, total, listPath = '') {
+    const pathKey = listPath ? `${listPath}.${idx}` : `${idx}`;
+    const meta = STEP_META[step.type] || STEP_META.template;
+    const selected = state.selectedTarget === pathKey;
+    const live = state.stepLiveStatus[step.id] || '';
+    const liveBadge =
+      live === 'running'
+        ? '<span class="wf-tag cron">⏳</span>'
+        : live === 'completed'
+          ? '<span class="wf-tag ok">✓</span>'
+          : live === 'failed'
+            ? '<span class="wf-tag err">✕</span>'
+            : '';
+
+    let branchHtml = '';
+    if (step.type === 'condition') {
+      const thenSteps = Array.isArray(step.config?.thenSteps) ? step.config.thenSteps : [];
+      const elseSteps = Array.isArray(step.config?.elseSteps) ? step.config.elseSteps : [];
+      branchHtml = `
+        <div class="wf-flow-branch-box">
+          <div class="wf-flow-branch-lane then-lane">
+            <div class="text-xs fw-600" style="color:var(--success);">✅ 满足时执行</div>
+            ${thenSteps.map((st, i) => renderFlowNodeHtml(st, i, thenSteps.length, `${pathKey}.then`)).join('') || '<div class="text-xs text-muted">无步骤</div>'}
+            <button type="button" class="wf-end-add-btn" style="padding:4px 8px; font-size:11px;" data-open-picker="${pathKey}.then" data-insert-idx="${thenSteps.length}">+ 加分支步骤</button>
+          </div>
+          <div class="wf-flow-branch-lane else-lane">
+            <div class="text-xs fw-600" style="color:var(--warning);">❌ 不满足时执行</div>
+            ${elseSteps.map((st, i) => renderFlowNodeHtml(st, i, elseSteps.length, `${pathKey}.else`)).join('') || '<div class="text-xs text-muted">无步骤</div>'}
+            <button type="button" class="wf-end-add-btn" style="padding:4px 8px; font-size:11px;" data-open-picker="${pathKey}.else" data-insert-idx="${elseSteps.length}">+ 加分支步骤</button>
+          </div>
+        </div>
+      `;
     }
+
+    return `
+      <div class="wf-node-card ${selected ? 'is-selected' : ''} ${live ? 'is-' + live : ''}" data-select-node="${pathKey}" data-step-id="${escapeHtml(step.id)}" data-step-type="${escapeHtml(step.type)}">
+        <div class="row-between" style="gap:8px; align-items:center;">
+          <div class="row" style="gap:9px; min-width:0; flex:1; align-items:center;">
+            <span class="wf-node-icon">${meta.icon}</span>
+            <div style="min-width:0; flex:1;">
+              <div class="row" style="gap:5px; align-items:center;">
+                <strong class="truncate" style="font-size:13px;">${escapeHtml(step.name)}</strong>
+                ${liveBadge}
+              </div>
+              <div class="text-xs text-muted truncate" style="margin-top:2px;">${escapeHtml(describeStep(step))}</div>
+            </div>
+          </div>
+          <div class="wf-node-actions">
+            <button type="button" class="wf-node-mini-btn" data-move-step="${pathKey}" data-dir="-1" ${idx === 0 ? 'disabled' : ''} title="上移">↑</button>
+            <button type="button" class="wf-node-mini-btn" data-move-step="${pathKey}" data-dir="1" ${idx === total - 1 ? 'disabled' : ''} title="下移">↓</button>
+            <button type="button" class="wf-node-mini-btn" data-del-step="${pathKey}" style="color:var(--error);" title="删除步骤">✕</button>
+          </div>
+        </div>
+        ${branchHtml}
+      </div>
+    `;
   }
 
-  function renderInputsEditor() {
-    const box = $('#wf-inputs-editor');
+  function renderFlowchart() {
+    const box = $('#wf-flow-nodes');
     if (!box || !state.current) return;
-    const inputs = state.current.inputs || [];
-    if (!inputs.length) {
-      box.innerHTML = '<div class="text-xs text-muted">暂无输入参数（无参工作流可直接运行）。</div>';
-      return;
-    }
-    box.innerHTML = inputs
+    renderFlowHeader();
+
+    const triggerSelected = state.selectedTarget === 'trigger';
+    const inpCount = (state.current.inputs || []).length;
+    const triggerCard = `
+      <div class="wf-node-card is-trigger ${triggerSelected ? 'is-selected' : ''}" data-select-node="trigger">
+        <div class="row" style="gap:10px; align-items:center;">
+          <span class="wf-node-icon">${escapeHtml(state.current.icon || '⚡')}</span>
+          <div style="min-width:0; flex:1;">
+            <div class="row-between" style="gap:6px;">
+              <strong style="font-size:13px;">起点 · 触发方式与参数</strong>
+              ${state.current.exposeAsTool ? '<span class="wf-tag tool">🤖 已暴露给小助手</span>' : ''}
+            </div>
+            <div class="text-xs text-muted truncate" style="margin-top:2px;">
+              ${escapeHtml(describeTrigger(state.current))}${inpCount > 0 ? ` · ${inpCount} 个输入参数` : ''}
+            </div>
+          </div>
+        </div>
+      </div>
+    `;
+
+    const steps = state.current.steps || [];
+    let chainHtml = triggerCard;
+    chainHtml += `<div class="wf-edge-wrap"><button type="button" class="wf-edge-add-btn" data-open-picker="" data-insert-idx="0" title="在此处插入积木步骤">+</button></div>`;
+
+    steps.forEach((st, idx) => {
+      chainHtml += renderFlowNodeHtml(st, idx, steps.length, '');
+      chainHtml += `<div class="wf-edge-wrap"><button type="button" class="wf-edge-add-btn" data-open-picker="" data-insert-idx="${idx + 1}" title="在此处插入积木步骤">+</button></div>`;
+    });
+
+    chainHtml += `<button type="button" class="wf-end-add-btn" data-open-picker="" data-insert-idx="${steps.length}">+ 添加下一步积木</button>`;
+    box.innerHTML = chainHtml;
+  }
+
+  /* ==================== 渲染：右侧人话属性配置抽屉 ==================== */
+
+  function switchDrawerTab(tab) {
+    state.drawerTab = tab === 'runs' ? 'runs' : 'config';
+    $$('#wf-studio-drawer .wf-drawer-tab').forEach((b) => {
+      b.dataset.active = String(b.dataset.drawerTab === state.drawerTab);
+    });
+    $('#wf-drawer-config')?.classList.toggle('hidden', state.drawerTab !== 'config');
+    $('#wf-drawer-runs')?.classList.toggle('hidden', state.drawerTab !== 'runs');
+  }
+
+  function renderTriggerConfigDrawer() {
+    const wf = state.current;
+    const trigType = wf.trigger?.type || 'manual';
+    const vis = parseCronToVisual(wf.trigger?.cron || '0 8 * * *');
+    const webhookUrl = `${window.location.origin}/api/ai/workflows/${encodeURIComponent(wf.id)}/webhook?token=${encodeURIComponent(wf.trigger?.webhookToken || '保存后生成')}`;
+
+    const inputsHtml = (wf.inputs || [])
       .map(
         (inp, idx) => `
-        <div class="row" style="gap:5px; flex-wrap:wrap;" data-inp-idx="${idx}">
-          <input type="text" class="mono" data-inp-field="key" value="${escapeHtml(inp.key || '')}" placeholder="参数键(如 topic)" style="width:96px; font-size:11px; padding:4px 6px;" />
-          <input type="text" data-inp-field="label" value="${escapeHtml(inp.label || '')}" placeholder="中文显示名" style="width:105px; font-size:11px; padding:4px 6px;" />
-          <select data-inp-field="type" style="width:74px; font-size:11px; padding:4px;">
-            <option value="string" ${inp.type === 'string' ? 'selected' : ''}>文本</option>
-            <option value="text" ${inp.type === 'text' ? 'selected' : ''}>多行</option>
-            <option value="number" ${inp.type === 'number' ? 'selected' : ''}>数字</option>
-            <option value="boolean" ${inp.type === 'boolean' ? 'selected' : ''}>布尔</option>
-          </select>
-          <input type="text" data-inp-field="default" value="${escapeHtml(inp.default ?? '')}" placeholder="默认值" style="flex:1; min-width:80px; font-size:11px; padding:4px 6px;" />
-          <label class="row text-xs" style="gap:2px;"><input type="checkbox" data-inp-field="required" ${inp.required ? 'checked' : ''} />必填</label>
-          <button type="button" class="btn btn-outline btn-xs" data-del-inp="${idx}" style="padding:2px 6px; color:var(--error);">✕</button>
+        <div class="row" style="gap:4px;" data-inp-idx="${idx}">
+          <input type="text" data-inp-field="label" value="${escapeHtml(inp.label || '')}" placeholder="中文名" style="flex:1; font-size:11.5px; padding:4px 6px;" />
+          <input type="text" class="mono" data-inp-field="key" value="${escapeHtml(inp.key || '')}" placeholder="键名" style="width:76px; font-size:11px; padding:4px 6px;" />
+          <input type="text" data-inp-field="default" value="${escapeHtml(inp.default ?? '')}" placeholder="默认值" style="width:76px; font-size:11px; padding:4px 6px;" />
+          <button type="button" class="btn btn-outline btn-xs" data-del-inp="${idx}" style="color:var(--error); padding:2px 6px;">✕</button>
         </div>
       `
       )
       .join('');
-  }
 
-  function collectAllStepVars(steps, acc = []) {
-    for (const s of steps || []) {
-      if (s.type === 'llm' || s.type === 'agent') {
-        acc.push({ expr: `{{${s.id}.content}}`, label: `${s.name}·正文` });
-      } else if (s.type === 'template') {
-        acc.push({ expr: `{{${s.id}.text}}`, label: `${s.name}·结果` });
-      } else if (s.type === 'http') {
-        acc.push({ expr: `{{${s.id}.data}}`, label: `${s.name}·数据` });
-      } else {
-        acc.push({ expr: `{{${s.id}}}`, label: `${s.name}` });
+    return `
+      <div class="text-xs fw-600" style="color:var(--primary);">⚡ 起点配置：名称、定时与触发方式</div>
+
+      <div class="wf-field-group">
+        <label class="wf-field-label">工作流图标与名称</label>
+        <div class="row" style="gap:6px;">
+          <input id="cfg-wf-icon" type="text" value="${escapeHtml(wf.icon || '⚡')}" style="width:46px; text-align:center; font-size:15px;" />
+          <input id="cfg-wf-name" type="text" value="${escapeHtml(wf.name || '')}" placeholder="起一个直观的中文名字" style="flex:1;" />
+        </div>
+      </div>
+
+      <div class="wf-field-group">
+        <label class="wf-field-label">用途简介</label>
+        <input id="cfg-wf-desc" type="text" value="${escapeHtml(wf.description || '')}" placeholder="一句话说明这个工作流做什么" style="font-size:12px;" />
+      </div>
+
+      <div class="wf-field-group">
+        <label class="wf-field-label">什么时候运行？</label>
+        <select id="cfg-trig-type" style="font-size:12.5px;">
+          <option value="manual" ${trigType === 'manual' ? 'selected' : ''}>▶ 手动点击 / 小助手调用</option>
+          <option value="cron" ${trigType === 'cron' ? 'selected' : ''}>⏱ 定时自动执行（无需写公式）</option>
+          <option value="webhook" ${trigType === 'webhook' ? 'selected' : ''}>🔗 外部 Webhook HTTP 触发</option>
+        </select>
+      </div>
+
+      ${
+        trigType === 'cron'
+          ? `
+        <div class="wf-meta-box col" style="gap:8px;">
+          <div class="row" style="gap:6px;">
+            <select id="cfg-cron-mode" style="flex:1; font-size:12px;">
+              <option value="daily" ${vis.mode === 'daily' ? 'selected' : ''}>每天固定时间</option>
+              <option value="workdays" ${vis.mode === 'workdays' ? 'selected' : ''}>每个工作日 (周一至周五)</option>
+              <option value="weekly" ${vis.mode === 'weekly' ? 'selected' : ''}>每周固定某天</option>
+              <option value="interval" ${vis.mode === 'interval' ? 'selected' : ''}>每隔 N 分钟</option>
+              <option value="custom" ${vis.mode === 'custom' ? 'selected' : ''}>高级自定义 Cron</option>
+            </select>
+            ${
+              vis.mode === 'weekly'
+                ? `<select id="cfg-cron-dow" style="width:76px; font-size:12px;">
+                    <option value="1" ${vis.dow === '1' ? 'selected' : ''}>周一</option>
+                    <option value="2" ${vis.dow === '2' ? 'selected' : ''}>周二</option>
+                    <option value="3" ${vis.dow === '3' ? 'selected' : ''}>周三</option>
+                    <option value="4" ${vis.dow === '4' ? 'selected' : ''}>周四</option>
+                    <option value="5" ${vis.dow === '5' ? 'selected' : ''}>周五</option>
+                    <option value="6" ${vis.dow === '6' ? 'selected' : ''}>周六</option>
+                    <option value="0" ${vis.dow === '0' ? 'selected' : ''}>周日</option>
+                  </select>`
+                : ''
+            }
+            ${
+              vis.mode === 'interval'
+                ? `<input id="cfg-cron-interval" type="number" min="1" max="59" value="${vis.intervalMin}" style="width:70px; font-size:12px;" />`
+                : vis.mode !== 'custom'
+                  ? `<input id="cfg-cron-time" type="time" value="${vis.time}" style="width:104px; font-size:12px;" />`
+                  : ''
+            }
+          </div>
+          <div class="text-xs text-muted">当前规则：<strong>${escapeHtml(describeCron(wf.trigger?.cron))}</strong> <code style="margin-left:4px;">${escapeHtml(wf.trigger?.cron || '')}</code></div>
+          ${
+            vis.mode === 'custom'
+              ? `<input id="cfg-cron-raw" type="text" class="mono" value="${escapeHtml(wf.trigger?.cron || '0 8 * * *')}" placeholder="分 时 日 月 周，如 0 8 * * *" style="font-size:12px;" />`
+              : ''
+          }
+        </div>
+      `
+          : ''
       }
-      if (s.type === 'condition') {
-        collectAllStepVars(s.config?.thenSteps || [], acc);
-        collectAllStepVars(s.config?.elseSteps || [], acc);
+
+      ${
+        trigType === 'webhook'
+          ? `
+        <div class="wf-meta-box col" style="gap:6px;">
+          <div class="text-xs text-muted">外部 POST 请求此地址即可触发运行：</div>
+          <div class="row" style="gap:6px;">
+            <input id="cfg-webhook-url" type="text" class="mono" readonly value="${escapeHtml(webhookUrl)}" style="flex:1; font-size:11px;" />
+            <button type="button" class="btn btn-outline btn-xs" id="btn-cfg-copy-webhook">复制</button>
+          </div>
+        </div>
+      `
+          : ''
       }
-    }
-    return acc;
+
+      <label class="row text-xs" style="gap:6px; cursor:pointer; padding:8px 10px; border-radius:8px; background:var(--surface-2); border:1px solid var(--border);">
+        <input id="cfg-expose-tool" type="checkbox" ${wf.exposeAsTool ? 'checked' : ''} />
+        <span><strong>允许 2.0 小助手调用</strong>（聊天说“帮我跑一下这个流程”即可触发）</span>
+      </label>
+
+      <details class="wf-adv-details" ${(wf.inputs || []).length ? 'open' : ''}>
+        <summary>📥 可选：运行前需要用户填写的参数（${(wf.inputs || []).length} 个）</summary>
+        <div class="col" style="gap:6px; margin-top:8px;">
+          ${inputsHtml || '<div class="text-xs text-muted">无需手动输入参数时可留空。</div>'}
+          <button type="button" class="btn btn-outline btn-xs" id="btn-cfg-add-input" style="align-self:flex-start;">+ 添加一个输入参数</button>
+        </div>
+      </details>
+    `;
   }
 
-  function renderVarPills() {
-    const box = $('#wf-var-pills');
-    if (!box || !state.current) return;
-    const pills = [
-      { expr: '{{sys.date}}', label: '今日日期' },
-      { expr: '{{sys.time}}', label: '当前时间' }
-    ];
-    for (const inp of state.current.inputs || []) {
-      if (inp.key) pills.push({ expr: `{{input.${inp.key}}}`, label: `输入·${inp.label || inp.key}` });
-    }
-    collectAllStepVars(state.current.steps || [], pills);
-
-    box.innerHTML =
-      '<span class="text-xs text-muted" style="align-self:center;">可用变量：</span>' +
-      pills
-        .map(
-          (p) =>
-            `<button type="button" class="wf-var-pill" data-insert-var="${escapeHtml(p.expr)}" title="点击插入 ${escapeHtml(p.expr)}">${escapeHtml(p.label)} <code>${escapeHtml(p.expr)}</code></button>`
-        )
-        .join('');
-  }
-
-  /**
-   * 递归渲染单个积木卡片（支持顶层步骤与条件分支内部步骤）
-   */
-  function renderStepCardHtml(step, idx, total, pathPrefix = '') {
-    const pathKey = pathPrefix ? `${pathPrefix}.${idx}` : `${idx}`;
-    const meta = STEP_META[step.type] || STEP_META.template;
-    const collapsed = state.collapsedSteps.has(step.id);
-    const live = state.stepLiveStatus[step.id] || '';
-    const liveClass = live ? `is-${live}` : '';
-    const liveBadge =
-      live === 'running'
-        ? '<span class="wf-tag cron">⏳ 执行中...</span>'
-        : live === 'completed'
-          ? '<span class="wf-tag ok">✓ 完成</span>'
-          : live === 'failed'
-            ? '<span class="wf-tag err">✕ 失败</span>'
-            : '';
-
-    let bodyHtml = '';
+  function renderToolSchemaFields(pathKey, step) {
     const cfg = step.config || {};
+    const tool = state.tools.find((t) => t.name === cfg.toolName);
+    const props = tool?.inputSchema?.properties || {};
+    const propKeys = Object.keys(props);
+    const argsObj = cfg.arguments && typeof cfg.arguments === 'object' ? cfg.arguments : {};
+
+    let formHtml = '';
+    if (propKeys.length) {
+      formHtml = propKeys
+        .map((k) => {
+          const def = props[k] || {};
+          const curVal = argsObj[k] !== undefined ? argsObj[k] : '';
+          const fieldId = `tool-arg-${k}`;
+          let inputCtrl = '';
+          if (Array.isArray(def.enum) && def.enum.length) {
+            inputCtrl = `<select id="${fieldId}" data-tool-arg="${escapeHtml(k)}" style="font-size:12px;">
+              <option value="">（默认）</option>
+              ${def.enum.map((ev) => `<option value="${escapeHtml(ev)}" ${String(curVal) === String(ev) ? 'selected' : ''}>${escapeHtml(ev)}</option>`).join('')}
+            </select>`;
+          } else if (def.type === 'boolean') {
+            inputCtrl = `<select id="${fieldId}" data-tool-arg="${escapeHtml(k)}" data-arg-type="boolean" style="font-size:12px;">
+              <option value="">（默认）</option>
+              <option value="true" ${curVal === true || curVal === 'true' ? 'selected' : ''}>是 (true)</option>
+              <option value="false" ${curVal === false || curVal === 'false' ? 'selected' : ''}>否 (false)</option>
+            </select>`;
+          } else {
+            inputCtrl = `<input id="${fieldId}" type="text" data-tool-arg="${escapeHtml(k)}" data-arg-type="${escapeHtml(def.type || 'string')}" value="${escapeHtml(curVal)}" placeholder="${escapeHtml(def.description || k)}" style="font-size:12px;" />`;
+          }
+          return `
+            <div class="wf-field-group">
+              <div class="wf-field-label">
+                <span>${escapeHtml(def.description ? def.description.slice(0, 26) : k)}</span>
+                ${!def.enum && def.type !== 'boolean' ? buildVarSelectHtml(fieldId, step.id) : ''}
+              </div>
+              ${inputCtrl}
+            </div>
+          `;
+        })
+        .join('');
+    } else {
+      formHtml = '<div class="text-xs text-muted">此工具无需填写额外参数，可直接执行。</div>';
+    }
+
+    const argsJson = JSON.stringify(argsObj, null, 2);
+    return `
+      ${formHtml}
+      <details class="wf-adv-details">
+        <summary>⚙ 高级：原始 JSON 参数</summary>
+        <textarea class="mono" rows="3" data-step-path="${pathKey}" data-cfg="arguments" data-is-json="true" style="width:100%; font-size:11.5px; margin-top:6px;">${escapeHtml(argsJson)}</textarea>
+      </details>
+    `;
+  }
+
+  function renderStepConfigDrawer(pathKey, step) {
+    const meta = STEP_META[step.type] || STEP_META.template;
+    const cfg = step.config || {};
+    let fieldsHtml = '';
 
     if (step.type === 'tool') {
       const toolOpts = state.tools
         .map(
           (t) =>
-            `<option value="${escapeHtml(t.name)}" ${cfg.toolName === t.name ? 'selected' : ''}>${escapeHtml(t.category || t.source)} · ${escapeHtml(t.name)}</option>`
+            `<option value="${escapeHtml(t.name)}" ${cfg.toolName === t.name ? 'selected' : ''}>${escapeHtml(t.category || t.source)} · ${escapeHtml(t.displayName || t.name)}</option>`
         )
         .join('');
-      const hasCurrent = state.tools.some((t) => t.name === cfg.toolName);
-      const argsStr = typeof cfg.arguments === 'string' ? cfg.arguments : JSON.stringify(cfg.arguments || {}, null, 2);
-      bodyHtml = `
-        <div class="row" style="gap:8px; flex-wrap:wrap;">
-          <div style="flex:1; min-width:220px;">
-            <div class="text-xs text-muted" style="margin-bottom:3px;">选择工具 / MCP</div>
-            <select data-step-path="${pathKey}" data-cfg="toolName" style="width:100%; font-size:12px;">
-              ${!hasCurrent && cfg.toolName ? `<option value="${escapeHtml(cfg.toolName)}" selected>${escapeHtml(cfg.toolName)}</option>` : ''}
-              ${toolOpts}
-            </select>
-          </div>
+      const hasCur = state.tools.some((t) => t.name === cfg.toolName);
+      fieldsHtml = `
+        <div class="wf-field-group">
+          <label class="wf-field-label">选择要调用的功能 / 工具</label>
+          <select data-step-path="${pathKey}" data-cfg="toolName" data-rerender-drawer="true" style="font-size:12.5px;">
+            ${!hasCur && cfg.toolName ? `<option value="${escapeHtml(cfg.toolName)}" selected>${escapeHtml(cfg.toolName)}</option>` : ''}
+            ${toolOpts}
+          </select>
         </div>
-        <div>
-          <div class="text-xs text-muted" style="margin-bottom:3px;">调用参数 JSON（值内支持 <code>{{变量}}</code> 占位符）</div>
-          <textarea class="mono" rows="3" data-step-path="${pathKey}" data-cfg="arguments" data-is-json="true" style="width:100%; font-size:12px;">${escapeHtml(argsStr)}</textarea>
-        </div>
+        ${renderToolSchemaFields(pathKey, step)}
       `;
     } else if (step.type === 'llm') {
       const modelOpts =
-        '<option value="">跟随所选槽位自动路由</option>' +
-        state.models
-          .map(
-            (m) =>
-              `<option value="${escapeHtml(m.id)}" ${cfg.modelId === m.id ? 'selected' : ''}>${escapeHtml(m.name || m.modelId)}</option>`
-          )
-          .join('');
-      bodyHtml = `
-        <div class="row" style="gap:8px; flex-wrap:wrap;">
-          <label class="row text-xs" style="gap:4px;">槽位
-            <select data-step-path="${pathKey}" data-cfg="slot" style="width:auto; font-size:12px;">
-              <option value="chat" ${cfg.slot === 'chat' ? 'selected' : ''}>对话 (chat)</option>
-              <option value="utility" ${cfg.slot === 'utility' ? 'selected' : ''}>轻量后台 (utility)</option>
-              <option value="vision" ${cfg.slot === 'vision' ? 'selected' : ''}>视觉 (vision)</option>
-            </select>
-          </label>
-          <label class="row text-xs" style="gap:4px;">指定模型
-            <select data-step-path="${pathKey}" data-cfg="modelId" style="width:auto; max-width:220px; font-size:12px;">${modelOpts}</select>
-          </label>
-          <label class="row text-xs" style="gap:4px;">温度
-            <input type="number" step="0.1" min="0" max="2" data-step-path="${pathKey}" data-cfg="temperature" value="${escapeHtml(cfg.temperature ?? 0.6)}" style="width:62px; font-size:12px;" />
-          </label>
-          <label class="row text-xs" style="gap:4px; cursor:pointer;">
-            <input type="checkbox" data-step-path="${pathKey}" data-cfg="enableThinking" ${cfg.enableThinking ? 'checked' : ''} /> 开启思考
-          </label>
+        '<option value="">自动使用默认对话模型</option>' +
+        state.models.map((m) => `<option value="${escapeHtml(m.id)}" ${cfg.modelId === m.id ? 'selected' : ''}>${escapeHtml(m.name || m.modelId)}</option>`).join('');
+      fieldsHtml = `
+        <div class="wf-field-group">
+          <div class="wf-field-label">
+            <span>让 AI 做什么（核心指令）</span>
+            ${buildVarSelectHtml('cfg-llm-prompt', step.id)}
+          </div>
+          <textarea id="cfg-llm-prompt" rows="6" data-step-path="${pathKey}" data-cfg="prompt" placeholder="例如：请把上面查到的待办和随手记总结成 3 条今日必做..." style="font-size:12.5px;">${escapeHtml(cfg.prompt || '')}</textarea>
         </div>
-        <div>
-          <div class="text-xs text-muted" style="margin-bottom:3px;">System Prompt（可选）</div>
-          <textarea rows="2" data-step-path="${pathKey}" data-cfg="systemPrompt" placeholder="设定角色与输出格式要求..." style="width:100%; font-size:12px;">${escapeHtml(cfg.systemPrompt || '')}</textarea>
-        </div>
-        <div>
-          <div class="text-xs text-muted" style="margin-bottom:3px;">User Prompt（支持点击上方变量胶囊插入前置步骤结果）</div>
-          <textarea rows="4" data-step-path="${pathKey}" data-cfg="prompt" placeholder="例如：请根据以下数据生成摘要：{{step_1}}" style="width:100%; font-size:12px;">${escapeHtml(cfg.prompt || '')}</textarea>
-        </div>
+        <details class="wf-adv-details">
+          <summary>⚙ 高级选项（角色设定 / 指定模型 / 温度 / 思考）</summary>
+          <div class="col" style="gap:8px; margin-top:8px;">
+            <div class="wf-field-group">
+              <label class="text-xs text-muted">AI 角色与输出格式要求（System Prompt）</label>
+              <textarea rows="2" data-step-path="${pathKey}" data-cfg="systemPrompt" style="font-size:12px;">${escapeHtml(cfg.systemPrompt || '')}</textarea>
+            </div>
+            <div class="row" style="gap:6px;">
+              <select data-step-path="${pathKey}" data-cfg="slot" style="width:110px; font-size:12px;">
+                <option value="chat" ${cfg.slot === 'chat' ? 'selected' : ''}>对话槽位</option>
+                <option value="utility" ${cfg.slot === 'utility' ? 'selected' : ''}>轻量槽位</option>
+                <option value="vision" ${cfg.slot === 'vision' ? 'selected' : ''}>视觉槽位</option>
+              </select>
+              <select data-step-path="${pathKey}" data-cfg="modelId" style="flex:1; font-size:12px;">${modelOpts}</select>
+            </div>
+            <div class="row-between">
+              <label class="row text-xs" style="gap:4px;">温度 <input type="number" step="0.1" min="0" max="2" data-step-path="${pathKey}" data-cfg="temperature" value="${escapeHtml(cfg.temperature ?? 0.5)}" style="width:58px; font-size:12px;" /></label>
+              <label class="row text-xs" style="gap:4px; cursor:pointer;"><input type="checkbox" data-step-path="${pathKey}" data-cfg="enableThinking" ${cfg.enableThinking ? 'checked' : ''} /> 开启深度思考</label>
+            </div>
+          </div>
+        </details>
       `;
     } else if (step.type === 'agent') {
       const agentOpts = state.agents
-        .map(
-          (a) =>
-            `<option value="${escapeHtml(a.id)}" ${cfg.agentId === a.id ? 'selected' : ''}>${escapeHtml(a.avatar || '🤖')} ${escapeHtml(a.name)}</option>`
-        )
+        .map((a) => `<option value="${escapeHtml(a.id)}" ${cfg.agentId === a.id ? 'selected' : ''}>${escapeHtml(a.avatar || '🤖')} ${escapeHtml(a.name)}</option>`)
         .join('');
-      bodyHtml = `
-        <div class="row" style="gap:8px; flex-wrap:wrap;">
-          <label class="row text-xs" style="gap:4px;">指定 2.0 小助手
-            <select data-step-path="${pathKey}" data-cfg="agentId" style="width:auto; font-size:12px;">
-              ${agentOpts || '<option value="default">默认小助手</option>'}
-            </select>
-          </label>
-          <label class="row text-xs" style="gap:4px;">最大工具步数
-            <input type="number" min="1" max="12" data-step-path="${pathKey}" data-cfg="maxSteps" value="${escapeHtml(cfg.maxSteps ?? 6)}" style="width:58px; font-size:12px;" />
-          </label>
-          <input type="text" data-step-path="${pathKey}" data-cfg="workspaceDir" value="${escapeHtml(cfg.workspaceDir || '')}" placeholder="可选：授权本地工作区路径" style="flex:1; min-width:160px; font-size:12px;" />
+      fieldsHtml = `
+        <div class="wf-field-group">
+          <label class="wf-field-label">派哪位 2.0 小助手出马？</label>
+          <select data-step-path="${pathKey}" data-cfg="agentId" style="font-size:12.5px;">${agentOpts || '<option value="default">默认小助手</option>'}</select>
         </div>
-        <div>
-          <div class="text-xs text-muted" style="margin-bottom:3px;">交给小助手自主执行的任务指令（将自动携带其 SOUL、记忆、Skill 与工具权限）</div>
-          <textarea rows="3" data-step-path="${pathKey}" data-cfg="prompt" placeholder="描述需要小助手自主探索完成的子任务..." style="width:100%; font-size:12px;">${escapeHtml(cfg.prompt || '')}</textarea>
+        <div class="wf-field-group">
+          <div class="wf-field-label">
+            <span>交给小助手的任务</span>
+            ${buildVarSelectHtml('cfg-agent-prompt', step.id)}
+          </div>
+          <textarea id="cfg-agent-prompt" rows="5" data-step-path="${pathKey}" data-cfg="prompt" style="font-size:12.5px;">${escapeHtml(cfg.prompt || '')}</textarea>
         </div>
+        <details class="wf-adv-details">
+          <summary>⚙ 高级选项（最大工具步数 / 工作区目录）</summary>
+          <div class="col" style="gap:8px; margin-top:8px;">
+            <label class="row text-xs" style="gap:6px;">最大工具步数 <input type="number" min="1" max="12" data-step-path="${pathKey}" data-cfg="maxSteps" value="${escapeHtml(cfg.maxSteps ?? 6)}" style="width:62px;" /></label>
+            <input type="text" data-step-path="${pathKey}" data-cfg="workspaceDir" value="${escapeHtml(cfg.workspaceDir || '')}" placeholder="可选：授权本地目录路径" style="font-size:12px;" />
+          </div>
+        </details>
       `;
     } else if (step.type === 'condition') {
-      const opOpts = OPERATORS.map(
-        (o) => `<option value="${o.value}" ${cfg.operator === o.value ? 'selected' : ''}>${o.label}</option>`
-      ).join('');
-      const thenSteps = Array.isArray(cfg.thenSteps) ? cfg.thenSteps : [];
-      const elseSteps = Array.isArray(cfg.elseSteps) ? cfg.elseSteps : [];
-      bodyHtml = `
-        <div class="row" style="gap:6px; flex-wrap:wrap;">
-          <input type="text" class="mono" data-step-path="${pathKey}" data-cfg="left" value="${escapeHtml(cfg.left || '')}" placeholder="左侧值，如 {{step_1}}" style="flex:1; min-width:150px; font-size:12px;" />
-          <select data-step-path="${pathKey}" data-cfg="operator" style="width:auto; font-size:12px;">${opOpts}</select>
-          <input type="text" class="mono" data-step-path="${pathKey}" data-cfg="right" value="${escapeHtml(cfg.right || '')}" placeholder="对比值（判空可留空）" style="flex:1; min-width:120px; font-size:12px;" />
+      const opOpts = OPERATORS.map((o) => `<option value="${o.value}" ${cfg.operator === o.value ? 'selected' : ''}>${o.label}</option>`).join('');
+      fieldsHtml = `
+        <div class="wf-field-group">
+          <div class="wf-field-label">
+            <span>检查哪一步的结果？</span>
+            ${buildVarSelectHtml('cfg-cond-left', step.id)}
+          </div>
+          <input id="cfg-cond-left" type="text" class="mono" data-step-path="${pathKey}" data-cfg="left" value="${escapeHtml(cfg.left || '')}" placeholder="点右上角下拉选择要检查的步骤结果" style="font-size:12px;" />
         </div>
-        <div class="wf-branch-grid">
-          <div class="wf-branch-col then-col">
-            <div class="row-between">
-              <strong class="text-xs" style="color:var(--success);">✅ 满足条件时执行 (Then)</strong>
-              <select class="wf-branch-add" data-branch-add="${pathKey}.then" style="width:auto; font-size:11px; padding:2px 6px;">
-                <option value="">+ 添加子步骤</option>
-                <option value="tool">🔧 工具</option>
-                <option value="llm">🤖 大模型</option>
-                <option value="agent">🧠 小助手</option>
-                <option value="http">🌐 HTTP</option>
-                <option value="template">🧩 模板</option>
-                <option value="notify">📬 通知</option>
-                <option value="email">📧 提醒邮箱</option>
-              </select>
-            </div>
-            ${
-              thenSteps.length
-                ? thenSteps.map((st, i) => renderStepCardHtml(st, i, thenSteps.length, `${pathKey}.then`)).join('')
-                : '<div class="text-xs text-muted" style="padding:8px; text-align:center;">暂无子步骤</div>'
-            }
-          </div>
-          <div class="wf-branch-col else-col">
-            <div class="row-between">
-              <strong class="text-xs" style="color:var(--warning);">❌ 不满足时执行 (Else)</strong>
-              <select class="wf-branch-add" data-branch-add="${pathKey}.else" style="width:auto; font-size:11px; padding:2px 6px;">
-                <option value="">+ 添加子步骤</option>
-                <option value="tool">🔧 工具</option>
-                <option value="llm">🤖 大模型</option>
-                <option value="agent">🧠 小助手</option>
-                <option value="http">🌐 HTTP</option>
-                <option value="template">🧩 模板</option>
-                <option value="notify">📬 通知</option>
-                <option value="email">📧 提醒邮箱</option>
-              </select>
-            </div>
-            ${
-              elseSteps.length
-                ? elseSteps.map((st, i) => renderStepCardHtml(st, i, elseSteps.length, `${pathKey}.else`)).join('')
-                : '<div class="text-xs text-muted" style="padding:8px; text-align:center;">暂无子步骤</div>'
-            }
-          </div>
+        <div class="wf-field-group">
+          <label class="wf-field-label">判断条件</label>
+          <select data-step-path="${pathKey}" data-cfg="operator" style="font-size:12.5px;">${opOpts}</select>
+        </div>
+        <div class="wf-field-group">
+          <label class="wf-field-label">对比值（判断“非空/为空”时无需填写）</label>
+          <input type="text" data-step-path="${pathKey}" data-cfg="right" value="${escapeHtml(cfg.right || '')}" placeholder="例如：紧急 / 0 / 成功" style="font-size:12px;" />
         </div>
       `;
     } else if (step.type === 'http') {
-      const headersStr = typeof cfg.headers === 'string' ? cfg.headers : JSON.stringify(cfg.headers || {}, null, 2);
-      const bodyStr = typeof cfg.body === 'object' ? JSON.stringify(cfg.body, null, 2) : String(cfg.body ?? '');
-      bodyHtml = `
-        <div class="row" style="gap:6px;">
-          <select data-step-path="${pathKey}" data-cfg="method" style="width:92px; font-size:12px;">
-            ${['GET', 'POST', 'PUT', 'PATCH', 'DELETE'].map((m) => `<option value="${m}" ${cfg.method === m ? 'selected' : ''}>${m}</option>`).join('')}
-          </select>
-          <input type="text" class="mono" data-step-path="${pathKey}" data-cfg="url" value="${escapeHtml(cfg.url || '')}" placeholder="https://api.example.com/..." style="flex:1; font-size:12px;" />
-        </div>
-        <div class="wf-meta-grid">
-          <div>
-            <div class="text-xs text-muted" style="margin-bottom:3px;">Headers JSON</div>
-            <textarea class="mono" rows="2" data-step-path="${pathKey}" data-cfg="headers" data-is-json="true" style="width:100%; font-size:11px;">${escapeHtml(headersStr)}</textarea>
+      fieldsHtml = `
+        <div class="wf-field-group">
+          <div class="wf-field-label">
+            <span>请求地址 (URL)</span>
+            ${buildVarSelectHtml('cfg-http-url', step.id)}
           </div>
-          <div>
-            <div class="text-xs text-muted" style="margin-bottom:3px;">Body（POST/PUT 时发送，支持 JSON 或模板）</div>
-            <textarea class="mono" rows="2" data-step-path="${pathKey}" data-cfg="body" style="width:100%; font-size:11px;">${escapeHtml(bodyStr)}</textarea>
+          <div class="row" style="gap:6px;">
+            <select data-step-path="${pathKey}" data-cfg="method" style="width:82px; font-size:12px;">
+              ${['GET', 'POST', 'PUT', 'DELETE'].map((m) => `<option value="${m}" ${cfg.method === m ? 'selected' : ''}>${m}</option>`).join('')}
+            </select>
+            <input id="cfg-http-url" type="text" class="mono" data-step-path="${pathKey}" data-cfg="url" value="${escapeHtml(cfg.url || '')}" style="flex:1; font-size:12px;" />
           </div>
         </div>
+        <details class="wf-adv-details">
+          <summary>⚙ 高级选项（Headers / Body）</summary>
+          <div class="col" style="gap:6px; margin-top:8px;">
+            <textarea class="mono" rows="2" data-step-path="${pathKey}" data-cfg="headers" data-is-json="true" placeholder="Headers JSON" style="font-size:11.5px;">${escapeHtml(JSON.stringify(cfg.headers || {}, null, 2))}</textarea>
+            <textarea class="mono" rows="3" data-step-path="${pathKey}" data-cfg="body" placeholder="请求体 Body" style="font-size:11.5px;">${escapeHtml(typeof cfg.body === 'object' ? JSON.stringify(cfg.body, null, 2) : String(cfg.body ?? ''))}</textarea>
+          </div>
+        </details>
       `;
     } else if (step.type === 'template') {
-      bodyHtml = `
-        <div class="row-between">
-          <span class="text-xs text-muted">确定性模板拼接（0 Token 消耗，支持任意 <code>{{变量}}</code>）</span>
-          <label class="row text-xs" style="gap:4px; cursor:pointer;">
-            <input type="checkbox" data-step-path="${pathKey}" data-cfg="parseJson" ${cfg.parseJson ? 'checked' : ''} /> 输出解析为 JSON
-          </label>
+      fieldsHtml = `
+        <div class="wf-field-group">
+          <div class="wf-field-label">
+            <span>排版模板内容（0 Token）</span>
+            ${buildVarSelectHtml('cfg-tpl-body', step.id)}
+          </div>
+          <textarea id="cfg-tpl-body" rows="6" data-step-path="${pathKey}" data-cfg="template" style="font-size:12.5px;">${escapeHtml(cfg.template || '')}</textarea>
         </div>
-        <textarea rows="3" data-step-path="${pathKey}" data-cfg="template" placeholder="例如：# 报告\n日期：{{sys.date}}\n内容：{{step_1.content}}" style="width:100%; font-size:12px;">${escapeHtml(cfg.template || '')}</textarea>
+        <label class="row text-xs" style="gap:4px; cursor:pointer;">
+          <input type="checkbox" data-step-path="${pathKey}" data-cfg="parseJson" ${cfg.parseJson ? 'checked' : ''} /> 输出结果按 JSON 解析
+        </label>
       `;
     } else if (step.type === 'notify') {
-      bodyHtml = `
-        <div class="row" style="gap:8px; flex-wrap:wrap;">
-          <input type="text" data-step-path="${pathKey}" data-cfg="title" value="${escapeHtml(cfg.title || '')}" placeholder="通知标题（支持 {{sys.date}}）" style="flex:1; font-size:12px;" />
+      fieldsHtml = `
+        <div class="wf-field-group">
+          <div class="wf-field-label">
+            <span>消息标题</span>
+            ${buildVarSelectHtml('cfg-notify-title', step.id)}
+          </div>
+          <input id="cfg-notify-title" type="text" data-step-path="${pathKey}" data-cfg="title" value="${escapeHtml(cfg.title || '')}" style="font-size:12.5px;" />
         </div>
-        <div>
-          <div class="text-xs text-muted" style="margin-bottom:3px;">通知正文（支持 Markdown 与变量引用，将推送到 2.0 主动收件箱与桌面通知）</div>
-          <textarea rows="3" data-step-path="${pathKey}" data-cfg="content" placeholder="例如：{{step_summary.content}}" style="width:100%; font-size:12px;">${escapeHtml(cfg.content || '')}</textarea>
+        <div class="wf-field-group">
+          <div class="wf-field-label">
+            <span>消息正文（支持 Markdown 表格与排版）</span>
+            ${buildVarSelectHtml('cfg-notify-content', step.id)}
+          </div>
+          <textarea id="cfg-notify-content" rows="5" data-step-path="${pathKey}" data-cfg="content" style="font-size:12.5px;">${escapeHtml(cfg.content || '')}</textarea>
         </div>
       `;
     } else if (step.type === 'email') {
-      bodyHtml = `
-        <div class="row" style="gap:8px; flex-wrap:wrap;">
-          <input type="text" data-step-path="${pathKey}" data-cfg="subject" value="${escapeHtml(cfg.subject || '')}" placeholder="邮件主题（支持 {{sys.date}}）" style="flex:1; min-width:200px; font-size:12px;" />
-          <input type="text" data-step-path="${pathKey}" data-cfg="to" value="${escapeHtml(cfg.to || '')}" placeholder="收件人邮箱（留空自动发往系统已配置提醒邮箱）" style="flex:1; min-width:220px; font-size:12px;" />
+      fieldsHtml = `
+        <div class="wf-field-group">
+          <div class="wf-field-label">
+            <span>邮件主题</span>
+            ${buildVarSelectHtml('cfg-email-subject', step.id)}
+          </div>
+          <input id="cfg-email-subject" type="text" data-step-path="${pathKey}" data-cfg="subject" value="${escapeHtml(cfg.subject || '')}" style="font-size:12.5px;" />
         </div>
-        <div class="row-between">
-          <span class="text-xs text-muted">将通过「📧 邮箱管理」已配置的 SMTP 自动投递至提醒邮箱（留空收件人即使用兜底提醒邮箱 / 本人邮箱）</span>
-          <label class="row text-xs" style="gap:4px; cursor:pointer; white-space:nowrap;">
-            <input type="checkbox" data-step-path="${pathKey}" data-cfg="renderMarkdownHtml" ${cfg.renderMarkdownHtml !== false ? 'checked' : ''} /> Markdown 自动转精美 HTML 邮件
-          </label>
+        <div class="wf-field-group">
+          <div class="wf-field-label">
+            <span>邮件正文（支持 Markdown）</span>
+            ${buildVarSelectHtml('cfg-email-content', step.id)}
+          </div>
+          <textarea id="cfg-email-content" rows="5" data-step-path="${pathKey}" data-cfg="content" style="font-size:12.5px;">${escapeHtml(cfg.content || '')}</textarea>
         </div>
-        <textarea rows="4" data-step-path="${pathKey}" data-cfg="content" placeholder="邮件正文（支持 Markdown 与变量胶囊，例如：{{step_summary.content}}）" style="width:100%; font-size:12px;">${escapeHtml(cfg.content || '')}</textarea>
+        <div class="wf-field-group">
+          <label class="wf-field-label">收件邮箱（留空自动发往系统已配置提醒邮箱）</label>
+          <input type="text" data-step-path="${pathKey}" data-cfg="to" value="${escapeHtml(cfg.to || '')}" placeholder="留空 = 使用「📧 邮箱」中配置的提醒邮箱" style="font-size:12px;" />
+        </div>
+        <label class="row text-xs" style="gap:4px; cursor:pointer;">
+          <input type="checkbox" data-step-path="${pathKey}" data-cfg="renderMarkdownHtml" ${cfg.renderMarkdownHtml !== false ? 'checked' : ''} /> 自动将 Markdown 转为精美 HTML 邮件
+        </label>
       `;
     }
 
     return `
-      <div class="wf-step-card ${collapsed ? 'collapsed' : ''} ${liveClass}" data-step-id="${escapeHtml(step.id)}" data-step-type="${escapeHtml(step.type)}">
-        <div class="wf-step-head">
-          <div class="row" style="gap:6px; flex:1; min-width:180px;">
-            <span class="wf-step-badge">${meta.icon} ${meta.label}</span>
-            <input type="text" data-step-path="${pathKey}" data-step-prop="name" value="${escapeHtml(step.name)}" style="flex:1; min-width:110px; font-size:12px; font-weight:600; padding:3px 7px;" />
-            <code class="text-xs text-muted" style="cursor:pointer;" data-copy-var="{{${escapeHtml(step.id)}}}" title="点击复制变量引用 {{${escapeHtml(step.id)}}}">${escapeHtml(step.id)}</code>
-            ${liveBadge}
-          </div>
-          <div class="row" style="gap:4px;">
-            <select data-step-path="${pathKey}" data-step-prop="onError" title="单步失败策略" style="width:auto; font-size:11px; padding:2px 5px;">
-              <option value="stop" ${step.onError !== 'continue' ? 'selected' : ''}>失败中断</option>
-              <option value="continue" ${step.onError === 'continue' ? 'selected' : ''}>失败继续</option>
-            </select>
-            <button type="button" class="btn btn-outline btn-xs" data-move-step="${pathKey}" data-dir="-1" ${idx === 0 ? 'disabled' : ''} title="上移">↑</button>
-            <button type="button" class="btn btn-outline btn-xs" data-move-step="${pathKey}" data-dir="1" ${idx === total - 1 ? 'disabled' : ''} title="下移">↓</button>
-            <button type="button" class="btn btn-outline btn-xs" data-toggle-collapse="${escapeHtml(step.id)}">${collapsed ? '展开' : '收起'}</button>
-            <button type="button" class="btn btn-outline btn-xs" data-del-step="${pathKey}" style="color:var(--error);" title="删除步骤">✕</button>
-          </div>
-        </div>
-        <div class="wf-step-body">${bodyHtml}</div>
+      <div class="row-between">
+        <span class="text-xs fw-600" style="color:var(--primary);">${meta.icon} ${meta.label}</span>
+        <button type="button" class="btn btn-outline btn-xs" data-del-step="${pathKey}" style="color:var(--error);">删除此步</button>
       </div>
+
+      <div class="wf-field-group">
+        <label class="wf-field-label">步骤名称</label>
+        <input type="text" data-step-path="${pathKey}" data-step-prop="name" value="${escapeHtml(step.name)}" style="font-size:13px; font-weight:600;" />
+      </div>
+
+      ${fieldsHtml}
+
+      <details class="wf-adv-details">
+        <summary>🛠 步骤标识与容错策略</summary>
+        <div class="col" style="gap:6px; margin-top:8px;">
+          <div class="text-xs text-muted">变量引用 ID：<code>${escapeHtml(getVarExprForStep(step))}</code></div>
+          <label class="row text-xs" style="gap:6px;">
+            出错时如何处理
+            <select data-step-path="${pathKey}" data-step-prop="onError" style="width:auto; font-size:11.5px;">
+              <option value="stop" ${step.onError !== 'continue' ? 'selected' : ''}>立即停止整条流程</option>
+              <option value="continue" ${step.onError === 'continue' ? 'selected' : ''}>跳过错误继续下一步</option>
+            </select>
+          </label>
+        </div>
+      </details>
     `;
   }
 
-  function renderSteps() {
-    const box = $('#wf-steps-container');
+  function renderConfigDrawer() {
+    const box = $('#wf-drawer-config');
     if (!box || !state.current) return;
-    const steps = state.current.steps || [];
-    if (!steps.length) {
-      box.innerHTML = '<div class="text-xs text-muted" style="padding:20px; text-align:center;">还没有任何积木步骤，点击下方按钮添加第一步吧。</div>';
+    if (state.selectedTarget === 'trigger') {
+      box.innerHTML = renderTriggerConfigDrawer();
       return;
     }
-    box.innerHTML = steps
-      .map((st, idx) => {
-        const card = renderStepCardHtml(st, idx, steps.length, '');
-        return idx < steps.length - 1 ? `${card}<div class="wf-step-connector"></div>` : card;
-      })
-      .join('');
+    const resolved = resolveStepContainer(state.selectedTarget);
+    if (!resolved?.step) {
+      state.selectedTarget = 'trigger';
+      box.innerHTML = renderTriggerConfigDrawer();
+      return;
+    }
+    box.innerHTML = renderStepConfigDrawer(state.selectedTarget, resolved.step);
   }
 
   function renderRunInputsForm() {
@@ -633,22 +1071,16 @@ export function createWorkflowsModule({ onStatusChanged, ensureVaultUnlocked }) 
     if (!box || !state.current) return;
     const inputs = state.current.inputs || [];
     if (!inputs.length) {
-      box.innerHTML = '<div class="text-xs text-muted">此工作流无需手动输入参数，可直接点击「▶ 立即试跑」。</div>';
+      box.innerHTML = '<div class="text-xs text-muted">此流程无需手动填参数，点上方「▶ 试跑」即可运行。</div>';
       return;
     }
     box.innerHTML = inputs
       .map((inp) => {
         const val = inp.default ?? '';
-        const inputEl =
-          inp.type === 'text'
-            ? `<textarea rows="2" data-run-input="${escapeHtml(inp.key)}" placeholder="${escapeHtml(inp.description || '')}" style="width:100%; font-size:12px;">${escapeHtml(val)}</textarea>`
-            : inp.type === 'boolean'
-              ? `<select data-run-input="${escapeHtml(inp.key)}" style="width:100%; font-size:12px;"><option value="true" ${val === true || val === 'true' ? 'selected' : ''}>true</option><option value="false" ${val !== true && val !== 'true' ? 'selected' : ''}>false</option></select>`
-              : `<input type="${inp.type === 'number' ? 'number' : 'text'}" data-run-input="${escapeHtml(inp.key)}" value="${escapeHtml(val)}" placeholder="${escapeHtml(inp.description || '')}" style="width:100%; font-size:12px;" />`;
         return `
-          <div>
-            <div class="text-xs fw-600" style="margin-bottom:3px;">${escapeHtml(inp.label || inp.key)} ${inp.required ? '<span style="color:var(--error);">*</span>' : ''}</div>
-            ${inputEl}
+          <div class="wf-field-group">
+            <label class="text-xs fw-600">${escapeHtml(inp.label || inp.key)} ${inp.required ? '<span style="color:var(--error);">*</span>' : ''}</label>
+            <input type="${inp.type === 'number' ? 'number' : 'text'}" data-run-input="${escapeHtml(inp.key)}" value="${escapeHtml(val)}" placeholder="${escapeHtml(inp.description || '')}" style="font-size:12px;" />
           </div>
         `;
       })
@@ -659,23 +1091,16 @@ export function createWorkflowsModule({ onStatusChanged, ensureVaultUnlocked }) 
     const box = $('#wf-runs-list');
     if (!box) return;
     if (!state.runs.length) {
-      box.innerHTML = '<div class="text-xs text-muted" style="padding:12px; text-align:center;">暂无执行记录</div>';
+      box.innerHTML = '<span class="text-xs text-muted">暂无执行记录</span>';
       return;
     }
     box.innerHTML = state.runs
+      .slice(0, 8)
       .map((r) => {
         const active = r.runId === state.selectedRunId;
         const icon = r.status === 'completed' ? '✅' : r.status === 'failed' ? '❌' : '⏳';
-        const dur = r.durationMs != null ? `${(r.durationMs / 1000).toFixed(1)}s` : '-';
-        return `
-          <div class="wf-run-item ${active ? 'active' : ''}" data-run-id="${escapeHtml(r.runId)}">
-            <div class="row-between">
-              <span>${icon} ${escapeHtml(r.triggerType || 'manual')}</span>
-              <span class="text-xs text-muted">${dur}</span>
-            </div>
-            <div class="text-xs text-muted" style="margin-top:2px;">${escapeHtml(formatTime(r.startedAt))}</div>
-          </div>
-        `;
+        const t = formatTime(r.startedAt).slice(5);
+        return `<button type="button" class="btn ${active ? 'btn-primary' : 'btn-outline'} btn-xs" data-run-id="${escapeHtml(r.runId)}" style="font-size:11px;">${icon} ${escapeHtml(t)}</button>`;
       })
       .join('');
   }
@@ -684,29 +1109,18 @@ export function createWorkflowsModule({ onStatusChanged, ensureVaultUnlocked }) 
     const box = $('#wf-run-waterfall');
     const summary = $('#wf-run-summary');
     if (!box || !detail) return;
-
-    const durText = detail.durationMs != null ? `${(detail.durationMs / 1000).toFixed(2)}s` : '-';
-    const tokens = detail.usage?.total_tokens ? ` · ${detail.usage.total_tokens} tokens` : '';
-    if (summary) {
-      summary.textContent = `状态: ${detail.status} · 耗时: ${durText}${tokens}`;
-    }
+    const dur = detail.durationMs != null ? `${(detail.durationMs / 1000).toFixed(1)}s` : '-';
+    if (summary) summary.textContent = `${detail.status === 'completed' ? '✅ 成功' : '❌ 失败'} · ${dur}`;
 
     const steps = detail.steps || [];
-    const headerErr = detail.errorText
-      ? `<div class="wf-waterfall-step" style="border-color:var(--error); color:var(--error); font-size:12px;">❌ 流程异常：${escapeHtml(detail.errorText)}</div>`
+    const errHtml = detail.errorText
+      ? `<div class="wf-waterfall-step" style="border-color:var(--error); color:var(--error); font-size:12px;">❌ ${escapeHtml(detail.errorText)}</div>`
       : '';
-
-    if (!steps.length) {
-      box.innerHTML = headerErr || '<div class="text-xs text-muted" style="padding:14px; text-align:center;">暂无步骤轨迹。</div>';
-      return;
-    }
-
     box.innerHTML =
-      headerErr +
+      errHtml +
       steps
         .map((st, i) => {
           const icon = st.status === 'completed' ? '✅' : st.status === 'failed' ? '❌' : '⏳';
-          const dur = st.durationMs != null ? `${st.durationMs}ms` : '-';
           const outObj = st.output?.output ?? st.output;
           const outText =
             typeof outObj === 'string'
@@ -717,94 +1131,47 @@ export function createWorkflowsModule({ onStatusChanged, ensureVaultUnlocked }) 
           return `
             <details class="wf-waterfall-step" ${i === steps.length - 1 || st.status === 'failed' ? 'open' : ''}>
               <summary class="row-between" style="cursor:pointer; font-size:12px;">
-                <span>${icon} <strong>${escapeHtml(st.nodeId)}</strong> <span class="text-xs text-muted">(${escapeHtml(st.nodeType)})</span></span>
-                <span class="text-xs text-muted">${dur}</span>
+                <span>${icon} <strong>${escapeHtml(st.nodeId)}</strong></span>
+                <span class="text-xs text-muted">${st.durationMs != null ? st.durationMs + 'ms' : '-'}</span>
               </summary>
-              ${st.errorText ? `<div class="text-xs" style="color:var(--error); margin-top:6px;">错误：${escapeHtml(st.errorText)}</div>` : ''}
-              <pre>${escapeHtml(String(outText || '').slice(0, 4000))}</pre>
+              ${st.errorText ? `<div class="text-xs" style="color:var(--error); margin-top:4px;">${escapeHtml(st.errorText)}</div>` : ''}
+              <pre>${escapeHtml(String(outText || '').slice(0, 3500))}</pre>
             </details>
           `;
         })
         .join('');
   }
 
-  /* ==================== 路径定位与步骤增删改 ==================== */
+  function selectWorkflow(wf, isNewDraft = false, selectTarget = 'trigger') {
+    state.current = deepClone(wf);
+    state.isNewDraft = Boolean(isNewDraft);
+    state.selectedTarget = selectTarget;
+    state.stepLiveStatus = {};
+    state.selectedRunId = '';
 
-  function resolveStepContainer(pathKey) {
-    const parts = String(pathKey).split('.');
-    let list = state.current.steps;
-    for (let i = 0; i < parts.length - 1; i++) {
-      const token = parts[i];
-      if (token === 'then') {
-        // 已在上一步定位到对象
-        continue;
-      } else if (token === 'else') {
-        continue;
-      } else {
-        const idx = Number(token);
-        const step = list[idx];
-        if (!step) return null;
-        const nextToken = parts[i + 1];
-        if (nextToken === 'then') {
-          if (!Array.isArray(step.config.thenSteps)) step.config.thenSteps = [];
-          list = step.config.thenSteps;
-        } else if (nextToken === 'else') {
-          if (!Array.isArray(step.config.elseSteps)) step.config.elseSteps = [];
-          list = step.config.elseSteps;
-        }
-      }
-    }
-    const index = Number(parts[parts.length - 1]);
-    return { list, index, step: list[index] };
+    $('#wf-empty-state')?.classList.add('hidden');
+    $('#wf-canvas-wrap')?.classList.remove('hidden');
+
+    renderList();
+    renderFlowchart();
+    renderConfigDrawer();
+    renderRunInputsForm();
+    switchDrawerTab('config');
+    loadRuns(state.current.id);
   }
 
-  function resolveBranchList(branchKey) {
-    // 形如 "1.then" 或 "1.then.0.else"
-    const parts = String(branchKey).split('.');
-    const branchSide = parts.pop(); // 'then' | 'else'
-    const target = resolveStepContainer(parts.join('.'));
-    if (!target || !target.step) return null;
-    const key = branchSide === 'then' ? 'thenSteps' : 'elseSteps';
-    if (!Array.isArray(target.step.config[key])) target.step.config[key] = [];
-    return target.step.config[key];
-  }
-
-  function syncTopMetaFromDom() {
-    if (!state.current) return;
-    state.current.icon = ($('#wf-icon')?.value || '⚡').trim() || '⚡';
-    state.current.name = ($('#wf-name')?.value || '未命名工作流').trim() || '未命名工作流';
-    state.current.description = ($('#wf-desc')?.value || '').trim();
-    state.current.enabled = Boolean($('#wf-enabled')?.checked);
-    state.current.exposeAsTool = Boolean($('#wf-expose-tool')?.checked);
-    state.current.trigger = {
-      ...(state.current.trigger || {}),
-      type: $('#wf-trigger-type')?.value || 'manual',
-      cron: ($('#wf-trigger-cron')?.value || '0 8 * * *').trim()
-    };
-  }
-
-  /* ==================== 核心操作：保存 / 删除 / 试跑 / AI 生成 ==================== */
+  /* ==================== 保存 / 删除 / 试跑 / 向导 / AI 生成 ==================== */
 
   async function saveCurrentWorkflow() {
     if (!state.current) return;
-    syncTopMetaFromDom();
     try {
-      let res;
-      if (state.isNewDraft) {
-        res = await fetchJson('/api/ai/workflows', {
-          method: 'POST',
-          body: JSON.stringify(state.current)
-        });
-      } else {
-        res = await fetchJson(`/api/ai/workflows/${encodeURIComponent(state.current.id)}`, {
-          method: 'PUT',
-          body: JSON.stringify(state.current)
-        });
-      }
+      const res = state.isNewDraft
+        ? await fetchJson('/api/ai/workflows', { method: 'POST', body: JSON.stringify(state.current) })
+        : await fetchJson(`/api/ai/workflows/${encodeURIComponent(state.current.id)}`, { method: 'PUT', body: JSON.stringify(state.current) });
       showToast(`✅ 工作流「${res.workflow.name}」已保存`);
       state.isNewDraft = false;
       await loadAll(res.workflow.id);
-      if (typeof onStatusChanged === 'function') onStatusChanged();
+      onStatusChanged?.();
     } catch (err) {
       showToast(`保存失败: ${err.message}`, 3500);
     }
@@ -818,13 +1185,13 @@ export function createWorkflowsModule({ onStatusChanged, ensureVaultUnlocked }) 
       await loadAll();
       return;
     }
-    if (!confirm(`确定删除工作流「${state.current.name}」吗？此操作不可撤销。`)) return;
+    if (!confirm(`确定删除工作流「${state.current.name}」吗？`)) return;
     try {
       await fetchJson(`/api/ai/workflows/${encodeURIComponent(state.current.id)}`, { method: 'DELETE' });
       showToast('已删除工作流');
       state.current = null;
       await loadAll();
-      if (typeof onStatusChanged === 'function') onStatusChanged();
+      onStatusChanged?.();
     } catch (err) {
       showToast(`删除失败: ${err.message}`);
     }
@@ -832,8 +1199,7 @@ export function createWorkflowsModule({ onStatusChanged, ensureVaultUnlocked }) 
 
   async function runCurrentWorkflow() {
     if (!state.current) return;
-    syncTopMetaFromDom();
-
+    switchDrawerTab('runs');
     const inputs = {};
     document.querySelectorAll('[data-run-input]').forEach((el) => {
       inputs[el.dataset.runInput] = el.value;
@@ -841,13 +1207,10 @@ export function createWorkflowsModule({ onStatusChanged, ensureVaultUnlocked }) 
 
     const runBtn = $('#btn-wf-run');
     const abortBtn = $('#btn-wf-abort');
-    if (runBtn) {
-      runBtn.disabled = true;
-      runBtn.textContent = '⏳ 运行中...';
-    }
+    if (runBtn) { runBtn.disabled = true; runBtn.textContent = '⏳ 运行中...'; }
     abortBtn?.classList.remove('hidden');
     state.stepLiveStatus = {};
-    renderSteps();
+    renderFlowchart();
 
     try {
       const targetId = state.current.id || 'draft';
@@ -855,119 +1218,248 @@ export function createWorkflowsModule({ onStatusChanged, ensureVaultUnlocked }) 
         method: 'POST',
         body: JSON.stringify({ inputs, workflowOverride: state.current })
       });
-      if (res.detail) {
-        renderWaterfall(res.detail);
-      }
-      showToast(`✅ 工作流执行完成（耗时 ${((res.durationMs || 0) / 1000).toFixed(1)}s）`);
-      await loadAll(state.isNewDraft ? '' : state.current.id);
+      if (res.detail) renderWaterfall(res.detail);
+      showToast(`✅ 试跑完成（耗时 ${((res.durationMs || 0) / 1000).toFixed(1)}s）`);
+      if (!state.isNewDraft) await loadAll(state.current.id);
     } catch (err) {
       if (err.code === 'VAULT_LOCKED' && typeof ensureVaultUnlocked === 'function') {
-        const unlocked = await ensureVaultUnlocked('工作流需要调用大模型，请先解锁 1.0 加密金库。');
-        if (unlocked) return runCurrentWorkflow();
+        const ok = await ensureVaultUnlocked('工作流需要调用大模型，请先解锁 1.0 加密金库。');
+        if (ok) return runCurrentWorkflow();
       }
-      showToast(`工作流执行失败: ${err.message}`, 4000);
+      showToast(`试跑失败: ${err.message}`, 4000);
       if (!state.isNewDraft) await loadRuns(state.current.id);
     } finally {
       state.runningRunId = '';
-      if (runBtn) {
-        runBtn.disabled = false;
-        runBtn.textContent = '▶ 立即试跑';
-      }
+      if (runBtn) { runBtn.disabled = false; runBtn.textContent = '▶ 试跑'; }
       abortBtn?.classList.add('hidden');
     }
   }
 
-  async function generateByAi(modifyCurrent = false) {
-    const reqText = ($('#wf-ai-prompt')?.value || '').trim();
+  async function runAiGenerate(requirement, modifyCurrent = false) {
+    const reqText = String(requirement || '').trim();
     if (!reqText) {
-      showToast('请先在输入框描述你想要的工作流需求');
-      $('#wf-ai-prompt')?.focus();
+      showToast('请先输入一句话需求描述');
       return;
     }
-    if (modifyCurrent && !state.current) {
-      showToast('请先在左侧选择一条工作流，或点击「✨ AI 生成新工作流」');
-      return;
-    }
-
-    const btn = modifyCurrent ? $('#btn-wf-ai-modify') : $('#btn-wf-ai-gen');
-    const oldText = btn?.textContent || '';
-    if (btn) {
-      btn.disabled = true;
-      btn.textContent = '✨ AI 构思编排中...';
-    }
-
+    const btn = $('#btn-wf-ai-gen');
+    if (btn) { btn.disabled = true; btn.textContent = '✨ AI 编排中...'; }
     try {
-      if (modifyCurrent) syncTopMetaFromDom();
       const res = await fetchJson('/api/ai/workflows/ai-generate', {
         method: 'POST',
-        body: JSON.stringify({
-          requirement: reqText,
-          existingWorkflow: modifyCurrent ? state.current : null
-        })
+        body: JSON.stringify({ requirement: reqText, existingWorkflow: modifyCurrent ? state.current : null })
       });
       if (res.workflow) {
-        selectWorkflow(res.workflow, !modifyCurrent || state.isNewDraft);
-        showToast('✨ AI 已生成工作流积木草案！你可以直接微调、试跑，满意后点击「💾 保存工作流」', 4200);
+        $('#ai-wf-wizard-modal')?.classList.add('hidden');
+        selectWorkflow(res.workflow, !modifyCurrent || state.isNewDraft, '0');
+        showToast('✨ AI 已编排好流程图！点任意节点可微调，满意后点「💾 保存」', 4200);
       }
     } catch (err) {
       if (err.code === 'VAULT_LOCKED' && typeof ensureVaultUnlocked === 'function') {
-        const unlocked = await ensureVaultUnlocked('AI 生成工作流需要调用对话模型，请先解锁加密金库。');
-        if (unlocked) return generateByAi(modifyCurrent);
+        const ok = await ensureVaultUnlocked('AI 生成工作流需要调用对话模型，请先解锁金库。');
+        if (ok) return runAiGenerate(requirement, modifyCurrent);
       }
       showToast(`AI 生成失败: ${err.message}`, 4000);
     } finally {
-      if (btn) {
-        btn.disabled = false;
-        btn.textContent = oldText;
-      }
+      if (btn) { btn.disabled = false; btn.textContent = '✨ 开始 AI 生成'; }
     }
   }
 
-  /* ==================== SSE 实时事件响应 ==================== */
+  function openWizardModal(defaultTab = 'templates') {
+    const tplBox = $('#wf-wiz-pane-templates');
+    if (tplBox) {
+      tplBox.innerHTML = BUILTIN_SCENARIO_TEMPLATES.map(
+        (t, idx) => `
+        <button type="button" class="wf-tpl-card" data-use-tpl="${idx}">
+          <div class="row-between" style="width:100%;">
+            <strong style="font-size:13.5px;">${t.icon} ${escapeHtml(t.name)}</strong>
+            <span class="wf-tag tool">${escapeHtml(t.badge)}</span>
+          </div>
+          <div class="text-xs text-muted" style="line-height:1.5;">${escapeHtml(t.desc)}</div>
+        </button>
+      `
+      ).join('');
+    }
+    switchWizardTab(defaultTab);
+    $('#ai-wf-wizard-modal')?.classList.remove('hidden');
+  }
+
+  function switchWizardTab(tab) {
+    $$('#wf-wizard-tabs .wf-drawer-tab').forEach((b) => {
+      b.dataset.active = String(b.dataset.wizTab === tab);
+    });
+    ['templates', 'guided', 'ai'].forEach((k) => {
+      $(`#wf-wiz-pane-${k}`)?.classList.toggle('hidden', k !== tab);
+    });
+  }
+
+  function buildFromGuidedWizard() {
+    const name = ($('#wiz-name')?.value || '').trim() || '我的自动化工作流';
+    const sched = $('#wiz-schedule')?.value || 'manual';
+    const sources = $$('.wiz-src:checked').map((el) => el.value);
+    const goal = ($('#wiz-ai-goal')?.value || '').trim() || '请汇总以上信息并给出重点建议。';
+    const outInbox = Boolean($('#wiz-out-inbox')?.checked);
+    const outEmail = Boolean($('#wiz-out-email')?.checked);
+    const exposeAgent = Boolean($('#wiz-expose-agent')?.checked);
+
+    const steps = [];
+    const promptParts = [`日期：{{sys.date}}`];
+    if (sources.includes('reminders')) {
+      steps.push({ id: 'step_reminders', name: '读取待办提醒', type: 'tool', config: { toolName: 'omnidesk_list_reminders', arguments: { status: 'pending', limit: 15 } } });
+      promptParts.push('【待办提醒】\n{{step_reminders}}');
+    }
+    if (sources.includes('memos')) {
+      steps.push({ id: 'step_memos', name: '读取近期随手记', type: 'tool', config: { toolName: 'omnidesk_search_memos', arguments: { limit: 10 } } });
+      promptParts.push('【近期随手记】\n{{step_memos}}');
+    }
+    if (sources.includes('subs')) {
+      steps.push({ id: 'step_subs', name: '拉取订阅清单', type: 'tool', config: { toolName: 'omnidesk_list_subscriptions', arguments: {} } });
+      promptParts.push('【订阅清单】\n{{step_subs}}');
+    }
+    if (sources.includes('assets')) {
+      steps.push({ id: 'step_assets', name: '读取物品资产', type: 'tool', config: { toolName: 'omnidesk_list_assets', arguments: {} } });
+      promptParts.push('【物品资产】\n{{step_assets}}');
+    }
+
+    steps.push({
+      id: 'step_ai',
+      name: 'AI 智能汇总整理',
+      type: 'llm',
+      config: { slot: 'chat', systemPrompt: '你是高效的个人助理，请使用清晰的 Markdown 输出。', prompt: `${goal}\n\n${promptParts.join('\n\n')}`, temperature: 0.45 }
+    });
+
+    if (outInbox) {
+      steps.push({ id: 'step_inbox', name: '推送到收件箱', type: 'notify', config: { title: `⚡ {{sys.date}} ${name}`, content: '{{step_ai.content}}' } });
+    }
+    if (outEmail) {
+      steps.push({ id: 'step_email', name: '发送到提醒邮箱', type: 'email', config: { to: '', subject: `📧 {{sys.date}} ${name}`, content: '{{step_ai.content}}', renderMarkdownHtml: true } });
+    }
+
+    const wf = {
+      id: `wf_${Date.now().toString(36)}`,
+      name,
+      icon: '⚡',
+      description: goal.slice(0, 60),
+      enabled: true,
+      exposeAsTool: exposeAgent,
+      trigger: sched === 'manual' ? { type: 'manual', cron: '0 8 * * *' } : { type: 'cron', cron: sched },
+      inputs: [],
+      steps
+    };
+
+    $('#ai-wf-wizard-modal')?.classList.add('hidden');
+    selectWorkflow(wf, true, 'trigger');
+    showToast('⚡ 已为你装配好完整流程图！可以直接点「▶ 试跑」看效果，满意后点「💾 保存」', 4200);
+  }
+
+  function openPickerModal(listPath, insertIndex) {
+    state.pendingInsertTarget = { listPath, insertIndex };
+    const grid = $('#wf-picker-grid');
+    if (grid) {
+      grid.innerHTML = Object.entries(STEP_META)
+        .filter(([type]) => !(listPath && type === 'condition')) // 分支内暂不套娃条件，保持清爽
+        .map(
+          ([type, meta]) => `
+          <button type="button" class="wf-picker-card" data-pick-type="${type}">
+            <strong style="font-size:13.5px;">${meta.icon} ${meta.label}</strong>
+            <span class="text-xs text-muted">${meta.desc}</span>
+          </button>
+        `
+        )
+        .join('');
+    }
+    $('#ai-wf-picker-modal')?.classList.remove('hidden');
+  }
+
+  /* ==================== 精简 5 步交互式玩法引导 ==================== */
+
+  function startWorkflowTour(force = false) {
+    if (!window.OmniTour) return;
+    window.OmniTour.start({
+      id: 'workflow_studio_v3',
+      title: '⚡ 3.0 自动化工作流教学',
+      force,
+      steps: [
+        {
+          selector: '#btn-wf-open-wizard',
+          title: '1. 零门槛上手：选模板 / 3 步填空 / AI 生成',
+          content: '不需要懂任何代码或公式！点击这里可以直接套用 <strong>6 大现成场景模板</strong>、通过 <strong>3 步填空</strong>自动生成流程，或者直接一句话让 AI 帮你搭好。'
+        },
+        {
+          selector: '#wf-flow-stage',
+          title: '2. 中间是「一眼看懂」的流程图',
+          content: '从上到下就是执行顺序：每张卡片只展示人话摘要。点卡片之间的 <strong>「+」号圆钮</strong> 可以在任意位置插入新积木（会自动衔接上一步的输出结果！）。'
+        },
+        {
+          selector: '#wf-studio-drawer',
+          title: '3. 点哪张卡片，就在右侧轻松改配置',
+          content: '点击起点可设置<strong>可视化定时（如每天 08:00）</strong>与小助手调用开关；点击任意积木可填中文表单，右上角下拉菜单支持一键引用前面步骤的结果。'
+        },
+        {
+          selector: '#btn-wf-run',
+          title: '4. 随时试跑，实时看每一步结果',
+          content: '修改完无需先保存，点 <strong>▶ 试跑</strong> 即可看到流程图节点逐个亮起，并在右侧「试跑与历史」里查看每一步输出与耗时。满意后点 <strong>💾 保存</strong> 即生效！'
+        }
+      ]
+    });
+  }
+
+  /* ==================== SSE 实时脉冲 ==================== */
 
   function handleSseEvent(eventName, payload) {
     if (!state.current || !payload) return;
     if (payload.workflowId && payload.workflowId !== state.current.id) return;
-
     if (eventName === 'workflow.run_start') {
       state.runningRunId = payload.runId || '';
       state.stepLiveStatus = {};
-      renderSteps();
+      renderFlowchart();
     } else if (eventName === 'workflow.step_start' && payload.stepId) {
       state.stepLiveStatus[payload.stepId] = 'running';
-      const card = document.querySelector(`.wf-step-card[data-step-id="${CSS.escape(payload.stepId)}"]`);
-      if (card) {
-        card.classList.remove('is-completed', 'is-failed');
-        card.classList.add('is-running');
-      }
+      const el = document.querySelector(`.wf-node-card[data-step-id="${CSS.escape(payload.stepId)}"]`);
+      if (el) { el.classList.remove('is-completed', 'is-failed'); el.classList.add('is-running'); }
     } else if (eventName === 'workflow.step_end' && payload.stepId) {
       const st = payload.status === 'failed' ? 'failed' : 'completed';
       state.stepLiveStatus[payload.stepId] = st;
-      const card = document.querySelector(`.wf-step-card[data-step-id="${CSS.escape(payload.stepId)}"]`);
-      if (card) {
-        card.classList.remove('is-running', 'is-completed', 'is-failed');
-        card.classList.add(`is-${st}`);
-      }
+      const el = document.querySelector(`.wf-node-card[data-step-id="${CSS.escape(payload.stepId)}"]`);
+      if (el) { el.classList.remove('is-running', 'is-completed', 'is-failed'); el.classList.add(`is-${st}`); }
     }
   }
 
   /* ==================== 事件绑定 ==================== */
 
   function bindEvents() {
-    // 追踪当前聚焦的文本输入框，便于点击变量胶囊直接插入光标处
-    $('#wf-editor-wrap')?.addEventListener('focusin', (e) => {
-      if (e.target && (e.target.tagName === 'TEXTAREA' || (e.target.tagName === 'INPUT' && e.target.type === 'text'))) {
-        state.lastFocusedInput = e.target;
-      }
-    });
-
     $('#btn-wf-refresh')?.addEventListener('click', () => loadAll());
     $('#btn-wf-tour')?.addEventListener('click', () => startWorkflowTour(true));
-    $('#btn-wf-new')?.addEventListener('click', () => {
+    $('#btn-wf-open-wizard')?.addEventListener('click', () => openWizardModal('templates'));
+    $('#btn-wf-empty-wizard')?.addEventListener('click', () => openWizardModal('templates'));
+    $('#btn-wf-wizard-close')?.addEventListener('click', () => $('#ai-wf-wizard-modal')?.classList.add('hidden'));
+    $('#btn-wf-picker-close')?.addEventListener('click', () => $('#ai-wf-picker-modal')?.classList.add('hidden'));
+
+    $('#wf-wizard-tabs')?.addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-wiz-tab]');
+      if (btn) switchWizardTab(btn.dataset.wizTab);
+    });
+
+    // 套用场景模板
+    $('#wf-wiz-pane-templates')?.addEventListener('click', (e) => {
+      const card = e.target.closest('[data-use-tpl]');
+      if (!card) return;
+      const tpl = BUILTIN_SCENARIO_TEMPLATES[Number(card.dataset.useTpl)];
+      if (!tpl) return;
+      const wf = deepClone(tpl.workflow);
+      wf.id = `wf_${Date.now().toString(36)}`;
+      $('#ai-wf-wizard-modal')?.classList.add('hidden');
+      selectWorkflow(wf, true, 'trigger');
+      showToast(`📦 已套用模板「${wf.name}」，可先点「▶ 试跑」测试再保存`, 3800);
+    });
+
+    // 3 步向导装配 & 新建空白
+    $('#btn-wf-wiz-build')?.addEventListener('click', buildFromGuidedWizard);
+    $('#btn-wf-new-blank')?.addEventListener('click', () => {
+      $('#ai-wf-wizard-modal')?.classList.add('hidden');
       selectWorkflow(
         {
           id: `wf_${Date.now().toString(36)}`,
-          name: '新建个人工作流',
+          name: '新建工作流',
           icon: '⚡',
           description: '',
           enabled: true,
@@ -976,224 +1468,269 @@ export function createWorkflowsModule({ onStatusChanged, ensureVaultUnlocked }) 
           inputs: [],
           steps: [createDefaultStep('llm', 1)]
         },
-        true
+        true,
+        '0'
       );
-      $('#wf-name')?.focus();
     });
 
-    $('#btn-wf-ai-gen')?.addEventListener('click', () => generateByAi(false));
-    $('#btn-wf-ai-modify')?.addEventListener('click', () => generateByAi(true));
-    $('#wf-ai-prompt')?.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter') {
-        e.preventDefault();
-        generateByAi(false);
+    // AI 灵感芯片 & 生成
+    $('#wf-ai-ideas')?.addEventListener('click', (e) => {
+      const chip = e.target.closest('[data-ai-idea]');
+      if (chip && $('#wf-ai-prompt')) {
+        $('#wf-ai-prompt').value = chip.dataset.aiIdea;
+        $('#wf-ai-prompt').focus();
       }
     });
+    $('#btn-wf-ai-gen')?.addEventListener('click', () => runAiGenerate($('#wf-ai-prompt')?.value, false));
+    $('#btn-wf-ai-quick-mod')?.addEventListener('click', () => {
+      if (!state.current) return;
+      const req = prompt(`用一句话告诉 AI 你想怎么修改「${state.current.name}」：\n（例如：最后再加一步发送到提醒邮箱，并改成每天早上 8 点半跑）`);
+      if (req && req.trim()) runAiGenerate(req.trim(), true);
+    });
 
+    // 积木 8 宫格选择确认
+    $('#wf-picker-grid')?.addEventListener('click', (e) => {
+      const card = e.target.closest('[data-pick-type]');
+      if (!card || !state.pendingInsertTarget || !state.current) return;
+      const { listPath, insertIndex } = state.pendingInsertTarget;
+      const list = resolveListByPath(listPath);
+      if (!list) return;
+      const prevStep = insertIndex > 0 ? list[insertIndex - 1] : null;
+      const newStep = createDefaultStep(card.dataset.pickType, list.length + 1, prevStep);
+      list.splice(insertIndex, 0, newStep);
+      const newPathKey = listPath ? `${listPath}.${insertIndex}` : `${insertIndex}`;
+      $('#ai-wf-picker-modal')?.classList.add('hidden');
+      state.selectedTarget = newPathKey;
+      renderFlowchart();
+      renderConfigDrawer();
+      switchDrawerTab('config');
+    });
+
+    // 画布顶部主操作
+    $('#wf-enabled')?.addEventListener('change', (e) => {
+      if (state.current) state.current.enabled = e.target.checked;
+    });
     $('#btn-wf-save')?.addEventListener('click', saveCurrentWorkflow);
     $('#btn-wf-delete')?.addEventListener('click', deleteCurrentWorkflow);
     $('#btn-wf-run')?.addEventListener('click', runCurrentWorkflow);
     $('#btn-wf-abort')?.addEventListener('click', async () => {
       if (!state.runningRunId) return;
       await fetchJson(`/api/ai/workflows/runs/${encodeURIComponent(state.runningRunId)}/abort`, { method: 'POST' });
-      showToast('已发送中止指令');
+      showToast('已发送停止指令');
     });
 
-    // 左侧列表切换
+    // 左栏工作流切换
     $('#wf-list')?.addEventListener('click', (e) => {
       const item = e.target.closest('.wf-list-item');
       if (!item) return;
       const wf = state.workflows.find((w) => w.id === item.dataset.wfId);
-      if (wf) selectWorkflow(wf, false);
+      if (wf) selectWorkflow(wf, false, 'trigger');
     });
 
-    // 触发器与工具开关联动
-    $('#wf-trigger-type')?.addEventListener('change', () => {
-      syncTopMetaFromDom();
-      updateTriggerVisibility();
-    });
-    $('#wf-cron-preset')?.addEventListener('change', (e) => {
-      if (e.target.value) {
-        $('#wf-trigger-cron').value = e.target.value;
-        e.target.value = '';
-        syncTopMetaFromDom();
-      }
-    });
-    $('#btn-wf-copy-webhook')?.addEventListener('click', () => {
-      const url = $('#wf-webhook-url')?.value || '';
-      if (url) {
-        navigator.clipboard?.writeText(url);
-        showToast('已复制 Webhook 触发地址');
-      }
-    });
-    $('#wf-expose-tool')?.addEventListener('change', () => {
-      syncTopMetaFromDom();
-      updateToolNameHint();
-    });
-
-    // 输入参数增删改
-    $('#btn-wf-add-input')?.addEventListener('click', () => {
+    // 中栏流程图点击委托（选中节点 / 点 + 插入 / 上下移动 / 删除）
+    $('#wf-flow-nodes')?.addEventListener('click', (e) => {
       if (!state.current) return;
-      if (!Array.isArray(state.current.inputs)) state.current.inputs = [];
-      state.current.inputs.push({ key: `arg_${state.current.inputs.length + 1}`, label: '参数', type: 'string', default: '', required: false });
-      renderInputsEditor();
-      renderVarPills();
-      renderRunInputsForm();
-    });
-
-    $('#wf-inputs-editor')?.addEventListener('input', (e) => {
-      const row = e.target.closest('[data-inp-idx]');
-      if (!row || !state.current) return;
-      const idx = Number(row.dataset.inpIdx);
-      const field = e.target.dataset.inpField;
-      if (!field || !state.current.inputs[idx]) return;
-      state.current.inputs[idx][field] = e.target.type === 'checkbox' ? e.target.checked : e.target.value;
-      renderVarPills();
-      renderRunInputsForm();
-    });
-
-    $('#wf-inputs-editor')?.addEventListener('change', (e) => {
-      const row = e.target.closest('[data-inp-idx]');
-      if (!row || !state.current) return;
-      const idx = Number(row.dataset.inpIdx);
-      const field = e.target.dataset.inpField;
-      if (!field || !state.current.inputs[idx]) return;
-      state.current.inputs[idx][field] = e.target.type === 'checkbox' ? e.target.checked : e.target.value;
-      renderVarPills();
-      renderRunInputsForm();
-    });
-
-    $('#wf-inputs-editor')?.addEventListener('click', (e) => {
-      const delBtn = e.target.closest('[data-del-inp]');
-      if (!delBtn || !state.current) return;
-      state.current.inputs.splice(Number(delBtn.dataset.delInp), 1);
-      renderInputsEditor();
-      renderVarPills();
-      renderRunInputsForm();
-    });
-
-    // 变量胶囊一键插入光标处
-    $('#wf-var-pills')?.addEventListener('click', (e) => {
-      const pill = e.target.closest('[data-insert-var]');
-      if (!pill) return;
-      const expr = pill.dataset.insertVar;
-      const target = state.lastFocusedInput;
-      if (target && document.body.contains(target)) {
-        const start = target.selectionStart ?? target.value.length;
-        const end = target.selectionEnd ?? target.value.length;
-        target.value = target.value.slice(0, start) + expr + target.value.slice(end);
-        target.focus();
-        target.setSelectionRange(start + expr.length, start + expr.length);
-        target.dispatchEvent(new Event('input', { bubbles: true }));
-      } else {
-        navigator.clipboard?.writeText(expr);
-        showToast(`已复制变量 ${expr}`);
-      }
-    });
-
-    // 添加顶层积木步骤
-    document.querySelectorAll('[data-add-step]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        if (!state.current) return;
-        const type = btn.dataset.addStep;
-        if (!Array.isArray(state.current.steps)) state.current.steps = [];
-        state.current.steps.push(createDefaultStep(type, state.current.steps.length + 1));
-        renderSteps();
-        renderVarPills();
-      });
-    });
-
-    // 积木步骤卡片内事件委托
-    const stepsContainer = $('#wf-steps-container');
-    stepsContainer?.addEventListener('click', (e) => {
-      if (!state.current) return;
-
-      const copyEl = e.target.closest('[data-copy-var]');
-      if (copyEl) {
-        navigator.clipboard?.writeText(copyEl.dataset.copyVar);
-        showToast(`已复制 ${copyEl.dataset.copyVar}`);
+      const pickerBtn = e.target.closest('[data-open-picker]');
+      if (pickerBtn) {
+        e.stopPropagation();
+        openPickerModal(pickerBtn.dataset.openPicker, Number(pickerBtn.dataset.insertIdx));
         return;
       }
-
-      const colBtn = e.target.closest('[data-toggle-collapse]');
-      if (colBtn) {
-        const sid = colBtn.dataset.toggleCollapse;
-        if (state.collapsedSteps.has(sid)) state.collapsedSteps.delete(sid);
-        else state.collapsedSteps.add(sid);
-        renderSteps();
-        return;
-      }
-
       const moveBtn = e.target.closest('[data-move-step]');
       if (moveBtn) {
+        e.stopPropagation();
         const target = resolveStepContainer(moveBtn.dataset.moveStep);
         if (!target) return;
-        const dir = Number(moveBtn.dataset.dir);
-        const nextIdx = target.index + dir;
+        const nextIdx = target.index + Number(moveBtn.dataset.dir);
         if (nextIdx >= 0 && nextIdx < target.list.length) {
           const [moved] = target.list.splice(target.index, 1);
           target.list.splice(nextIdx, 0, moved);
-          renderSteps();
-          renderVarPills();
+          const parts = moveBtn.dataset.moveStep.split('.');
+          parts[parts.length - 1] = String(nextIdx);
+          state.selectedTarget = parts.join('.');
+          renderFlowchart();
+          renderConfigDrawer();
         }
         return;
       }
-
       const delBtn = e.target.closest('[data-del-step]');
       if (delBtn) {
+        e.stopPropagation();
         const target = resolveStepContainer(delBtn.dataset.delStep);
         if (!target) return;
         target.list.splice(target.index, 1);
-        renderSteps();
-        renderVarPills();
+        state.selectedTarget = 'trigger';
+        renderFlowchart();
+        renderConfigDrawer();
+        return;
+      }
+      const nodeCard = e.target.closest('[data-select-node]');
+      if (nodeCard) {
+        state.selectedTarget = nodeCard.dataset.selectNode;
+        renderFlowchart();
+        renderConfigDrawer();
+        switchDrawerTab('config');
       }
     });
 
-    const handleStepFieldUpdate = (e) => {
+    // 右栏抽屉 Tab 切换
+    $('#wf-studio-drawer')?.addEventListener('click', (e) => {
+      const tab = e.target.closest('[data-drawer-tab]');
+      if (tab) switchDrawerTab(tab.dataset.drawerTab);
+    });
+
+    // 右栏配置表单事件委托
+    const cfgDrawer = $('#wf-drawer-config');
+    cfgDrawer?.addEventListener('click', (e) => {
       if (!state.current) return;
-      // 条件分支内添加子步骤
-      if (e.target.classList.contains('wf-branch-add') && e.target.value) {
-        const branchList = resolveBranchList(e.target.dataset.branchAdd);
-        if (branchList) {
-          branchList.push(createDefaultStep(e.target.value, branchList.length + 1));
-          renderSteps();
-          renderVarPills();
+      if (e.target.id === 'btn-cfg-copy-webhook') {
+        navigator.clipboard?.writeText($('#cfg-webhook-url')?.value || '');
+        showToast('已复制 Webhook 地址');
+        return;
+      }
+      if (e.target.id === 'btn-cfg-add-input') {
+        if (!Array.isArray(state.current.inputs)) state.current.inputs = [];
+        state.current.inputs.push({ key: `arg_${state.current.inputs.length + 1}`, label: '参数', type: 'string', default: '', required: false });
+        renderConfigDrawer();
+        renderFlowchart();
+        renderRunInputsForm();
+        return;
+      }
+      const delInp = e.target.closest('[data-del-inp]');
+      if (delInp) {
+        state.current.inputs.splice(Number(delInp.dataset.delInp), 1);
+        renderConfigDrawer();
+        renderFlowchart();
+        renderRunInputsForm();
+        return;
+      }
+      const delStep = e.target.closest('[data-del-step]');
+      if (delStep) {
+        const target = resolveStepContainer(delStep.dataset.delStep);
+        if (!target) return;
+        target.list.splice(target.index, 1);
+        state.selectedTarget = 'trigger';
+        renderFlowchart();
+        renderConfigDrawer();
+      }
+    });
+
+    const handleDrawerChange = (e) => {
+      if (!state.current) return;
+      const el = e.target;
+
+      // 1. 下拉快捷插入前置步骤变量
+      if (el.dataset.insertFor && el.value) {
+        const targetInput = document.getElementById(el.dataset.insertFor);
+        if (targetInput) {
+          const start = targetInput.selectionStart ?? targetInput.value.length;
+          const end = targetInput.selectionEnd ?? targetInput.value.length;
+          targetInput.value = targetInput.value.slice(0, start) + el.value + targetInput.value.slice(end);
+          targetInput.focus();
+          targetInput.dispatchEvent(new Event('input', { bubbles: true }));
+        }
+        el.value = '';
+        return;
+      }
+
+      // 2. 起点触发器与元数据更新
+      if (el.id === 'cfg-wf-icon') { state.current.icon = el.value.trim() || '⚡'; renderFlowchart(); renderList(); return; }
+      if (el.id === 'cfg-wf-name') { state.current.name = el.value.trim() || '未命名工作流'; renderFlowchart(); renderList(); return; }
+      if (el.id === 'cfg-wf-desc') { state.current.description = el.value.trim(); return; }
+      if (el.id === 'cfg-expose-tool') { state.current.exposeAsTool = el.checked; renderFlowchart(); renderList(); return; }
+      if (el.id === 'cfg-trig-type') {
+        state.current.trigger = { ...(state.current.trigger || {}), type: el.value };
+        renderConfigDrawer();
+        renderFlowchart();
+        renderList();
+        return;
+      }
+      if (['cfg-cron-mode', 'cfg-cron-time', 'cfg-cron-dow', 'cfg-cron-interval'].includes(el.id)) {
+        const mode = $('#cfg-cron-mode')?.value || 'daily';
+        if (mode !== 'custom') {
+          const time = $('#cfg-cron-time')?.value || '08:00';
+          const dow = $('#cfg-cron-dow')?.value || '1';
+          const intervalMin = $('#cfg-cron-interval')?.value || 30;
+          state.current.trigger.cron = buildCronFromVisual(mode, time, dow, intervalMin);
+        }
+        renderConfigDrawer();
+        renderFlowchart();
+        renderList();
+        return;
+      }
+      if (el.id === 'cfg-cron-raw') {
+        state.current.trigger.cron = el.value.trim();
+        renderFlowchart();
+        renderList();
+        return;
+      }
+
+      // 3. 输入参数编辑
+      const inpRow = el.closest('[data-inp-idx]');
+      if (inpRow && el.dataset.inpField) {
+        const idx = Number(inpRow.dataset.inpIdx);
+        if (state.current.inputs[idx]) {
+          state.current.inputs[idx][el.dataset.inpField] = el.value;
+          renderRunInputsForm();
         }
         return;
       }
 
-      const pathKey = e.target.dataset.stepPath;
+      // 4. 工具 Schema 自动表单字段更新
+      if (el.dataset.toolArg) {
+        const target = resolveStepContainer(state.selectedTarget);
+        if (!target?.step) return;
+        if (!target.step.config.arguments || typeof target.step.config.arguments !== 'object') {
+          target.step.config.arguments = {};
+        }
+        const key = el.dataset.toolArg;
+        let val = el.value;
+        if (val === '') {
+          delete target.step.config.arguments[key];
+        } else {
+          if (el.dataset.argType === 'number' && !val.includes('{{')) {
+            const n = Number(val);
+            if (Number.isFinite(n)) val = n;
+          } else if (el.dataset.argType === 'boolean') {
+            val = val === 'true';
+          }
+          target.step.config.arguments[key] = val;
+        }
+        renderFlowchart();
+        return;
+      }
+
+      // 5. 常规步骤属性更新
+      const pathKey = el.dataset.stepPath;
       if (!pathKey) return;
       const target = resolveStepContainer(pathKey);
-      if (!target || !target.step) return;
+      if (!target?.step) return;
 
-      const prop = e.target.dataset.stepProp;
-      const cfgKey = e.target.dataset.cfg;
-      if (prop) {
-        target.step[prop] = e.target.value;
-        if (prop === 'name') renderVarPills();
-      } else if (cfgKey) {
-        if (e.target.type === 'checkbox') {
-          target.step.config[cfgKey] = e.target.checked;
-        } else if (e.target.dataset.isJson === 'true') {
-          try {
-            target.step.config[cfgKey] = JSON.parse(e.target.value || '{}');
-          } catch (_) {
-            // 输入过程中的半成品 JSON 暂不破坏原对象，失焦时再提醒
-          }
+      if (el.dataset.stepProp) {
+        target.step[el.dataset.stepProp] = el.value;
+      } else if (el.dataset.cfg) {
+        if (el.type === 'checkbox') {
+          target.step.config[el.dataset.cfg] = el.checked;
+        } else if (el.dataset.isJson === 'true') {
+          try { target.step.config[el.dataset.cfg] = JSON.parse(el.value || '{}'); } catch (_) {}
         } else {
-          target.step.config[cfgKey] = e.target.value;
+          target.step.config[el.dataset.cfg] = el.value;
         }
+      }
+      renderFlowchart();
+      if (el.dataset.rerenderDrawer === 'true') {
+        if (target.step.type === 'tool') target.step.config.arguments = {};
+        renderConfigDrawer();
       }
     };
 
-    stepsContainer?.addEventListener('input', handleStepFieldUpdate);
-    stepsContainer?.addEventListener('change', handleStepFieldUpdate);
+    cfgDrawer?.addEventListener('input', handleDrawerChange);
+    cfgDrawer?.addEventListener('change', handleDrawerChange);
 
     // 历史记录点击查看瀑布流
     $('#wf-runs-list')?.addEventListener('click', (e) => {
-      const item = e.target.closest('[data-run-id]');
-      if (item) loadRunDetail(item.dataset.runId);
+      const btn = e.target.closest('[data-run-id]');
+      if (btn) loadRunDetail(btn.dataset.runId);
     });
   }
 
