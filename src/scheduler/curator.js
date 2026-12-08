@@ -8,7 +8,7 @@
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
-const { AI_PATHS } = require('../core/paths');
+const { AI_PATHS, readJsonSafe, writeJsonAtomic } = require('../core/paths');
 const { readAiSettings, resolveModelSlot } = require('../core/ai-settings');
 const { RunContext } = require('../core/runnable');
 const { laneQueue } = require('../core/lane-queue');
@@ -21,7 +21,27 @@ const notifier = require('./notifier');
 
 let schedulerTimer = null;
 let lastHeartbeatRunAt = 0;
-const lastContextHashByAgent = new Map(); // 上下文指纹缓存，无新内容时不重复触发反思
+
+function getCuratorStateFile(agentId) {
+  const safe = String(agentId || 'default').replace(/[^a-zA-Z0-9_-]/g, '') || 'default';
+  return path.join(AI_PATHS.agentsDir, safe, 'curator-state.json');
+}
+
+function readCuratorState(agentId) {
+  const raw = readJsonSafe(getCuratorStateFile(agentId), null);
+  return raw && typeof raw === 'object'
+    ? { lastReflectedAt: Number(raw.lastReflectedAt) || 0, lastContextHash: String(raw.lastContextHash || '') }
+    : { lastReflectedAt: 0, lastContextHash: '' };
+}
+
+function writeCuratorState(agentId, patch = {}) {
+  const cur = readCuratorState(agentId);
+  writeJsonAtomic(getCuratorStateFile(agentId), {
+    ...cur,
+    ...patch,
+    updatedAt: Date.now()
+  });
+}
 
 function parseHhmmToMinutes(str, fallbackMin) {
   const m = String(str || '').match(/^(\d{1,2}):(\d{2})$/);
@@ -103,13 +123,21 @@ async function runReflectionForAgent(agentId, bridge, options = {}) {
       return { skipped: true, reason: '加密金库未解锁且无内存托管凭证，后台反思已安全跳过' };
     }
 
-    // 采集近期对话片段（最多最近 3 个会话的近 10 条消息）
-    const recentSessions = sessionStore.listSessions({ agentId: agent.id }).slice(0, 3);
+    const curatorState = readCuratorState(agent.id);
+    const watermarkTs = manual ? 0 : curatorState.lastReflectedAt;
+
+    // 增量采集对话片段：非手动触发时严格只读取上次反思水位线（lastReflectedAt）之后的新消息，已检查过的历史对话永不重复扫描
+    const recentSessions = sessionStore.listSessions({ agentId: agent.id }).slice(0, 5);
     const convSnippets = [];
     for (const s of recentSessions) {
+      if (watermarkTs > 0 && Number(s.updatedAt || 0) <= watermarkTs) continue;
       const detail = sessionStore.getSessionDetail(s.id);
       if (!detail || !detail.activePath.length) continue;
-      const lines = detail.activePath.slice(-8).map((m) => `${m.role === 'user' ? '用户' : '助手'}: ${String(m.content || '').slice(0, 260)}`);
+      const freshMsgs = watermarkTs > 0
+        ? detail.activePath.filter((m) => Number(m.createdAt || m.timestamp || 0) > watermarkTs)
+        : detail.activePath.slice(-8);
+      if (!freshMsgs.length) continue;
+      const lines = freshMsgs.slice(-10).map((m) => `${m.role === 'user' ? '用户' : '助手'}: ${String(m.content || '').slice(0, 260)}`);
       convSnippets.push(`【会话：${s.title}】\n${lines.join('\n')}`);
     }
 
@@ -120,26 +148,31 @@ async function runReflectionForAgent(agentId, bridge, options = {}) {
       .slice(0, 8)
       .map((r) => `- ${r.remindAt} ${r.title}`);
     const recentMemos = (legacy.memos || [])
+      .filter((m) => watermarkTs === 0 || Number(m.updatedAt || m.createdAt || 0) > watermarkTs)
       .slice(0, 5)
       .map((m) => `- [${m.date}] ${String(m.content || '').slice(0, 120)}`);
 
     const heartbeatMd = readAgentHeartbeatMd(agent.id);
     const longTermMd = memoryManager.readLongTermMemory(agent.id).slice(0, 1800);
 
-    // 增量指纹防空转：若非手动触发且近期对话/提醒/随手记较上次完全未变化，跳过本次反思省 Token 且杜绝重复草案
+    // 持久化增量指纹 + 水位线双防空转：若无新增对话/随手记且待办指纹未变，直接静默跳过（重启服务后依然生效）
     const contextDigest = crypto
       .createHash('sha256')
       .update(JSON.stringify({ convSnippets, pendingRems, recentMemos }))
       .digest('hex');
-    if (!manual && lastContextHashByAgent.get(agent.id) === contextDigest) {
-      return { skipped: true, reason: '近期对话、提醒与随手记较上次反思无新增变化，已自动跳过防重复' };
+    if (!manual && ((watermarkTs > 0 && convSnippets.length === 0 && recentMemos.length === 0 && curatorState.lastContextHash === contextDigest) || curatorState.lastContextHash === contextDigest)) {
+      return { skipped: true, reason: '上次反思后无新增对话或随手记，已跳过防重复（零 Token 消耗）' };
     }
 
-    // 读取已有待审核记忆草案与全部 Skill 清单（含草案），注入上下文从源头防止模型重复造轮子
+    // 读取已有待审核记忆草案、用户已明确丢弃的黑名单记忆与全部 Skill 清单，注入上下文从源头防止重复生成
     const existingDrafts = memoryManager
       .listMemoryDrafts(agent.id)
       .slice(0, 20)
       .map((d) => `- ${String(d.content || '').slice(0, 140)}`);
+    const rejectedMemories = memoryManager
+      .listRejectedMemoryDrafts(agent.id)
+      .slice(0, 15)
+      .map((r) => `- ${String(r.content || '').slice(0, 120)}`);
     const existingSkills = skillManager
       .listSkills({ includeDrafts: true })
       .slice(0, 40)
@@ -189,6 +222,7 @@ async function runReflectionForAgent(agentId, bridge, options = {}) {
           `=== HEARTBEAT.md 规则 ===\n${heartbeatMd.slice(0, 1000)}`,
           `=== 已有长期记忆 (MEMORY.md) ===\n${longTermMd}`,
           `=== 已有待审核记忆草案（严禁重复提炼以下内容） ===\n${existingDrafts.join('\n') || '（无）'}`,
+          `=== 用户已明确丢弃/拒绝的记忆（绝对不要再次生成类似内容） ===\n${rejectedMemories.join('\n') || '（无）'}`,
           `=== 已有 Skill 技能库与草案（严禁重复生成以下同类技能） ===\n${existingSkills.join('\n') || '（无）'}`,
           `=== 近期对话 ===\n${convSnippets.join('\n\n') || '（暂无近期对话）'}`,
           `=== 1.0 待触发提醒 ===\n${pendingRems.join('\n') || '（无）'}`,
@@ -244,7 +278,7 @@ async function runReflectionForAgent(agentId, bridge, options = {}) {
         }
       }
 
-      lastContextHashByAgent.set(agent.id, contextDigest);
+      writeCuratorState(agent.id, { lastReflectedAt: Date.now(), lastContextHash: contextDigest });
       ctx.finish(actionsTaken);
       bridge.writeAppLog?.('INFO', 'AI_CURATOR', `小助手后台反思完成: ${agent.name}`, actionsTaken);
       return { ok: true, runId: ctx.runId, agentId: agent.id, actionsTaken };

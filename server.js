@@ -6207,11 +6207,12 @@ async function handleOpenOrReloadCli() {
     const resp = await fetch(`http://${HOST}:${PORT}/api/ai/system/open-or-reload`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ waitMs: 1800 })
+      body: JSON.stringify({ waitMs: 1400 }),
+      signal: AbortSignal.timeout(3000)
     });
     const data = await resp.json().catch(() => ({}));
     if (resp.ok && data.reloaded) {
-      console.log(`[OmniDesk] 检测到浏览器已打开工作台（${data.clients} 个页面），已自动刷新现有页面，无需重复打开。`);
+      console.log(`[OmniDesk] 检测到浏览器已打开工作台，已通知现有页面自动刷新，无需重复打开新标签页。`);
       process.exit(0);
     }
   } catch (_) {}

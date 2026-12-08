@@ -57,7 +57,8 @@ function getAgentMemoryPaths(agentId) {
     dir,
     dailyDir,
     memoryMd: path.join(dir, 'MEMORY.md'),
-    draftsFile: path.join(dir, 'memory-drafts.json')
+    draftsFile: path.join(dir, 'memory-drafts.json'),
+    rejectedFile: path.join(dir, 'memory-rejected.json')
   };
 }
 
@@ -832,7 +833,13 @@ function extractMemoryLines(mdText) {
     .filter((l) => l.length >= 6 && !l.startsWith('#') && !l.startsWith('>'));
 }
 
-function isDuplicateMemoryContent(cleanText, existingMemoryMd, existingDrafts = []) {
+function listRejectedMemoryDrafts(agentId) {
+  const p = ensureAgentMemoryDirs(agentId);
+  const list = readJsonSafe(p.rejectedFile, []);
+  return Array.isArray(list) ? list : [];
+}
+
+function isDuplicateMemoryContent(cleanText, existingMemoryMd, existingDrafts = [], rejectedList = []) {
   const memLines = extractMemoryLines(existingMemoryMd);
   for (const line of memLines) {
     if (computeTextSimilarity(cleanText, line) >= 0.36) {
@@ -842,6 +849,11 @@ function isDuplicateMemoryContent(cleanText, existingMemoryMd, existingDrafts = 
   for (const d of existingDrafts) {
     if (computeTextSimilarity(cleanText, d.content || '') >= 0.36) {
       return { duplicate: true, where: 'draft', matched: d.content };
+    }
+  }
+  for (const r of rejectedList) {
+    if (computeTextSimilarity(cleanText, r.content || '') >= 0.36) {
+      return { duplicate: true, where: 'rejected', matched: r.content };
     }
   }
   return { duplicate: false };
@@ -862,15 +874,19 @@ function proposeLongTermMemory(agentId, content, reason = '', source = 'agent', 
 
   const curMemoryMd = readLongTermMemory(p.agentId);
   const drafts = listMemoryDrafts(p.agentId);
-  const dup = isDuplicateMemoryContent(cleanText, curMemoryMd, drafts);
+  const rejected = listRejectedMemoryDrafts(p.agentId);
+  const dup = isDuplicateMemoryContent(cleanText, curMemoryMd, drafts, rejected);
   if (dup.duplicate) {
+    const msgMap = {
+      memory: '长期记忆中已存在相似条目，已自动去重跳过',
+      draft: '待审核队列中已存在相似草案，已自动去重跳过',
+      rejected: '该类记忆曾被用户明确丢弃，已按黑名单自动拦截不再生成'
+    };
     return {
       status: 'duplicate',
       skipped: true,
       where: dup.where,
-      message: dup.where === 'memory'
-        ? '长期记忆中已存在相似条目，已自动去重跳过'
-        : '待审核队列中已存在相似草案，已自动去重跳过'
+      message: msgMap[dup.where] || '已自动去重跳过'
     };
   }
 
@@ -894,12 +910,13 @@ function proposeLongTermMemory(agentId, content, reason = '', source = 'agent', 
 }
 
 /**
- * 清理指定小助手的存量重复长期记忆草案（剔除与 MEMORY.md 重复或队列内部雷同的旧条目）
+ * 清理指定小助手的存量重复长期记忆草案（剔除与 MEMORY.md、已丢弃黑名单重复或队列内部雷同的旧条目）
  */
 function dedupeMemoryDrafts(agentId) {
   const p = ensureAgentMemoryDirs(agentId);
   const curMemoryMd = readLongTermMemory(p.agentId);
   const drafts = listMemoryDrafts(p.agentId);
+  const rejected = listRejectedMemoryDrafts(p.agentId);
   const kept = [];
   let removed = 0;
 
@@ -909,7 +926,7 @@ function dedupeMemoryDrafts(agentId) {
       removed++;
       continue;
     }
-    const dup = isDuplicateMemoryContent(text, curMemoryMd, kept);
+    const dup = isDuplicateMemoryContent(text, curMemoryMd, kept, rejected);
     if (dup.duplicate) {
       removed++;
       continue;
@@ -941,9 +958,23 @@ function approveMemoryDraft(agentId, draftId, bridge = null) {
 function rejectMemoryDraft(agentId, draftId) {
   const p = ensureAgentMemoryDirs(agentId);
   const drafts = listMemoryDrafts(p.agentId);
+  const target = drafts.find((d) => d.id === draftId);
+  if (!target) return false;
   const next = drafts.filter((d) => d.id !== draftId);
-  if (next.length === drafts.length) return false;
   writeJsonAtomic(p.draftsFile, next);
+
+  // 将被用户丢弃的记忆记入持久化黑名单（保留近 200 条），防止后续反思再次生成相同内容
+  if (target.content && String(target.content).trim()) {
+    const rejected = listRejectedMemoryDrafts(p.agentId);
+    const already = rejected.some((r) => computeTextSimilarity(target.content, r.content || '') >= 0.7);
+    if (!already) {
+      rejected.unshift({
+        content: String(target.content).trim(),
+        rejectedAt: Date.now()
+      });
+      writeJsonAtomic(p.rejectedFile, rejected.slice(0, 200));
+    }
+  }
   return true;
 }
 
@@ -1088,6 +1119,7 @@ module.exports = {
   listDailyLogs,
   buildAgentMemoryPrompt,
   listMemoryDrafts,
+  listRejectedMemoryDrafts,
   proposeLongTermMemory,
   dedupeMemoryDrafts,
   approveMemoryDraft,

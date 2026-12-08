@@ -3,12 +3,18 @@
  * 统一承载前台对话流、工具审批卡片推送、主动消息收件箱通知，以及未来 3.0 画布节点实时状态
  */
 
+const fs = require('fs');
+const path = require('path');
 const crypto = require('crypto');
+const { AI_PATHS } = require('./paths');
+
+const RUNTIME_CLIENTS_FILE = path.join(AI_PATHS.dataDir, '.runtime-clients.json');
 
 class AiEventBus {
   constructor() {
     /** @type {Map<string, { id: string, res: import('http').ServerResponse, filterRunId: string|null, filterSessionId: string|null, connectedAt: number }>} */
     this.clients = new Map();
+    this.bootId = 'boot-' + Date.now().toString(36) + '-' + crypto.randomBytes(4).toString('hex');
     // 定期发送 SSE 心跳注释，防止本地代理或浏览器空闲断开连接
     this.heartbeatTimer = setInterval(() => {
       for (const [id, client] of this.clients.entries()) {
@@ -18,8 +24,33 @@ class AiEventBus {
           this.clients.delete(id);
         }
       }
+      if (this.clients.size > 0) this._persistClientSnapshot();
     }, 25000);
     if (this.heartbeatTimer.unref) this.heartbeatTimer.unref();
+  }
+
+  _persistClientSnapshot() {
+    try {
+      if (!fs.existsSync(AI_PATHS.dataDir)) fs.mkdirSync(AI_PATHS.dataDir, { recursive: true });
+      fs.writeFileSync(
+        RUNTIME_CLIENTS_FILE,
+        JSON.stringify({
+          activeClients: this.clients.size,
+          bootId: this.bootId,
+          updatedAt: Date.now()
+        }),
+        'utf8'
+      );
+    } catch (_) {}
+  }
+
+  readLastClientSnapshot() {
+    try {
+      if (!fs.existsSync(RUNTIME_CLIENTS_FILE)) return null;
+      return JSON.parse(fs.readFileSync(RUNTIME_CLIENTS_FILE, 'utf8'));
+    } catch (_) {
+      return null;
+    }
   }
 
   /**
@@ -46,10 +77,12 @@ class AiEventBus {
       connectedAt: Date.now()
     };
     this.clients.set(clientId, client);
+    this._persistClientSnapshot();
 
-    // 立即下发连接确认事件
+    // 立即下发连接确认事件（含本次进程唯一 bootId，供 SharedWorker 识别服务重启并自动刷新）
     this._writeEvent(res, 'system.connected', {
       clientId,
+      bootId: this.bootId,
       ts: Date.now(),
       filterRunId,
       filterSessionId
@@ -57,6 +90,7 @@ class AiEventBus {
 
     req.on('close', () => {
       this.clients.delete(clientId);
+      this._persistClientSnapshot();
     });
 
     return clientId;
@@ -98,7 +132,9 @@ class AiEventBus {
 
   getStats() {
     return {
-      activeClients: this.clients.size
+      activeClients: this.clients.size,
+      clients: this.clients.size,
+      bootId: this.bootId
     };
   }
 }

@@ -684,66 +684,58 @@
     } catch (_) {}
   }
 
+  let unsubPetSse = null;
+
   function connectPetAiInboxSse() {
-    if (typeof EventSource === 'undefined') return;
-    try {
-      const es = new EventSource('/api/ai/events');
-      es.addEventListener('inbox.new', (evt) => {
+    if (!window.OmniSse) return;
+    if (typeof unsubPetSse === 'function') unsubPetSse();
+
+    unsubPetSse = window.OmniSse.subscribe('ai', (evName, env) => {
+      if (evName === 'inbox.new') {
         if (!petState.syncAiInbox) return;
-        try {
-          const env = JSON.parse(evt.data || '{}');
-          const item = env?.payload?.item;
-          if (!item || !item.id) return;
-          if (!petState.unreadAlerts.some((x) => x.id === item.id)) {
-            petState.unreadAlerts.unshift(item);
-          }
-          // 收到 AI 主动提醒时若小宠处于折叠状态则自动展开并弹跳引起注意
-          if (petState.collapsed) {
-            petState.collapsed = false;
-            savePetStore();
-            renderPetUI();
-          }
-          renderPetAlertOverlay();
-          const av = $('#btn-cyber-pet-avatar');
-          if (av) {
-            av.classList.remove('is-happy');
-            void av.offsetWidth;
-            av.classList.add('is-happy');
-          }
-        } catch (_) {}
-      });
+        const item = env?.payload?.item;
+        if (!item || !item.id) return;
+        if (!petState.unreadAlerts.some((x) => x.id === item.id)) {
+          petState.unreadAlerts.unshift(item);
+        }
+        if (petState.collapsed) {
+          petState.collapsed = false;
+          savePetStore();
+          renderPetUI();
+        }
+        renderPetAlertOverlay();
+        const av = $('#btn-cyber-pet-avatar');
+        if (av) {
+          av.classList.remove('is-happy');
+          void av.offsetWidth;
+          av.classList.add('is-happy');
+        }
+        return;
+      }
 
-      es.addEventListener('system.reload', () => {
-        window.location.reload();
-      });
-
-      // 统一消息状态同步：在收件箱或其它标签页已读/删除后，小宠物提醒气泡同步自动消失
-      es.addEventListener('inbox.updated', (evt) => {
+      if (evName === 'inbox.updated') {
         if (!petState.syncAiInbox) return;
-        try {
-          const env = JSON.parse(evt.data || '{}');
-          const action = env?.payload?.action || '';
-          const ids = Array.isArray(env?.payload?.ids) ? env.payload.ids : [];
-          const hadAlerts = petState.unreadAlerts.length > 0;
+        const action = env?.payload?.action || '';
+        const ids = Array.isArray(env?.payload?.ids) ? env.payload.ids : [];
+        const hadAlerts = petState.unreadAlerts.length > 0;
 
-          if (action === 'read-all') {
-            petState.unreadAlerts = [];
-          } else if (ids.length > 0) {
-            const idSet = new Set(ids);
-            petState.unreadAlerts = petState.unreadAlerts.filter((x) => !idSet.has(x.id));
-          } else {
-            fetchUnreadAiAlerts();
-            return;
-          }
+        if (action === 'read-all') {
+          petState.unreadAlerts = [];
+        } else if (ids.length > 0) {
+          const idSet = new Set(ids);
+          petState.unreadAlerts = petState.unreadAlerts.filter((x) => !idSet.has(x.id));
+        } else {
+          fetchUnreadAiAlerts();
+          return;
+        }
 
-          renderPetAlertOverlay();
-          if (hadAlerts && petState.unreadAlerts.length === 0 && $('#cyber-pet-bubble')) {
-            const sp = PET_SPECIES[petState.species] || PET_SPECIES.cat;
-            $('#cyber-pet-bubble').textContent = sp.quotes[0] || '消息都看完啦，继续加油~';
-          }
-        } catch (_) {}
-      });
-    } catch (_) {}
+        renderPetAlertOverlay();
+        if (hadAlerts && petState.unreadAlerts.length === 0 && $('#cyber-pet-bubble')) {
+          const sp = PET_SPECIES[petState.species] || PET_SPECIES.cat;
+          $('#cyber-pet-bubble').textContent = sp.quotes[0] || '消息都看完啦，继续加油~';
+        }
+      }
+    });
   }
 
   function renderPetUI(customBubble = '') {

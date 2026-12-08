@@ -78,87 +78,79 @@ function pushEventLog(type, payload) {
     .join('');
 }
 
+let unsubAiSse = null;
+
 function connectSse() {
-  if (state.eventSource) state.eventSource.close();
+  if (typeof unsubAiSse === 'function') unsubAiSse();
   const dot = $('#ai-sse-dot');
   const text = $('#ai-sse-text');
-  const es = new EventSource('/api/ai/events');
-  state.eventSource = es;
+  if (!window.OmniSse) return;
 
-  es.addEventListener('system.connected', (e) => {
-    dot?.classList.remove('offline');
-    dot?.classList.add('online');
-    if (text) text.textContent = '在线';
-    try { pushEventLog('system.connected', JSON.parse(e.data)); } catch (_) {}
-  });
+  unsubAiSse = window.OmniSse.subscribe('ai', (evName, parsed) => {
+    if (evName === 'system.connected') {
+      dot?.classList.remove('offline');
+      dot?.classList.add('online');
+      if (text) text.textContent = '在线';
+      pushEventLog('system.connected', parsed);
+      return;
+    }
+    if (evName === 'system.offline') {
+      dot?.classList.remove('online');
+      dot?.classList.add('offline');
+      if (text) text.textContent = '重连中';
+      return;
+    }
 
-  es.addEventListener('system.reload', () => {
-    window.location.reload();
-  });
-
-  ['system.settings_updated', 'run.start', 'run.end', 'run.error', 'media.job_updated', 'inbox.new', 'inbox.updated', 'workflow.run_start', 'workflow.step_start', 'workflow.step_end', 'workflow.run_end'].forEach((evName) => {
-    es.addEventListener(evName, (e) => {
-      try {
-        const parsed = JSON.parse(e.data);
-        pushEventLog(evName, parsed.payload || parsed);
-        if (evName.startsWith('workflow.')) {
-          workflowsMod.handleSseEvent(evName, { ...(parsed.payload || {}), runId: parsed.runId || parsed.payload?.runId || '' });
+    pushEventLog(evName, parsed?.payload || parsed);
+    if (evName.startsWith('workflow.')) {
+      workflowsMod.handleSseEvent(evName, { ...(parsed?.payload || {}), runId: parsed?.runId || parsed?.payload?.runId || '' });
+    }
+    if (evName === 'media.job_updated') chatMod.loadMediaJobs();
+    if (evName === 'inbox.new') {
+      loadInbox();
+      const it = parsed?.payload?.item;
+      if (it) {
+        const modalOpen = !$('#ai-inbox-modal')?.classList.contains('hidden');
+        if (document.visibilityState === 'visible') {
+          if (!modalOpen) {
+            showToast(`📬 ${it.agentAvatar || '✨'} ${it.title}`, 3500);
+          }
+        } else if ('Notification' in window && Notification.permission === 'granted') {
+          const plainBody = String(it.content || '').replace(/[#*`|>_-]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 140);
+          const n = new Notification(`${it.agentAvatar || '✨'} ${it.title}`, {
+            body: plainBody,
+            tag: `omnidesk-inbox-${it.id}`
+          });
+          state.activeInboxNotifications.set(it.id, n);
+          n.onclick = () => {
+            window.focus();
+            loadInbox();
+            $('#ai-inbox-modal')?.classList.remove('hidden');
+            n.close();
+          };
         }
-        if (evName === 'media.job_updated') chatMod.loadMediaJobs();
-        if (evName === 'inbox.new') {
-          loadInbox();
-          const it = parsed.payload?.item;
-          if (it) {
-            const modalOpen = !$('#ai-inbox-modal')?.classList.contains('hidden');
-            // 统一去重策略：页面可见时仅在收件箱未打开时弹一条轻提示；页面隐藏在后台时才弹浏览器系统通知
-            if (document.visibilityState === 'visible') {
-              if (!modalOpen) {
-                showToast(`📬 ${it.agentAvatar || '✨'} ${it.title}`, 3500);
-              }
-            } else if ('Notification' in window && Notification.permission === 'granted') {
-              const plainBody = String(it.content || '').replace(/[#*`|>_-]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 140);
-              const n = new Notification(`${it.agentAvatar || '✨'} ${it.title}`, {
-                body: plainBody,
-                tag: `omnidesk-inbox-${it.id}`
-              });
-              state.activeInboxNotifications.set(it.id, n);
-              n.onclick = () => {
-                window.focus();
-                loadInbox();
-                $('#ai-inbox-modal')?.classList.remove('hidden');
-                n.close();
-              };
-            }
+      }
+    }
+    if (evName === 'inbox.updated') {
+      const ids = Array.isArray(parsed?.payload?.ids) ? parsed.payload.ids : [];
+      const action = parsed?.payload?.action || '';
+      if (action === 'read-all') {
+        for (const n of state.activeInboxNotifications.values()) {
+          try { n.close(); } catch (_) {}
+        }
+        state.activeInboxNotifications.clear();
+      } else {
+        for (const id of ids) {
+          const n = state.activeInboxNotifications.get(id);
+          if (n) {
+            try { n.close(); } catch (_) {}
+            state.activeInboxNotifications.delete(id);
           }
         }
-        if (evName === 'inbox.updated') {
-          const ids = Array.isArray(parsed.payload?.ids) ? parsed.payload.ids : [];
-          const action = parsed.payload?.action || '';
-          if (action === 'read-all') {
-            for (const n of state.activeInboxNotifications.values()) {
-              try { n.close(); } catch (_) {}
-            }
-            state.activeInboxNotifications.clear();
-          } else {
-            for (const id of ids) {
-              const n = state.activeInboxNotifications.get(id);
-              if (n) {
-                try { n.close(); } catch (_) {}
-                state.activeInboxNotifications.delete(id);
-              }
-            }
-          }
-          loadInbox();
-        }
-      } catch (_) {}
-    });
+      }
+      loadInbox();
+    }
   });
-
-  es.onerror = () => {
-    dot?.classList.remove('online');
-    dot?.classList.add('offline');
-    if (text) text.textContent = '重连中';
-  };
 }
 
 let vaultUnlockResolver = null;

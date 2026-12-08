@@ -642,27 +642,18 @@
   }
 
   // ==================== 后端调度中心 SSE 实时订阅（触发权完全由后端常驻进程掌控） ====================
-  let reminderEventSource = null;
+  let unsubReminderSse = null;
 
   function connectReminderSse() {
-    if (typeof EventSource === 'undefined') return;
-    if (reminderEventSource) {
-      try { reminderEventSource.close(); } catch (_) {}
-      reminderEventSource = null;
-    }
+    if (!window.OmniSse) return;
+    if (typeof unsubReminderSse === 'function') unsubReminderSse();
 
-    const browserNotifyFlag = hasBrowserNotifyPermission() ? '1' : '0';
-    const es = new EventSource(`/api/reminders/events?browserNotify=${browserNotifyFlag}`);
-    reminderEventSource = es;
-
-    es.addEventListener('reminder.connected', () => {
-      // 重连成功后刷新一次最新状态，避免断网期间的状态不同步
-      apiFetchReminders();
-    });
-
-    es.addEventListener('reminder.triggered', (evt) => {
-      try {
-        const data = JSON.parse(evt.data || '{}');
+    unsubReminderSse = window.OmniSse.subscribe('reminders', (evName, data) => {
+      if (evName === 'reminder.connected') {
+        apiFetchReminders();
+        return;
+      }
+      if (evName === 'reminder.triggered') {
         if (Array.isArray(data.reminders)) {
           rState.items = data.reminders;
           updateSidebarBadge();
@@ -670,23 +661,15 @@
         } else {
           apiFetchReminders();
         }
-
         const firedItems = Array.isArray(data.items) ? data.items : [];
-        // 若后端未发送系统原生桌面通知（说明由浏览器接管），则触发浏览器 Notification；否则仅做页内弹窗与提示音，避免双重弹窗
         const shouldUseBrowserNotify = !data.desktopNotified;
         for (const item of firedItems) {
           const tag = `rem-${item.id}-${item.dueMs || item.remindAtMs || Date.now()}`;
           fireSystemNotification(item.title, item.content, tag, { useBrowserNotify: shouldUseBrowserNotify });
           enqueueDueReminderAck(item);
         }
-      } catch (err) {
-        console.warn('[Reminder SSE Parse Error]', err);
       }
     });
-
-    es.onerror = () => {
-      // EventSource 内置自动重连，无需手动轮询
-    };
   }
 
   // ==================== 事件绑定 ====================

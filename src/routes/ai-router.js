@@ -104,21 +104,36 @@ function createAiRouter(bridge) {
       return true;
     }
 
-    // 启动脚本检测是否已有打开的工作台页面：有则广播刷新并跳过重开标签页；无则返回 reloaded:false
+    // 启动脚本检测是否已有打开的工作台页面：
+    // 1. 当前已有活跃 SSE 连接 -> 立即广播 system.reload 原地刷新，不重开标签页；
+    // 2. 刚停服重启（3 分钟内曾有活跃连接）-> 交给 SharedWorker 1s 内自动重连并凭新 bootId 原地刷新，同样不重开标签页；
+    // 3. 否则返回 reloaded:false，由启动脚本正常打开 1 个新浏览器标签页。
     if (req.method === 'POST' && pathname === '/api/ai/system/open-or-reload') {
       const body = await readJsonBody(req).catch(() => ({}));
-      const waitMs = Math.max(0, Math.min(3500, Number(body?.waitMs) || 1800));
+      const waitMs = Math.max(0, Math.min(3000, Number(body?.waitMs) || 1400));
       const deadline = Date.now() + waitMs;
-      let clients = Number(aiEventBus.getStats()?.clients || 0);
-      while (clients === 0 && Date.now() < deadline) {
-        await new Promise((r) => setTimeout(r, 200));
-        clients = Number(aiEventBus.getStats()?.clients || 0);
+      let active = Number(aiEventBus.getStats()?.activeClients || 0);
+      while (active === 0 && Date.now() < deadline) {
+        await new Promise((r) => setTimeout(r, 150));
+        active = Number(aiEventBus.getStats()?.activeClients || 0);
       }
-      if (clients > 0) {
+      if (active > 0) {
         aiEventBus.emit('system.reload', { reason: 'start_script', at: Date.now() });
-        bridge.writeAppLog('INFO', 'SERVER', `检测到已有 ${clients} 个活跃工作台页面，已下发自动刷新指令`);
-        return sendJson(res, 200, { ok: true, reloaded: true, clients }), true;
+        bridge.writeAppLog('INFO', 'SERVER', `检测到已有 ${active} 个活跃工作台连接，已下发自动刷新指令`);
+        return sendJson(res, 200, { ok: true, reloaded: true, clients: active, mode: 'live' }), true;
       }
+
+      const snap = aiEventBus.readLastClientSnapshot();
+      const recentRestartWithOpenTab =
+        snap &&
+        Number(snap.activeClients || 0) > 0 &&
+        snap.bootId !== aiEventBus.bootId &&
+        Date.now() - Number(snap.updatedAt || 0) <= 180000;
+      if (recentRestartWithOpenTab) {
+        bridge.writeAppLog('INFO', 'SERVER', '检测到停服前存在活跃工作台页面，将由 SharedWorker 自动重连刷新，跳过新开标签页');
+        return sendJson(res, 200, { ok: true, reloaded: true, clients: snap.activeClients, mode: 'snapshot' }), true;
+      }
+
       return sendJson(res, 200, { ok: true, reloaded: false, clients: 0 }), true;
     }
 
