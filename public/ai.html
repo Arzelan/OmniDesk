@@ -42,6 +42,7 @@
         <span id="ai-sse-text">连接中...</span>
       </span>
       <button type="button" id="btn-toggle-inspector" class="btn btn-outline btn-xs" title="展开/收起右侧检视面板">右侧面板</button>
+      <button type="button" id="btn-ai-tour" class="btn btn-outline btn-xs" title="重新查看 AI 工作台功能引导教程">📖 引导</button>
       <button type="button" id="btn-ai-theme" class="btn btn-outline btn-xs" title="切换深色/浅色主题">🌓 主题</button>
     </div>
   </header>
@@ -660,6 +661,7 @@
               <div class="ai-card-sub">确定性流水线编排 + 内嵌 2.0 小助手 + 反向暴露为 Agent 工具。输入一句话，直接让 AI 帮你生成或修改工作流。</div>
             </div>
             <div class="row" style="gap:6px;">
+              <button type="button" class="btn btn-outline btn-xs" id="btn-wf-tour" title="手把手学习如何编排与试跑 3.0 卡片式工作流">📖 玩法引导</button>
               <button type="button" class="btn btn-outline btn-xs" id="btn-wf-new">+ 新建空白</button>
               <button type="button" class="btn btn-outline btn-xs" id="btn-wf-refresh">🔄 刷新</button>
             </div>
@@ -964,6 +966,7 @@
   </div>
 
   <div class="ai-toast" id="ai-toast"></div>
+  <script src="/tour.js"></script>
   <script type="module" src="/ai/app.js"></script>
 </body>
 </html>

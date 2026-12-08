@@ -103,6 +103,7 @@ export function createWorkflowsModule({ onStatusChanged, ensureVaultUnlocked }) 
       const found = state.workflows.find((w) => w.id === targetId);
       if (found) {
         selectWorkflow(found, false);
+        setTimeout(() => startWorkflowTour(false), 320);
         return;
       }
     }
@@ -110,6 +111,63 @@ export function createWorkflowsModule({ onStatusChanged, ensureVaultUnlocked }) 
       $('#wf-empty-state')?.classList.remove('hidden');
       $('#wf-editor-wrap')?.classList.add('hidden');
     }
+    setTimeout(() => startWorkflowTour(false), 320);
+  }
+
+  /**
+   * 3.0 卡片式工作流交互式教学引导（首次进入自动提示，可随时跳过或点击「📖 玩法引导」重学）
+   */
+  function startWorkflowTour(force = false) {
+    if (!window.OmniTour) return;
+    window.OmniTour.start({
+      id: 'workflow_v3',
+      title: '⚡ 3.0 卡片工作流教学',
+      force,
+      steps: [
+        {
+          selector: '.wf-ai-banner',
+          title: '1. 一句话让 AI 帮你搭好工作流',
+          content:
+            '不需要从零拼积木！直接在上方输入框用自然语言描述需求（例如“每天 8 点查提醒和随手记，总结后发我邮箱”），点击 <strong>✨ AI 生成新工作流</strong> 即可一键生成可运行草案；选中已有流程还能点 <strong>🪄 AI 改写当前流程</strong>。'
+        },
+        {
+          selector: '.wf-sidebar',
+          title: '2. 左侧工作流目录与开箱模板',
+          content:
+            '系统已内置 3 条实用模板（<strong>每日个人早报 / 订阅巡检 / 深度研报</strong>），点击任意条目即可在右侧查看和微调；所有工作流均以标准 JSON 保存在本地并支持 WebDAV 同步。'
+        },
+        {
+          selector: '.wf-meta-grid',
+          title: '3. 触发方式、输入参数与 Agent 双向互通',
+          content:
+            '支持 <strong>手动 / Cron 定时 / Webhook</strong> 三种触发方式。勾选顶部 <strong>「暴露为 Agent 工具」</strong> 后，2.0 小助手在聊天时也能直接把这条工作流当作确定性工具来调用！'
+        },
+        {
+          selector: '#wf-var-pills',
+          title: '4. 变量胶囊：零记忆成本串起上下文',
+          content:
+            '点击任意变量胶囊（如 <code>{{sys.date}}</code>、<code>{{input.xxx}}</code>、<code>{{前置stepId.content}}</code>），会自动插入到你刚才聚焦的输入框光标处，不用手敲变量名。'
+        },
+        {
+          selector: '#wf-steps-container',
+          title: '5. 自上而下的积木卡片流',
+          content:
+            '流程按卡片顺序执行，支持 <strong>↑/↓ 调整顺序、折叠收起、失败中断或继续</strong>，以及 <strong>🔀 条件分支（Then / Else）</strong> 左右双栏嵌套；执行时每张卡片会亮起实时状态边框。'
+        },
+        {
+          selector: '.wf-add-bar',
+          title: '6. 8 种确定性 + 智能积木随心组合',
+          content:
+            '点击这里随时追加积木：<strong>🔧 工具/MCP</strong>、<strong>🤖 大模型</strong>、<strong>🧠 内嵌 2.0 小助手</strong>、<strong>🔀 条件分支</strong>、<strong>🌐 HTTP</strong>、<strong>🧩 零 Token 模板</strong>、<strong>📬 推送收件箱</strong> 以及 <strong>📧 推送提醒邮箱</strong>。'
+        },
+        {
+          selector: '#btn-wf-run',
+          title: '7. 无需先保存，随时试跑看瀑布流',
+          content:
+            '改完积木直接点 <strong>▶ 立即试跑</strong> 即可基于当前草稿测试，下方瀑布流会完整记录每一步的输入、输出与耗时（写入 SQLite 可随时回溯）。满意后再点 <strong>💾 保存工作流</strong> 上线！'
+        }
+      ]
+    });
   }
 
   async function loadRuns(workflowId) {
@@ -904,6 +962,7 @@ export function createWorkflowsModule({ onStatusChanged, ensureVaultUnlocked }) 
     });
 
     $('#btn-wf-refresh')?.addEventListener('click', () => loadAll());
+    $('#btn-wf-tour')?.addEventListener('click', () => startWorkflowTour(true));
     $('#btn-wf-new')?.addEventListener('click', () => {
       selectWorkflow(
         {

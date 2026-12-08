@@ -4459,18 +4459,64 @@ function initResizableModals() {
   });
 }
 
+/**
+ * 1.0 全能主工作台全局交互式引导（首次访问自动弹出，可跳过，随时点侧边栏「新手引导」重学）
+ */
+function startMainWorkbenchTour(force = false) {
+  if (!window.OmniTour) return;
+  window.OmniTour.start({
+    id: 'main_workbench_v3',
+    title: '🚀 OmniDesk 工作台引导',
+    force,
+    steps: [
+      {
+        selector: '#sidebar-nav',
+        title: '1. 一站式个人数字与实物资产工作台',
+        content:
+          '左侧汇集了 <strong>主页仪表盘、AI 模型管理与测速、VPN 订阅、软件账单、物品高清展台、随手记 (Memos)、定时提醒、全能学习中心</strong>，所有数据纯本地存储，完全私密。'
+      },
+      {
+        selector: '#nav-enter-ai-workbench',
+        title: '2. 进入沉浸式 AI 工作台 3.0',
+        content:
+          '点击这里直达 <strong>多模态对话、2.0 小助手灵魂与长期记忆、MCP 工具、邮箱自动化</strong> 以及全新 <strong>⚡ 3.0 卡片式工作流引擎</strong>（进入后同样有专属交互教学）。'
+      },
+      {
+        selector: '#sidebar-nav [data-module="settings"]',
+        title: '3. 加密金库 + WebDAV 跨机全量同步',
+        content:
+          '在 <strong>配置管理</strong> 中可开启 <code>AES-256-GCM</code> 敏感字段加密金库，并配置 <strong>WebDAV 云端同步</strong>（已覆盖 1.0 资产 + 2.0/3.0 小助手/记忆/Skill/邮箱/工作流），换电脑一键无损复原。'
+      },
+      {
+        selector: '#cyber-pet-card',
+        title: '4. 赛博陪伴小宠 & 统一消息联动',
+        content:
+          '完成番茄钟与学习打卡可喂养小宠升级；它还会实时同步 AI 收件箱提醒——在任意一处看完标为已读，小宠气泡与系统通知会自动同步消隐。'
+      },
+      {
+        selector: '#btn-home-tour',
+        title: '5. 随时重学 & 贴心细节',
+        content:
+          '工作台所有新增/编辑弹窗均支持<strong>右下角自由拖动调整大小</strong>并自动记忆尺寸。以后随时点击侧边栏的 <strong>新手引导</strong>，都能再次打开本教程！'
+      }
+    ]
+  });
+}
+
 async function bootstrap() {
   initTheme();
   initResizableModals();
   initNotifCenter();
   initPrivacyMask();
   bindEvents();
+  $('#btn-home-tour')?.addEventListener('click', () => startMainWorkbenchTour(true));
   try {
     await Promise.all([apiFetchModels(), apiFetchExamples()]);
     renderAllSelectors();
     renderModels();
     renderSavedExamples();
     updatePlaygroundMode('chat');
+    setTimeout(() => startMainWorkbenchTour(false), 650);
   } catch (err) {
     toast('连接本地服务端失败：' + err.message, 'error');
   }

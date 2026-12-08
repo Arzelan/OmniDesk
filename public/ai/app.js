@@ -849,6 +849,59 @@ $('#btn-refresh-status')?.addEventListener('click', () => {
   showToast('运行状态已刷新');
 });
 
+/**
+ * 2.0 / 3.0 AI 工作台全局交互式引导（首次访问自动弹出，支持跳过与随时点「📖 引导」重学）
+ */
+function startAiWorkbenchTour(force = false) {
+  if (!window.OmniTour) return;
+  window.OmniTour.start({
+    id: 'ai_workbench_v3',
+    title: '✨ AI 工作台引导',
+    force,
+    steps: [
+      {
+        selector: '#ai-nav-tabs',
+        title: '1. 一站式 8 大 AI 能力视图',
+        content:
+          '顶部一键切换：<strong>多模态对话</strong>、<strong>⚡ 3.0 声明式工作流</strong>、提示词库、9 大模型槽位、小助手灵魂、MCP 工具、长期记忆/Skill 与 <strong>📧 邮箱管理</strong>。'
+      },
+      {
+        selector: '.ai-left-pane',
+        title: '2. 本地持久化会话历史',
+        content:
+          '所有对话均以 JSONL 存储在本地并支持分支回溯、全文搜索与 WebDAV 同步，点 <strong>+ 新对话</strong> 随时开启新话题。'
+      },
+      {
+        selector: '.chat-header-bar',
+        title: '3. 小助手切换、模型覆盖与本地目录授权',
+        content:
+          '可按会话切换不同灵魂的 2.0 小助手或临时覆盖模型；点击 <strong>📁 绑定目录</strong> 即可让小助手像编程助手一样读写代码与执行命令（带 Diff 审批与快照回滚）。',
+        beforeStep: () => switchView('chat')
+      },
+      {
+        selector: '.chat-composer-wrap',
+        title: '4. 多模态输入编排区',
+        content:
+          '支持 <code>Ctrl+V</code> 直接粘贴截图、上传附件、语音转文字；输入 <code>/</code> 可快速呼出个人提示词模板库。'
+      },
+      {
+        selector: '#btn-ai-inbox',
+        title: '5. 统一消息收件箱（全端状态同步）',
+        content:
+          '3.0 工作流推送、小助手后台反思通知都会汇集在这里，支持 Markdown 表格渲染、自由拖动缩放与批量管理；一处标为已读，小宠物与系统通知同步消失。'
+      },
+      {
+        selector: '#ai-nav-tabs .ai-nav-btn[data-view="workflows"]',
+        title: '6. 探索 3.0 卡片式工作流',
+        content:
+          '点击 <strong>⚡ 工作流 3.0</strong> 即可用积木卡片编排定时早报、订阅巡检与自动发邮件任务（进入后还有专属工作流玩法引导，随时点右上角 <strong>📖 引导</strong> 可重学）。'
+      }
+    ]
+  });
+}
+
+$('#btn-ai-tour')?.addEventListener('click', () => startAiWorkbenchTour(true));
+
 // 启动流程
 initTheme();
 initNavigation();
@@ -858,4 +911,5 @@ connectSse();
   await loadStatusAndModels();
   await Promise.all([promptsMod.loadPrompts(), agentsMod.loadAgents(), loadInbox()]);
   await chatMod.loadSessions(true);
+  setTimeout(() => startAiWorkbenchTour(false), 550);
 })();
