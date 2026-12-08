@@ -3135,31 +3135,51 @@ Python 是一种广泛用于人工智能和后端开发的高级编程语言。
 
   <!-- 🐾 陪伴小宠配置与成长说明弹窗 -->
   <div id="pet-config-modal" class="modal-backdrop hidden" style="z-index:85;">
-    <div class="modal" style="max-width:480px;">
+    <div class="modal" style="max-width:560px;">
       <div class="row-between" style="margin-bottom:10px;">
         <strong style="font-size:15px;">🐾 陪伴小宠设置与成长说明</strong>
         <button type="button" id="btn-close-pet-modal" class="btn btn-outline btn-xs">&times;</button>
       </div>
       <div class="col" style="gap:12px;">
         <div class="col text-xs" style="gap:6px;">
-          <label class="text-muted fw-600">选择陪伴伙伴</label>
-          <div class="pet-species-grid">
+          <label class="text-muted fw-600">选择陪伴伙伴（赛博萌宠 & 宝可梦）</label>
+          <div class="pet-species-grid" style="grid-template-columns:repeat(3, minmax(0, 1fr));">
             <button type="button" class="pet-species-card" data-pet-species="cat" data-active="true">
-              <span style="font-size:26px;">🐱</span>
+              <span style="font-size:24px;">🐱</span>
               <strong>赛博小猫</strong>
               <span class="text-xs text-muted">高冷傲娇 · 护肝毒舌</span>
             </button>
             <button type="button" class="pet-species-card" data-pet-species="dog" data-active="false">
-              <span style="font-size:26px;">🐶</span>
+              <span style="font-size:24px;">🐶</span>
               <strong>赛博小柴犬</strong>
               <span class="text-xs text-muted">热情治愈 · 摇尾打气</span>
+            </button>
+            <button type="button" class="pet-species-card" data-pet-species="pikachu" data-active="false">
+              <span style="font-size:24px;">⚡</span>
+              <strong>皮卡丘</strong>
+              <span class="text-xs text-muted">十万伏特 · 元气满格</span>
+            </button>
+            <button type="button" class="pet-species-card" data-pet-species="eevee" data-active="false">
+              <span style="font-size:24px;">🦊</span>
+              <strong>伊布</strong>
+              <span class="text-xs text-muted">软萌治愈 · 无限进化</span>
+            </button>
+            <button type="button" class="pet-species-card" data-pet-species="gengar" data-active="false">
+              <span style="font-size:24px;">👻</span>
+              <strong>耿鬼</strong>
+              <span class="text-xs text-muted">暗影毒舌 · 吞噬 Bug</span>
+            </button>
+            <button type="button" class="pet-species-card" data-pet-species="snorlax" data-active="false">
+              <span style="font-size:24px;">😴</span>
+              <strong>卡比兽</strong>
+              <span class="text-xs text-muted">养生摸鱼 · 稳如泰山</span>
             </button>
           </div>
         </div>
 
         <div class="col text-xs" style="gap:4px;">
           <label class="text-muted fw-600">自定义宠物昵称</label>
-          <input id="pet-nickname-input" type="text" maxlength="12" placeholder="例如：小墨 / 阿柴 / 旺财" />
+          <input id="pet-nickname-input" type="text" maxlength="12" placeholder="例如：皮卡丘 / 小伊布 / 耿鬼 / 卡比兽" />
         </div>
 
         <label class="row text-xs" style="cursor:pointer; gap:6px; align-items:center;">

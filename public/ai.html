@@ -13,37 +13,37 @@
   <!-- ==================== 顶部沉浸式导航 ==================== -->
   <header class="ai-topbar">
     <div class="ai-brand">
-      <a href="/" class="btn btn-outline btn-xs" title="返回 OmniDesk 1.0 资产工作台" style="text-decoration:none;">← 1.0 工作台</a>
-      <img src="/favicon.svg" alt="OmniDesk" width="26" height="26" style="border-radius:7px;" />
-      <span class="ai-brand-title">OmniDesk AI 工作台</span>
-      <span class="ai-version-pill">v3.0-preview</span>
+      <a href="/" class="btn btn-outline btn-xs" title="返回 OmniDesk 1.0 资产工作台" style="text-decoration:none; white-space:nowrap;">← 1.0</a>
+      <img src="/favicon.svg" alt="OmniDesk" width="24" height="24" style="border-radius:6px; flex-shrink:0;" />
+      <span class="ai-brand-title">OmniDesk AI</span>
+      <span class="ai-version-pill" title="OmniDesk v3.0.0-preview.1">v3.0</span>
     </div>
 
     <nav class="ai-nav-tabs" id="ai-nav-tabs" aria-label="AI 工作台视图切换">
-      <button type="button" class="ai-nav-btn" data-view="chat" data-active="true">多模态对话</button>
+      <button type="button" class="ai-nav-btn" data-view="chat" data-active="true">对话</button>
       <button type="button" class="ai-nav-btn" data-view="workflows" data-active="false">⚡ 工作流</button>
-      <button type="button" class="ai-nav-btn" data-view="prompts" data-active="false">提示词库</button>
-      <button type="button" class="ai-nav-btn" data-view="slots" data-active="false">模型槽位与底座</button>
-      <button type="button" class="ai-nav-btn" data-view="agents" data-active="false">小助手 & 灵魂</button>
-      <button type="button" class="ai-nav-btn" data-view="mcp" data-active="false">MCP & 工具</button>
-      <button type="button" class="ai-nav-btn" data-view="memory" data-active="false">记忆 & Skill</button>
-      <button type="button" class="ai-nav-btn" data-view="email" data-active="false">📧 邮箱管理</button>
+      <button type="button" class="ai-nav-btn" data-view="prompts" data-active="false">提示词</button>
+      <button type="button" class="ai-nav-btn" data-view="slots" data-active="false">模型槽位</button>
+      <button type="button" class="ai-nav-btn" data-view="agents" data-active="false">小助手</button>
+      <button type="button" class="ai-nav-btn" data-view="mcp" data-active="false">MCP 工具</button>
+      <button type="button" class="ai-nav-btn" data-view="memory" data-active="false">记忆 Skill</button>
+      <button type="button" class="ai-nav-btn" data-view="email" data-active="false">📧 邮箱</button>
     </nav>
 
     <div class="ai-topbar-right">
-      <button type="button" id="btn-ai-inbox" class="btn btn-outline btn-xs" title="查看小助手主动发起的消息收件箱" style="position:relative;">
+      <button type="button" id="btn-ai-inbox" class="btn btn-outline btn-xs" title="查看统一消息收件箱" style="position:relative; white-space:nowrap;">
         📬 收件箱 <span id="ai-inbox-badge" class="badge-count hidden" style="background:var(--error); color:#fff; margin-left:3px;">0</span>
       </button>
       <button type="button" id="btn-ai-vault" class="ai-vault-pill hidden" title="管理 1.0 加密金库锁定/解锁状态">
-        <span id="ai-vault-text">🔒 金库已锁定</span>
+        <span id="ai-vault-text">🔒 已锁定</span>
       </button>
       <span class="ai-sse-pill" id="ai-sse-pill" title="实时事件总线连接状态">
         <span class="ai-sse-dot" id="ai-sse-dot"></span>
-        <span id="ai-sse-text">连接中...</span>
+        <span id="ai-sse-text">连接中</span>
       </span>
-      <button type="button" id="btn-toggle-inspector" class="btn btn-outline btn-xs" title="展开/收起右侧检视面板">右侧面板</button>
-      <button type="button" id="btn-ai-tour" class="btn btn-outline btn-xs" title="重新查看 AI 工作台功能引导教程">📖 引导</button>
-      <button type="button" id="btn-ai-theme" class="btn btn-outline btn-xs" title="切换深色/浅色主题">🌓 主题</button>
+      <button type="button" id="btn-toggle-inspector" class="btn btn-outline btn-xs" title="展开/收起右侧运行时检视面板">◫</button>
+      <button type="button" id="btn-ai-tour" class="btn btn-outline btn-xs" title="重新查看 AI 工作台功能引导教程">📖</button>
+      <button type="button" id="btn-ai-theme" class="btn btn-outline btn-xs" title="切换深色/浅色主题">🌓</button>
     </div>
   </header>
 

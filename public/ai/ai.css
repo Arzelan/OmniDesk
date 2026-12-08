@@ -8,29 +8,30 @@ body.ai-body {
 }
 
 .ai-topbar {
-  height: 54px;
+  height: 52px;
   flex-shrink: 0;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 0 16px;
+  padding: 0 12px;
   background: var(--sidebar);
   backdrop-filter: blur(12px);
   border-bottom: 1px solid var(--border);
-  gap: 12px;
+  gap: 10px;
 }
 
 .ai-brand {
   display: flex;
   align-items: center;
-  gap: 10px;
-  min-width: 0;
+  gap: 8px;
+  flex-shrink: 0;
 }
 
 .ai-brand-title {
   font-weight: 700;
-  font-size: 15px;
+  font-size: 14.5px;
   letter-spacing: -0.01em;
+  white-space: nowrap;
 }
 
 .ai-version-pill {
@@ -41,29 +42,39 @@ body.ai-body {
   color: var(--primary);
   border: 1px solid var(--border-glow);
   font-weight: 600;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .ai-nav-tabs {
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: 2px;
   background: var(--surface-2);
-  padding: 4px;
+  padding: 3px;
   border-radius: 10px;
   border: 1px solid var(--border);
   overflow-x: auto;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+  min-width: 0;
+}
+
+.ai-nav-tabs::-webkit-scrollbar {
+  display: none;
 }
 
 .ai-nav-btn {
   border: none;
   background: transparent;
   color: var(--muted);
-  font-size: 13px;
+  font-size: 12.5px;
   font-weight: 500;
-  padding: 6px 12px;
+  padding: 5px 10px;
   border-radius: 7px;
   cursor: pointer;
   white-space: nowrap;
+  flex-shrink: 0;
   transition: all 0.15s ease;
 }
 
@@ -82,20 +93,21 @@ body.ai-body {
 .ai-topbar-right {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
   flex-shrink: 0;
 }
 
 .ai-sse-pill {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  font-size: 12px;
-  padding: 4px 10px;
+  gap: 5px;
+  font-size: 11.5px;
+  padding: 4px 8px;
   border-radius: 999px;
   background: var(--surface-2);
   border: 1px solid var(--border);
   color: var(--muted);
+  white-space: nowrap;
 }
 
 .ai-sse-dot {
@@ -118,11 +130,13 @@ body.ai-body {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  font-size: 12px;
+  font-size: 11.5px;
   font-weight: 600;
-  padding: 4px 11px;
+  padding: 4px 9px;
   border-radius: 999px;
   cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
   border: 1px solid rgba(217, 119, 6, 0.45);
   background: rgba(217, 119, 6, 0.14);
   color: var(--warning);

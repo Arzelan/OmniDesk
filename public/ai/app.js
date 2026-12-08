@@ -88,7 +88,7 @@ function connectSse() {
   es.addEventListener('system.connected', (e) => {
     dot?.classList.remove('offline');
     dot?.classList.add('online');
-    if (text) text.textContent = 'SSE 已连接';
+    if (text) text.textContent = '在线';
     try { pushEventLog('system.connected', JSON.parse(e.data)); } catch (_) {}
   });
 
@@ -153,7 +153,7 @@ function connectSse() {
   es.onerror = () => {
     dot?.classList.remove('online');
     dot?.classList.add('offline');
-    if (text) text.textContent = 'SSE 重连中...';
+    if (text) text.textContent = '重连中';
   };
 }
 
