@@ -1993,6 +1993,14 @@ Python 是一种广泛用于人工智能和后端开发的高级编程语言。
               <input id="wd-useProxy" type="checkbox" /> 走系统代理
             </label>
           </div>
+          <div class="row" style="gap:14px; flex-wrap:wrap; padding:6px 10px; border-radius:7px; background:var(--surface-2); border:1px dashed var(--border);">
+            <label class="row" style="cursor:pointer; gap:5px;" title="同步模型槽位、USER.md、小助手灵魂与长期记忆、Skills、提示词、MCP/自定义工具、邮箱配置及 3.0 工作流（不含易损的 SQLite 锁文件，拉取后自动重建记忆索引）">
+              <input id="wd-syncAiCore" type="checkbox" checked /> 同步 2.0/3.0 AI 核心资产（小助手/记忆/Skill/MCP/邮箱/工作流）
+            </label>
+            <label class="row text-muted" style="cursor:pointer; gap:5px;" title="同步历史对话 JSONL 与主动消息收件箱">
+              <input id="wd-syncAiSessions" type="checkbox" checked /> 同步 AI 对话历史与收件箱
+            </label>
+          </div>
 
           <div id="webdav-sync-meta" class="text-xs text-muted" style="padding:7px 10px; border-radius:7px; background:var(--surface-2); border:1px solid var(--border);">
             尚未执行过云端同步（坚果云请在网页端「账户信息 → 安全选项 → 第三方应用管理」添加应用获取专用密码）。

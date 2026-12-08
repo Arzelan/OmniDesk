@@ -1950,6 +1950,48 @@ const WEBDAV_JSON_FILES = [
   'learning-photo.json'
 ];
 const WEBDAV_ATTACHMENT_DIRS = ['uploads', 'memo-files'];
+// 2.0 / 3.0 AI 工作站核心认知与工作流资产（纯文本/JSON，安全可跨机同步；严禁同步 SQLite WAL 锁文件）
+const WEBDAV_AI_CORE_FILES = [
+  'ai/ai-settings.json',
+  'ai/USER.md',
+  'ai/prompts.json',
+  'ai/mcp-servers.json',
+  'ai/custom-tools.json',
+  'ai/email-config.json'
+];
+const WEBDAV_AI_CORE_DIRS = ['ai/agents', 'ai/skills', 'ai/workflows'];
+// 可选：AI 对话历史与主动收件箱
+const WEBDAV_AI_SESSION_FILES = ['ai/inbox.json'];
+const WEBDAV_AI_SESSION_DIRS = ['ai/sessions'];
+
+function isWebdavIgnoredFile(name) {
+  const n = String(name || '');
+  return !n || n.startsWith('.') || n.includes('.tmp.') || /\.(?:db|db-wal|db-shm)$/i.test(n);
+}
+
+function collectLocalRelFiles(relDir, acc = []) {
+  const fullDir = path.join(DATA_DIR, ...relDir.split('/'));
+  if (!fs.existsSync(fullDir)) return acc;
+  let entries = [];
+  try { entries = fs.readdirSync(fullDir, { withFileTypes: true }); } catch (_) { return acc; }
+  for (const ent of entries) {
+    if (isWebdavIgnoredFile(ent.name)) continue;
+    const childRel = `${relDir}/${ent.name}`;
+    if (ent.isDirectory()) {
+      collectLocalRelFiles(childRel, acc);
+    } else if (ent.isFile()) {
+      acc.push(childRel);
+    }
+  }
+  return acc;
+}
+
+function guessContentTypeByRelPath(relPath) {
+  const low = String(relPath || '').toLowerCase();
+  if (low.endsWith('.json') || low.endsWith('.jsonl')) return 'application/json; charset=utf-8';
+  if (low.endsWith('.md') || low.endsWith('.txt')) return 'text/plain; charset=utf-8';
+  return 'application/octet-stream';
+}
 
 let webdavAutoSyncTimer = null;
 let webdavSyncRunning = false;
@@ -1963,6 +2005,8 @@ function readWebdavConfig() {
     password: '',
     autoSync: true,
     syncAttachments: true,
+    syncAiCore: true,
+    syncAiSessions: true,
     useProxy: false,
     lastSyncAt: 0,
     lastSyncStatus: '',
@@ -2042,36 +2086,73 @@ async function webdavEnsureDir(cfg, subDir = '') {
   }
 }
 
-// 通过 PROPFIND (Depth: 1) 获取远端某目录下的文件名集合，用于附件增量比对
-async function webdavListDirNames(cfg, subDir = '') {
+// 通过 PROPFIND (Depth: 1) 获取远端某目录下的子目录与文件集合（兼容坚果云 / Nextcloud / Alist / 群晖）
+async function webdavListDirEntries(cfg, subDir = '') {
   const resp = await webdavRequest(cfg, 'PROPFIND', subDir, {
     isDir: true,
     headers: { Depth: '1', 'Content-Type': 'application/xml; charset=utf-8' },
     body: '<?xml version="1.0" encoding="utf-8"?><propfind xmlns="DAV:"><prop><resourcetype/></prop></propfind>'
   });
-  if (resp.status === 404) return new Set();
+  if (resp.status === 404) return { files: new Set(), dirs: new Set() };
   if (resp.status === 401 || resp.status === 403) {
     throw new Error(`WebDAV 认证失败 (HTTP ${resp.status})，请检查账号和应用密码`);
   }
   if (resp.status < 200 || resp.status >= 300) {
     throw new Error(`WebDAV 列举目录失败 (HTTP ${resp.status})`);
   }
-  const xml = resp.buffer.toString('utf8');
-  const names = new Set();
-  const hrefRe = /<(?:[a-zA-Z0-9_-]+:)?href[^>]*>([\s\S]*?)<\/(?:[a-zA-Z0-9_-]+:)?href>/gi;
-  let m;
-  while ((m = hrefRe.exec(xml)) !== null) {
-    let rawHref = m[1].trim();
-    if (!rawHref || rawHref.endsWith('/')) continue;
-    const lastSeg = rawHref.split('/').filter(Boolean).pop();
-    if (!lastSeg) continue;
+
+  const reqPathNormalized = (() => {
     try {
-      names.add(decodeURIComponent(lastSeg));
+      return decodeURIComponent(new URL(buildWebdavUrl(cfg.url, cfg.remoteDir, subDir, true)).pathname).replace(/\/+$/, '');
     } catch (_) {
-      names.add(lastSeg);
+      return '';
     }
+  })();
+
+  const xml = resp.buffer.toString('utf8');
+  const files = new Set();
+  const dirs = new Set();
+  const respBlocks = xml.match(/<(?:[a-zA-Z0-9_-]+:)?response\b[\s\S]*?<\/(?:[a-zA-Z0-9_-]+:)?response>/gi) || [];
+
+  for (const block of respBlocks) {
+    const hm = block.match(/<(?:[a-zA-Z0-9_-]+:)?href[^>]*>([\s\S]*?)<\/(?:[a-zA-Z0-9_-]+:)?href>/i);
+    if (!hm) continue;
+    const rawHref = hm[1].trim();
+    if (!rawHref) continue;
+
+    let decodedPath = rawHref;
+    try {
+      decodedPath = decodeURIComponent(/^https?:\/\//i.test(rawHref) ? new URL(rawHref).pathname : rawHref);
+    } catch (_) {}
+    const trimmedPath = decodedPath.replace(/\/+$/, '');
+    if (reqPathNormalized && trimmedPath === reqPathNormalized) continue; // 跳过目录自身
+
+    const lastSeg = trimmedPath.split('/').filter(Boolean).pop();
+    if (!lastSeg || isWebdavIgnoredFile(lastSeg)) continue;
+
+    const isCollection = /<(?:[a-zA-Z0-9_-]+:)?collection\b/i.test(block) || rawHref.endsWith('/');
+    if (isCollection) dirs.add(lastSeg);
+    else files.add(lastSeg);
   }
-  return names;
+  return { files, dirs };
+}
+
+async function webdavListDirNames(cfg, subDir = '') {
+  const { files } = await webdavListDirEntries(cfg, subDir);
+  return files;
+}
+
+// 递归列举远端某目录下的所有相对文件路径（相对于 data/）
+async function webdavCollectRemoteFiles(cfg, relDir, acc = [], depth = 0) {
+  if (depth > 6) return acc;
+  const { files, dirs } = await webdavListDirEntries(cfg, relDir);
+  for (const f of files) {
+    acc.push(`${relDir}/${f}`);
+  }
+  for (const d of dirs) {
+    await webdavCollectRemoteFiles(cfg, `${relDir}/${d}`, acc, depth + 1);
+  }
+  return acc;
 }
 
 async function testWebdavConnection(overrideCfg = null) {
@@ -2100,6 +2181,7 @@ async function pushDataToWebdav(reason = 'manual') {
   }
   webdavSyncRunning = true;
   let jsonCount = 0;
+  let aiFileCount = 0;
   let attUploaded = 0;
   let attSkipped = 0;
   try {
@@ -2124,6 +2206,45 @@ async function pushDataToWebdav(reason = 'manual') {
         throw new Error(`上传 ${filename} 失败 (HTTP ${resp.status})`);
       }
       jsonCount++;
+    }
+
+    // 2.0 / 3.0 AI 工作站资产（模型槽位、小助手灵魂与记忆、Skill、MCP、邮箱配置、3.0 工作流、可选会话）
+    const aiFilesToPush = [];
+    if (cfg.syncAiCore !== false) {
+      for (const rel of WEBDAV_AI_CORE_FILES) {
+        if (fs.existsSync(path.join(DATA_DIR, ...rel.split('/')))) aiFilesToPush.push(rel);
+      }
+      for (const dirRel of WEBDAV_AI_CORE_DIRS) {
+        collectLocalRelFiles(dirRel, aiFilesToPush);
+      }
+    }
+    if (cfg.syncAiSessions !== false) {
+      for (const rel of WEBDAV_AI_SESSION_FILES) {
+        if (fs.existsSync(path.join(DATA_DIR, ...rel.split('/')))) aiFilesToPush.push(rel);
+      }
+      for (const dirRel of WEBDAV_AI_SESSION_DIRS) {
+        collectLocalRelFiles(dirRel, aiFilesToPush);
+      }
+    }
+    if (aiFilesToPush.length > 0) {
+      const ensuredDirs = new Set();
+      for (const rel of aiFilesToPush) {
+        const parentRel = rel.split('/').slice(0, -1).join('/');
+        if (parentRel && !ensuredDirs.has(parentRel)) {
+          await webdavEnsureDir(cfg, parentRel);
+          ensuredDirs.add(parentRel);
+        }
+        const localPath = path.join(DATA_DIR, ...rel.split('/'));
+        const resp = await webdavRequest(cfg, 'PUT', rel, {
+          body: fs.readFileSync(localPath),
+          headers: { 'Content-Type': guessContentTypeByRelPath(rel) },
+          timeoutMs: 30000
+        });
+        if (resp.status < 200 || resp.status >= 300) {
+          throw new Error(`上传 ${rel} 失败 (HTTP ${resp.status})`);
+        }
+        aiFileCount++;
+      }
     }
 
     if (cfg.syncAttachments) {
@@ -2151,7 +2272,7 @@ async function pushDataToWebdav(reason = 'manual') {
       }
     }
 
-    const summary = `已上传 ${jsonCount} 个数据文件${cfg.syncAttachments ? `，增量上传 ${attUploaded} 个附件（跳过已存在 ${attSkipped} 个）` : ''}`;
+    const summary = `已上传 1.0 数据 ${jsonCount} 个${aiFileCount > 0 ? `，2.0/3.0 AI 资产 ${aiFileCount} 个` : ''}${cfg.syncAttachments ? `，增量附件 ${attUploaded} 个（跳过 ${attSkipped} 个）` : ''}`;
     const updatedCfg = {
       ...readWebdavConfig(),
       lastSyncAt: Date.now(),
@@ -2159,8 +2280,8 @@ async function pushDataToWebdav(reason = 'manual') {
       lastSyncSummary: `${reason === 'auto' ? '[自动] ' : '[手动上传] '}${summary}`
     };
     writeWebdavConfig(updatedCfg);
-    writeAppLog('INFO', 'WEBDAV', `WebDAV 上传同步完成 (${reason})`, { jsonCount, attUploaded, attSkipped });
-    return { ok: true, jsonCount, attUploaded, attSkipped, summary, config: prepareWebdavConfigForClient(updatedCfg) };
+    writeAppLog('INFO', 'WEBDAV', `WebDAV 上传同步完成 (${reason})`, { jsonCount, aiFileCount, attUploaded, attSkipped });
+    return { ok: true, jsonCount, aiFileCount, attUploaded, attSkipped, summary, config: prepareWebdavConfigForClient(updatedCfg) };
   } catch (err) {
     const updatedCfg = {
       ...readWebdavConfig(),
@@ -2187,6 +2308,7 @@ async function pullDataFromWebdav() {
   }
   webdavSyncRunning = true;
   let jsonCount = 0;
+  let aiFileCount = 0;
   let attDownloaded = 0;
   let attSkipped = 0;
   try {
@@ -2224,6 +2346,50 @@ async function pullDataFromWebdav() {
       jsonCount++;
     }
 
+    // 拉取恢复 2.0 / 3.0 AI 工作站资产（配置、小助手灵魂与记忆、Skill、工作流、可选会话）
+    const aiRemoteFiles = [];
+    if (cfg.syncAiCore !== false || cfg.syncAiSessions !== false) {
+      const { files: remoteAiRootFiles } = await webdavListDirEntries(cfg, 'ai');
+      if (cfg.syncAiCore !== false) {
+        for (const rel of WEBDAV_AI_CORE_FILES) {
+          const fname = rel.split('/').pop();
+          if (remoteAiRootFiles.has(fname)) aiRemoteFiles.push(rel);
+        }
+        for (const dirRel of WEBDAV_AI_CORE_DIRS) {
+          await webdavCollectRemoteFiles(cfg, dirRel, aiRemoteFiles);
+        }
+      }
+      if (cfg.syncAiSessions !== false) {
+        for (const rel of WEBDAV_AI_SESSION_FILES) {
+          const fname = rel.split('/').pop();
+          if (remoteAiRootFiles.has(fname)) aiRemoteFiles.push(rel);
+        }
+        for (const dirRel of WEBDAV_AI_SESSION_DIRS) {
+          await webdavCollectRemoteFiles(cfg, dirRel, aiRemoteFiles);
+        }
+      }
+    }
+
+    for (const rel of aiRemoteFiles) {
+      const resp = await webdavRequest(cfg, 'GET', rel, { timeoutMs: 30000 });
+      if (resp.status < 200 || resp.status >= 300) continue;
+      const localPath = path.join(DATA_DIR, ...rel.split('/'));
+      const localDir = path.dirname(localPath);
+      if (!fs.existsSync(localDir)) fs.mkdirSync(localDir, { recursive: true });
+      // 覆盖前备份到本地 .pre-restore-backup/
+      if (fs.existsSync(localPath)) {
+        try {
+          const bkPath = path.join(backupDir, ...rel.split('/'));
+          fs.mkdirSync(path.dirname(bkPath), { recursive: true });
+          fs.copyFileSync(localPath, bkPath);
+        } catch (_) {}
+      }
+      const tmp = `${localPath}.tmp.${process.pid}.${Date.now()}`;
+      fs.writeFileSync(tmp, resp.buffer);
+      fs.renameSync(tmp, localPath);
+      aiFileCount++;
+    }
+
     if (cfg.syncAttachments) {
       for (const dirName of WEBDAV_ATTACHMENT_DIRS) {
         const remoteFiles = await webdavListDirNames(cfg, dirName);
@@ -2252,7 +2418,21 @@ async function pullDataFromWebdav() {
       vaultRuntime.lastActiveAt = 0;
     }
 
-    const summary = `已恢复 ${jsonCount} 个数据文件${cfg.syncAttachments ? `，增量下载 ${attDownloaded} 个附件（本地已有跳过 ${attSkipped} 个）` : ''}`;
+    // 若恢复了 2.0/3.0 AI 资产，自动从 Markdown/JSONL 重建本地 SQLite FTS5 记忆索引
+    let memoryRebuilt = false;
+    if (aiFileCount > 0) {
+      try {
+        const memoryManager = require('./src/memory/manager');
+        if (typeof memoryManager.rebuildMemoryIndex === 'function') {
+          memoryManager.rebuildMemoryIndex();
+          memoryRebuilt = true;
+        }
+      } catch (e) {
+        writeAppLog('WARN', 'WEBDAV', `拉取后自动重建记忆索引失败: ${e.message}`);
+      }
+    }
+
+    const summary = `已恢复 1.0 数据 ${jsonCount} 个${aiFileCount > 0 ? `，2.0/3.0 AI 资产 ${aiFileCount} 个${memoryRebuilt ? '（记忆索引已重建）' : ''}` : ''}${cfg.syncAttachments ? `，增量附件 ${attDownloaded} 个（跳过 ${attSkipped} 个）` : ''}`;
     const updatedCfg = {
       ...readWebdavConfig(),
       lastSyncAt: Date.now(),
@@ -2260,8 +2440,8 @@ async function pullDataFromWebdav() {
       lastSyncSummary: `[云端拉取] ${summary}`
     };
     writeWebdavConfig(updatedCfg);
-    writeAppLog('INFO', 'WEBDAV', '从 WebDAV 拉取恢复完成', { jsonCount, attDownloaded, attSkipped });
-    return { ok: true, jsonCount, attDownloaded, attSkipped, summary, config: prepareWebdavConfigForClient(updatedCfg) };
+    writeAppLog('INFO', 'WEBDAV', '从 WebDAV 拉取恢复完成', { jsonCount, aiFileCount, memoryRebuilt, attDownloaded, attSkipped });
+    return { ok: true, jsonCount, aiFileCount, memoryRebuilt, attDownloaded, attSkipped, summary, config: prepareWebdavConfigForClient(updatedCfg) };
   } catch (err) {
     writeAppLog('ERROR', 'WEBDAV', `从 WebDAV 拉取失败: ${err.message}`);
     throw err;
@@ -4740,6 +4920,8 @@ const server = http.createServer(async (req, res) => {
         ...(patch.password !== undefined && String(patch.password).trim() !== '' ? { password: String(patch.password).trim() } : {}),
         ...(patch.autoSync !== undefined ? { autoSync: Boolean(patch.autoSync) } : {}),
         ...(patch.syncAttachments !== undefined ? { syncAttachments: Boolean(patch.syncAttachments) } : {}),
+        ...(patch.syncAiCore !== undefined ? { syncAiCore: Boolean(patch.syncAiCore) } : {}),
+        ...(patch.syncAiSessions !== undefined ? { syncAiSessions: Boolean(patch.syncAiSessions) } : {}),
         ...(patch.useProxy !== undefined ? { useProxy: Boolean(patch.useProxy) } : {})
       };
       writeWebdavConfig(next);

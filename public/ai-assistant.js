@@ -662,6 +662,8 @@
     if ($('#wd-enabled')) $('#wd-enabled').checked = Boolean(cfg.enabled);
     if ($('#wd-autoSync')) $('#wd-autoSync').checked = Boolean(cfg.autoSync);
     if ($('#wd-syncAttachments')) $('#wd-syncAttachments').checked = Boolean(cfg.syncAttachments);
+    if ($('#wd-syncAiCore')) $('#wd-syncAiCore').checked = cfg.syncAiCore !== false;
+    if ($('#wd-syncAiSessions')) $('#wd-syncAiSessions').checked = cfg.syncAiSessions !== false;
     if ($('#wd-useProxy')) $('#wd-useProxy').checked = Boolean(cfg.useProxy);
 
     const badge = $('#webdav-status-badge');
@@ -702,6 +704,8 @@
       enabled: Boolean($('#wd-enabled')?.checked),
       autoSync: Boolean($('#wd-autoSync')?.checked),
       syncAttachments: Boolean($('#wd-syncAttachments')?.checked),
+      syncAiCore: Boolean($('#wd-syncAiCore')?.checked),
+      syncAiSessions: Boolean($('#wd-syncAiSessions')?.checked),
       useProxy: Boolean($('#wd-useProxy')?.checked)
     };
   }
