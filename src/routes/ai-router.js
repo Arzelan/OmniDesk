@@ -26,6 +26,7 @@ const agentStore = require('../agent/store');
 const { runAgentLoop } = require('../agent/loop');
 const { activeRunManager } = require('../agent/run-manager');
 const { createAgentDelegator } = require('../agent/orchestrator');
+const { appendTimelineEvent, finalizeTimelineBlocks } = require('../core/timeline-blocks');
 const { mcpManager } = require('../mcp/manager');
 const toolRegistry = require('../tools/registry');
 const { approvalGateway } = require('../core/approval');
@@ -1061,8 +1062,10 @@ function createAiRouter(bridge) {
         : '';
 
       const delegationMap = new Map();
+      const timelineBlocks = [];
       let ctx = null;
       const emitRunEvent = (evName, payload) => {
+        appendTimelineEvent(timelineBlocks, evName, payload);
         if (ctx) activeRunManager.pushEvent(ctx.runId, evName, payload);
       };
 
@@ -1190,9 +1193,15 @@ function createAiRouter(bridge) {
           let assistantNode = null;
           if (!loopRes.aborted || hasPartialOutput) {
             const savedContent = loopRes.content || (loopRes.aborted ? '（已手动停止生成）' : '');
+            const finalBlocks = finalizeTimelineBlocks(timelineBlocks);
+            // 兜底：若上游为非流式响应未产生 delta(content)，补齐最终文本块
+            if (savedContent && !finalBlocks.some((b) => b.type === 'text')) {
+              finalBlocks.push({ type: 'text', text: savedContent });
+            }
             const nodeMeta = {};
             if (loopRes.toolCalls?.length) nodeMeta.toolCalls = loopRes.toolCalls;
             if (delegations.length) nodeMeta.delegations = delegations;
+            if (finalBlocks.length) nodeMeta.blocks = finalBlocks;
             if (loopRes.aborted) nodeMeta.aborted = true;
 
             assistantNode = sessionStore.appendMessage(sessionId, {

@@ -307,10 +307,32 @@
   }
 
   // ==================== 事件绑定 ====================
+  function applySettingsTab(tabKey) {
+    const key = tabKey || localStorage.getItem('omnidesk_settings_tab') || 'ai';
+    localStorage.setItem('omnidesk_settings_tab', key);
+    document.querySelectorAll('#settings-nav-tabs .settings-tab-btn').forEach((btn) => {
+      btn.dataset.active = String(btn.dataset.settingsTab === key);
+    });
+    document.querySelectorAll('#view-settings .settings-group').forEach((grp) => {
+      const show = key === 'all' || grp.dataset.settingsGroup === key;
+      grp.classList.toggle('hidden', !show);
+    });
+  }
+
   function bindEvents() {
     window.addEventListener('omnidesk:module-change', (e) => {
-      if (e.detail?.module === 'settings') renderSettingsView();
+      if (e.detail?.module === 'settings') {
+        applySettingsTab();
+        renderSettingsView();
+      }
     });
+
+    $('#settings-nav-tabs')?.addEventListener('click', (e) => {
+      const btn = e.target.closest('.settings-tab-btn[data-settings-tab]');
+      if (!btn) return;
+      applySettingsTab(btn.dataset.settingsTab);
+    });
+    applySettingsTab();
 
     // 保存配置管理
     $('#btn-cfg-save')?.addEventListener('click', async () => {

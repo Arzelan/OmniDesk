@@ -114,11 +114,13 @@ export function createChatModule({ getModels, getPrompts, getAgents, onSwitchToC
         regenerateFromNodeId: snap.regenerateFromNodeId || '',
         reasoning: '',
         content: '',
+        blocks: [],
         toolCalls: [],
         delegations: [],
         approvals: [],
         openToolKeys: new Set(),
         openDelegationKeys: new Set(),
+        closedThinkingKeys: new Set(),
         thinkingOpen: true,
         stopping: false,
         errorText: '',
@@ -400,72 +402,125 @@ export function createChatModule({ getModels, getPrompts, getAgents, onSwitchToC
       .join('');
   }
 
-  function buildLiveStreamHtml(stream) {
-    const thinkingOpenAttr = stream.thinkingOpen !== false ? ' open' : '';
-    const thinkingHtml = stream.reasoning
-      ? `<details class="msg-thinking" data-live-thinking="1"${thinkingOpenAttr}><summary>💭 思考过程（${stream.reasoning.length} 字）</summary><div class="msg-thinking-body">${escapeHtml(stream.reasoning)}</div></details>`
+  function appendLiveBlock(streamState, evType, payload = {}) {
+    if (!Array.isArray(streamState.blocks)) streamState.blocks = [];
+    const blocks = streamState.blocks;
+    if (evType === 'delta') {
+      const text = String(payload?.text || '');
+      if (!text) return;
+      const bType = payload?.type === 'reasoning' ? 'reasoning' : payload?.type === 'content' ? 'text' : '';
+      if (!bType) return;
+      const last = blocks[blocks.length - 1];
+      if (last && last.type === bType) last.text += text;
+      else blocks.push({ type: bType, text });
+      return;
+    }
+    if (evType === 'delegation.start') {
+      const callId = String(payload?.callId || payload?.subRunId || '');
+      if (callId && !blocks.some((b) => b.type === 'delegation' && b.callId === callId)) {
+        blocks.push({ type: 'delegation', callId });
+      }
+      return;
+    }
+    if (evType === 'tool.start') {
+      if (String(payload?.toolName || '') === 'delegate_to_agent') return;
+      const callId = String(payload?.callId || payload?.toolName || '');
+      if (callId && !blocks.some((b) => b.type === 'tool' && b.callId === callId)) {
+        blocks.push({ type: 'tool', callId });
+      }
+      return;
+    }
+    if (evType === 'approval.required') {
+      const approvalId = String(payload?.approvalId || '');
+      if (approvalId && !blocks.some((b) => b.type === 'approval' && b.approvalId === approvalId)) {
+        blocks.push({ type: 'approval', approvalId });
+      }
+    }
+  }
+
+  function renderSingleToolCardHtml(tc, idx, openSet = null, isLive = false) {
+    const cid = String(tc.callId || `${tc.toolName || 'tool'}-${idx}`);
+    const isOpen = isLive && openSet instanceof Set && openSet.has(cid);
+    const stText = tc.status === 'running' ? '⏳ 执行中...' : (tc.status === 'failed' ? '❌ 失败' : `✅ ${tc.durationMs || 0}ms`);
+    const argsJson = JSON.stringify(tc.arguments || {}, null, 2);
+    const resText = tc.error || tc.resultPreview || '';
+    const liveAttr = isLive ? ` data-live-tool-key="${escapeHtml(cid)}"${isOpen ? ' open' : ''}` : '';
+    return `<details class="msg-tool-card"${liveAttr}>
+      <summary>🔧 工具调用：<code>${escapeHtml(tc.toolName)}</code> · ${stText}</summary>
+      <div class="text-xs text-muted" style="margin-top:4px;">参数：</div>
+      <pre class="msg-tool-pre mono">${escapeHtml(argsJson)}</pre>
+      ${resText ? `<div class="text-xs text-muted" style="margin-top:4px;">结果：</div><pre class="msg-tool-pre mono">${escapeHtml(resText)}</pre>` : ''}
+    </details>`;
+  }
+
+  function renderSingleApprovalCardHtml(ap) {
+    const bodyHtml = ap.diff
+      ? `<div class="diff-pre mono">${renderColoredDiffHtml(ap.diff)}</div>`
+      : ap.command
+        ? `<pre class="msg-tool-pre mono">$ ${escapeHtml(ap.command)}</pre>`
+        : '';
+    const trustBtn = ap.level === 'L1'
+      ? `<button type="button" class="btn btn-secondary btn-xs" data-apr-dec="trust_session" data-apr-id="${escapeHtml(ap.approvalId)}">⚡ 本会话信任写入</button>`
       : '';
+    const actionsHtml = ap.decidedLabel
+      ? `<span class="text-xs fw-600">${escapeHtml(ap.decidedLabel)}</span>`
+      : `<button type="button" class="btn btn-primary btn-xs" data-apr-dec="approve" data-apr-id="${escapeHtml(ap.approvalId)}">✅ 允许本次</button>
+         ${trustBtn}
+         <button type="button" class="btn btn-outline btn-xs" data-apr-dec="reject" data-apr-id="${escapeHtml(ap.approvalId)}" style="color:var(--error);">❌ 拒绝</button>`;
+    return `<div class="approval-card ${ap.highRisk ? 'is-high-risk' : ''} ${ap.decidedLabel ? 'is-decided' : ''}" data-approval-id="${escapeHtml(ap.approvalId)}">
+      <div class="row-between" style="margin-bottom:4px;">
+        <strong>🔐 ${escapeHtml(ap.title || '操作审批')}</strong>
+        <span class="slot-key mono">${escapeHtml(ap.level || 'L1')}</span>
+      </div>
+      <div class="text-xs text-muted">${escapeHtml(ap.summary || '')}</div>
+      ${bodyHtml}
+      <div class="row" style="gap:6px; margin-top:8px;" data-apr-actions>${actionsHtml}</div>
+    </div>`;
+  }
+
+  function buildLiveStreamHtml(stream) {
     const openSet = stream.openToolKeys instanceof Set ? stream.openToolKeys : new Set();
     const openDlgSet = stream.openDelegationKeys instanceof Set ? stream.openDelegationKeys : new Set();
-    const delegationsHtml = renderDelegationCardsHtml(stream.delegations || [], openDlgSet, true);
-    const toolsHtml = stream.toolCalls.length
-      ? stream.toolCalls
-          .filter((tc) => tc.toolName !== 'delegate_to_agent')
-          .map((tc, idx) => {
-            const cid = String(tc.callId || `${tc.toolName || 'tool'}-${idx}`);
-            const isOpen = openSet.has(cid);
-            const stText = tc.status === 'running' ? '⏳ 执行中...' : (tc.status === 'failed' ? '❌ 失败' : `✅ ${tc.durationMs || 0}ms`);
-            const argsJson = JSON.stringify(tc.arguments || {}, null, 2);
-            const resText = tc.error || tc.resultPreview || '';
-            return `<details class="msg-tool-card" data-live-tool-key="${escapeHtml(cid)}"${isOpen ? ' open' : ''}>
-              <summary>🔧 工具调用：<code>${escapeHtml(tc.toolName)}</code> · ${stText}</summary>
-              <div class="text-xs text-muted" style="margin-top:4px;">参数：</div>
-              <pre class="msg-tool-pre mono">${escapeHtml(argsJson)}</pre>
-              ${resText ? `<div class="text-xs text-muted" style="margin-top:4px;">结果：</div><pre class="msg-tool-pre mono">${escapeHtml(resText)}</pre>` : ''}
-            </details>`;
-          })
-          .join('')
-      : '';
-    const approvalsHtml = stream.approvals.length
-      ? stream.approvals
-          .map((ap) => {
-            const bodyHtml = ap.diff
-              ? `<div class="diff-pre mono">${renderColoredDiffHtml(ap.diff)}</div>`
-              : ap.command
-                ? `<pre class="msg-tool-pre mono">$ ${escapeHtml(ap.command)}</pre>`
-                : '';
-            const trustBtn = ap.level === 'L1'
-              ? `<button type="button" class="btn btn-secondary btn-xs" data-apr-dec="trust_session" data-apr-id="${escapeHtml(ap.approvalId)}">⚡ 本会话信任写入</button>`
-              : '';
-            const actionsHtml = ap.decidedLabel
-              ? `<span class="text-xs fw-600">${escapeHtml(ap.decidedLabel)}</span>`
-              : `<button type="button" class="btn btn-primary btn-xs" data-apr-dec="approve" data-apr-id="${escapeHtml(ap.approvalId)}">✅ 允许本次</button>
-                 ${trustBtn}
-                 <button type="button" class="btn btn-outline btn-xs" data-apr-dec="reject" data-apr-id="${escapeHtml(ap.approvalId)}" style="color:var(--error);">❌ 拒绝</button>`;
-            return `<div class="approval-card ${ap.highRisk ? 'is-high-risk' : ''} ${ap.decidedLabel ? 'is-decided' : ''}" data-approval-id="${escapeHtml(ap.approvalId)}">
-              <div class="row-between" style="margin-bottom:4px;">
-                <strong>🔐 ${escapeHtml(ap.title || '操作审批')}</strong>
-                <span class="slot-key mono">${escapeHtml(ap.level || 'L1')}</span>
-              </div>
-              <div class="text-xs text-muted">${escapeHtml(ap.summary || '')}</div>
-              ${bodyHtml}
-              <div class="row" style="gap:6px; margin-top:8px;" data-apr-actions>${actionsHtml}</div>
-            </div>`;
-          })
-          .join('')
-      : '';
+    const closedThinkSet = stream.closedThinkingKeys instanceof Set ? stream.closedThinkingKeys : new Set();
+    const blocks = Array.isArray(stream.blocks) ? stream.blocks : [];
 
-    const contentHtml = stream.errorText
-      ? `<div style="color:var(--error);">❌ ${escapeHtml(stream.errorText)}</div>`
-      : stream.content
-        ? renderMarkdown(stream.content)
-        : '<span class="text-muted text-xs">⏳ 正在生成回复...</span>';
+    // 按真实发生顺序交错渲染思考、正文段、委派子助手卡片、工具调用与审批卡片
+    const timelineHtml = blocks
+      .map((b, idx) => {
+        if (b.type === 'reasoning') {
+          const tKey = `think-${idx}`;
+          const openAttr = closedThinkSet.has(tKey) ? '' : ' open';
+          return `<details class="msg-thinking" data-live-thinking-key="${tKey}"${openAttr}><summary>💭 思考过程（${b.text.length} 字）</summary><div class="msg-thinking-body">${escapeHtml(b.text)}</div></details>`;
+        }
+        if (b.type === 'text') {
+          return `<div class="msg-md">${renderMarkdown(b.text)}</div>`;
+        }
+        if (b.type === 'delegation') {
+          const dlg = (stream.delegations || []).find((d) => (d.callId || d.subRunId) === b.callId);
+          return dlg ? `<div class="msg-tools-wrap">${renderDelegationCardsHtml([dlg], openDlgSet, true)}</div>` : '';
+        }
+        if (b.type === 'tool') {
+          const tc = (stream.toolCalls || []).find((t) => (t.callId || t.toolName) === b.callId);
+          return tc ? `<div class="msg-tools-wrap">${renderSingleToolCardHtml(tc, idx, openSet, true)}</div>` : '';
+        }
+        if (b.type === 'approval') {
+          const ap = (stream.approvals || []).find((a) => a.approvalId === b.approvalId);
+          return ap ? `<div class="msg-tools-wrap">${renderSingleApprovalCardHtml(ap)}</div>` : '';
+        }
+        return '';
+      })
+      .join('');
+
+    const errorHtml = stream.errorText
+      ? `<div class="msg-md" style="color:var(--error);">❌ ${escapeHtml(stream.errorText)}</div>`
+      : '';
+    const bodyHtml = timelineHtml || errorHtml
+      ? `${timelineHtml}${errorHtml}`
+      : '<div class="msg-md"><span class="text-muted text-xs">⏳ 正在生成回复...</span></div>';
 
     return `
       <div class="msg-head"><span class="msg-role">${escapeHtml(stream.agentName || 'AI 思考中...')}</span><span class="session-streaming-tag">⏳ 生成中</span></div>
-      ${thinkingHtml}
-      ${(delegationsHtml || toolsHtml || approvalsHtml) ? `<div class="msg-tools-wrap">${delegationsHtml}${toolsHtml}${approvalsHtml}</div>` : ''}
-      <div class="msg-md">${contentHtml}</div>
+      ${bodyHtml}
     `;
   }
 
@@ -485,8 +540,13 @@ export function createChatModule({ getModels, getPrompts, getAgents, onSwitchToC
       box.appendChild(bubble);
     } else {
       // 重绘前先从现有 DOM 同步用户展开/折叠状态，防止点开的工具详情或思考框被折叠回去
-      const thinkEl = bubble.querySelector('details[data-live-thinking]');
-      if (thinkEl) stream.thinkingOpen = thinkEl.open;
+      if (!(stream.closedThinkingKeys instanceof Set)) stream.closedThinkingKeys = new Set();
+      bubble.querySelectorAll('details[data-live-thinking-key]').forEach((el) => {
+        const k = el.dataset.liveThinkingKey;
+        if (!k) return;
+        if (el.open) stream.closedThinkingKeys.delete(k);
+        else stream.closedThinkingKeys.add(k);
+      });
       if (!(stream.openToolKeys instanceof Set)) stream.openToolKeys = new Set();
       if (!(stream.openDelegationKeys instanceof Set)) stream.openDelegationKeys = new Set();
       bubble.querySelectorAll('details[data-live-tool-key]').forEach((el) => {
@@ -558,32 +618,49 @@ export function createChatModule({ getModels, getPrompts, getAgents, onSwitchToC
             : '';
 
         const delegations = Array.isArray(m.meta?.delegations) ? m.meta.delegations : [];
-        const delegationsHtml = renderDelegationCardsHtml(delegations, null, false);
         const toolCalls = Array.isArray(m.meta?.toolCalls)
           ? m.meta.toolCalls.filter((tc) => !(tc.toolName === 'delegate_to_agent' && delegations.length > 0))
           : [];
-        const toolsHtml = (delegationsHtml || toolCalls.length)
-          ? `<div class="msg-tools-wrap">${delegationsHtml}${toolCalls
-              .map(
-                (tc) => `
-              <details class="msg-tool-card">
-                <summary>🔧 工具调用：<code>${escapeHtml(tc.toolName)}</code> · ${tc.status === 'failed' ? '❌ 失败' : `✅ ${tc.durationMs || 0}ms`}</summary>
-                <div class="text-xs text-muted" style="margin-top:4px;">参数：</div>
-                <pre class="msg-tool-pre mono">${escapeHtml(JSON.stringify(tc.arguments || {}, null, 2))}</pre>
-                <div class="text-xs text-muted" style="margin-top:4px;">结果：</div>
-                <pre class="msg-tool-pre mono">${escapeHtml(tc.error || tc.resultPreview || '')}</pre>
-              </details>`
-              )
-              .join('')}</div>`
-          : '';
+        const savedBlocks = !isUser && Array.isArray(m.meta?.blocks) && m.meta.blocks.length > 0 ? m.meta.blocks : null;
 
-        const reasoningHtml = m.reasoning
-          ? `<details class="msg-thinking"><summary>💭 思考过程（${m.reasoning.length} 字）</summary><div class="msg-thinking-body">${escapeHtml(m.reasoning)}</div></details>`
-          : '';
-
-        const contentHtml = isUser
-          ? `<div class="msg-user-text">${escapeHtml(m.content)}</div>`
-          : `<div class="msg-md">${renderMarkdown(m.content)}</div>`;
+        let bodyBlocksHtml = '';
+        if (savedBlocks) {
+          // 按真实落盘的时间线顺序交错渲染（先说的话 -> 子助手委派卡片 -> 后续总结）
+          bodyBlocksHtml = savedBlocks
+            .map((b, idx) => {
+              if (b.type === 'reasoning') {
+                return `<details class="msg-thinking"><summary>💭 思考过程（${String(b.text || '').length} 字）</summary><div class="msg-thinking-body">${escapeHtml(b.text || '')}</div></details>`;
+              }
+              if (b.type === 'text') {
+                return `<div class="msg-md">${renderMarkdown(b.text || '')}</div>`;
+              }
+              if (b.type === 'delegation') {
+                const dlg = delegations.find((d) => (d.callId || d.subRunId) === b.callId);
+                return dlg ? `<div class="msg-tools-wrap">${renderDelegationCardsHtml([dlg], null, false)}</div>` : '';
+              }
+              if (b.type === 'tool') {
+                const tc = toolCalls.find((t) => (t.callId || t.toolName) === b.callId);
+                return tc ? `<div class="msg-tools-wrap">${renderSingleToolCardHtml(tc, idx, null, false)}</div>` : '';
+              }
+              return '';
+            })
+            .join('');
+        } else {
+          // 向后兼容历史旧消息（无 meta.blocks 时回退经典平铺布局）
+          const delegationsHtml = renderDelegationCardsHtml(delegations, null, false);
+          const toolsHtml = (delegationsHtml || toolCalls.length)
+            ? `<div class="msg-tools-wrap">${delegationsHtml}${toolCalls
+                .map((tc, idx) => renderSingleToolCardHtml(tc, idx, null, false))
+                .join('')}</div>`
+            : '';
+          const reasoningHtml = m.reasoning
+            ? `<details class="msg-thinking"><summary>💭 思考过程（${m.reasoning.length} 字）</summary><div class="msg-thinking-body">${escapeHtml(m.reasoning)}</div></details>`
+            : '';
+          const contentHtml = isUser
+            ? `<div class="msg-user-text">${escapeHtml(m.content)}</div>`
+            : `<div class="msg-md">${renderMarkdown(m.content)}</div>`;
+          bodyBlocksHtml = `${reasoningHtml}${toolsHtml}${contentHtml}`;
+        }
 
         const usageHtml = m.usage?.total_tokens
           ? `<span class="text-xs text-muted mono">Tokens: ${m.usage.total_tokens}</span>`
@@ -610,9 +687,7 @@ export function createChatModule({ getModels, getPrompts, getAgents, onSwitchToC
               ${abortedTag}
               ${usageHtml}
             </div>
-            ${reasoningHtml}
-            ${toolsHtml}
-            ${contentHtml}
+            ${bodyBlocksHtml}
             ${renderAssetsHtml(m.assets)}
             <div class="msg-actions">${actionsHtml}</div>
           </article>
@@ -674,6 +749,7 @@ export function createChatModule({ getModels, getPrompts, getAgents, onSwitchToC
             const nextDlg = { ...parsed, status: 'running', toolCalls: [] };
             if (idx >= 0) streamState.delegations[idx] = nextDlg;
             else streamState.delegations.push(nextDlg);
+            appendLiveBlock(streamState, 'delegation.start', parsed);
             syncLiveStreamDom(targetSessionId);
           } else if (currentEvent === 'delegation.tool') {
             if (!Array.isArray(streamState.delegations)) streamState.delegations = [];
@@ -708,6 +784,7 @@ export function createChatModule({ getModels, getPrompts, getAgents, onSwitchToC
             const nextTc = { ...parsed, status: currentEvent === 'tool.start' ? 'running' : (parsed.status || 'completed') };
             if (idx >= 0) streamState.toolCalls[idx] = nextTc;
             else streamState.toolCalls.push(nextTc);
+            if (currentEvent === 'tool.start') appendLiveBlock(streamState, 'tool.start', parsed);
             syncLiveStreamDom(targetSessionId);
             if (currentEvent === 'tool.end' && String(parsed.toolName || '').startsWith('ws_') && state.currentSessionId === targetSessionId) {
               refreshWorkspaceInspector();
@@ -716,6 +793,7 @@ export function createChatModule({ getModels, getPrompts, getAgents, onSwitchToC
             const exists = streamState.approvals.some((a) => a.approvalId === parsed.approvalId);
             if (!exists) {
               streamState.approvals.push({ ...parsed, decidedLabel: '' });
+              appendLiveBlock(streamState, 'approval.required', parsed);
               syncLiveStreamDom(targetSessionId);
             }
           } else if (currentEvent === 'delta') {
@@ -724,6 +802,7 @@ export function createChatModule({ getModels, getPrompts, getAgents, onSwitchToC
             } else if (parsed.type === 'content') {
               streamState.content += parsed.text || '';
             }
+            appendLiveBlock(streamState, 'delta', parsed);
             syncLiveStreamDom(targetSessionId);
           } else if (currentEvent === 'done') {
             if (parsed.aborted) {
@@ -776,11 +855,13 @@ export function createChatModule({ getModels, getPrompts, getAgents, onSwitchToC
       regenerateFromNodeId,
       reasoning: '',
       content: '',
+      blocks: [],
       toolCalls: [],
       delegations: [],
       approvals: [],
       openToolKeys: new Set(),
       openDelegationKeys: new Set(),
+      closedThinkingKeys: new Set(),
       thinkingOpen: true,
       stopping: false,
       errorText: '',

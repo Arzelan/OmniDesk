@@ -1855,221 +1855,252 @@ Python 是一种广泛用于人工智能和后端开发的高级编程语言。
 
     <!-- ==================== MODULE 6: 配置管理 ==================== -->
     <section id="view-settings" class="section hidden">
-      <div class="card col" style="gap:14px; max-width:760px;">
-        <div>
-          <div class="fw-600" style="font-size:15px;">全局 AI 助手配置</div>
-          <div class="text-xs text-muted" style="margin-top:4px;">选择一个已添加且可用的对话模型作为本项目内置 AI 助手，用于 4 个模块的「AI 一键智能填表」与物品搜图关键词生成。</div>
-        </div>
-
-        <div class="col text-xs" style="gap:6px;">
-          <label class="text-muted">AI 助手模型（仅列出可对话模型）</label>
-          <div class="row" style="gap:8px; flex-wrap:wrap;">
-            <select id="cfg-assistant-model" style="flex:1; min-width:240px;"></select>
-            <button type="button" id="btn-cfg-test-ai" class="btn btn-secondary">测试 AI 助手</button>
-            <button type="button" id="btn-cfg-save" class="btn btn-primary">保存配置</button>
-          </div>
-          <div id="cfg-test-status" class="modal-test-result hidden" style="margin-top:4px;"></div>
-        </div>
-
-        <div class="divider-top col text-xs" style="gap:8px;">
-          <div class="fw-600">物品高清图片自动搜图设置</div>
-          <label class="row text-muted" style="cursor:pointer;">
-            <input id="cfg-img-proxy" type="checkbox" /> 搜图与自动下载图片时走系统代理（默认国内直连更快；若搜海外产品图失败可勾选）
-          </label>
-        </div>
-
-        <div class="divider-top col text-xs" style="gap:10px;">
-          <div class="row-between" style="flex-wrap:wrap; gap:8px;">
-            <div>
-              <div class="fw-600">⚡ AI 场景思考模式策略（极速直出 vs 深度思考）</div>
-              <div class="text-muted" style="margin-top:2px;">关闭思考可显著降低翻译、海龟汤、穿衣建议、智能填表等高频功能的响应耗时与 Token 消耗；协议适配与 400 自动降级由服务端统一处理。</div>
-            </div>
-            <div class="row" style="gap:6px;">
-              <button id="btn-cfg-thinking-fast" type="button" class="btn btn-sm btn-ghost">⚡ 全部极速直出</button>
-              <button id="btn-cfg-thinking-default" type="button" class="btn btn-sm btn-ghost">恢复推荐默认</button>
-            </div>
-          </div>
-          <div id="cfg-thinking-policy-list" class="col" style="gap:6px;"></div>
-        </div>
-
-        <div class="divider-top col text-xs" style="gap:6px;">
-          <div class="fw-600">本地运行与存储状态</div>
-          <div id="cfg-system-info" class="inspector-meta mono">加载中...</div>
-        </div>
-      </div>
-
-      <!-- 方案 B：敏感字段加密金库管理卡片 -->
-      <div class="card col" style="gap:14px; max-width:760px;">
-        <div class="row-between" style="flex-wrap:wrap; gap:8px;">
+      <div class="settings-shell">
+        <!-- 顶部分类导航条（统一信息架构） -->
+        <div class="settings-header">
           <div>
-            <div class="fw-600" style="font-size:15px;">敏感字段加密金库（scrypt + AES-256-GCM · 防 F12 偷窥）</div>
-            <div class="text-xs text-muted" style="margin-top:4px;">开启后，磁盘中的 API Key、模型 URL/ID、VPN 账号/密码/订阅链接、软件账号/授权码全部加密存储；锁定时后端不下发明文，按 F12 也看不到。</div>
+            <div class="fw-600" style="font-size:16px;">系统与工作台配置</div>
+            <div class="text-xs text-muted" style="margin-top:2px;">按 AI 能力、隐私安全、云端同步与系统信息分栏管理，配置修改即时落盘至本地 data/ 目录。</div>
           </div>
-          <span id="vault-cfg-badge" class="tag">检测中...</span>
+          <nav class="settings-tabs" id="settings-nav-tabs" aria-label="配置管理分类导航">
+            <button type="button" class="settings-tab-btn" data-settings-tab="ai" data-active="true">🤖 AI 能力与策略</button>
+            <button type="button" class="settings-tab-btn" data-settings-tab="security" data-active="false">🔐 隐私与安全</button>
+            <button type="button" class="settings-tab-btn" data-settings-tab="sync" data-active="false">☁️ 云端同步</button>
+            <button type="button" class="settings-tab-btn" data-settings-tab="system" data-active="false">ℹ️ 系统与关于</button>
+            <button type="button" class="settings-tab-btn" data-settings-tab="all" data-active="false">📋 全部</button>
+          </nav>
         </div>
 
-        <!-- 未开启时显示：首次设置主密码 -->
-        <div id="vault-setup-panel" class="col text-xs" style="gap:8px;">
-          <div class="form-grid-2">
-            <div>
-              <div class="text-muted" style="margin-bottom:4px;">设置主密码 *（至少 4 位，绝不落盘，请牢记）</div>
-              <input id="vault-setup-pwd1" type="password" placeholder="输入主密码" />
-            </div>
-            <div>
-              <div class="text-muted" style="margin-bottom:4px;">确认主密码 *</div>
-              <input id="vault-setup-pwd2" type="password" placeholder="再次输入主密码" />
-            </div>
-          </div>
-          <div class="row-between" style="flex-wrap:wrap; gap:8px;">
-            <label class="row text-muted" style="gap:6px;">
-              <span>无操作自动上锁时间：</span>
-              <select id="vault-setup-autolock" style="width:auto;">
-                <option value="15" selected>15 秒（高安全）</option>
-                <option value="60">60 秒（1 分钟）</option>
-                <option value="300">300 秒（5 分钟）</option>
-                <option value="900">900 秒（15 分钟）</option>
-              </select>
-            </label>
-            <button type="button" id="btn-vault-enable" class="btn btn-primary">开启加密并立即加密现有数据</button>
-          </div>
-        </div>
-
-        <!-- 已开启时显示：锁定/解锁、修改主密码、关闭加密 -->
-        <div id="vault-manage-panel" class="hidden col text-xs" style="gap:10px;">
-          <div class="row" style="gap:8px; flex-wrap:wrap;">
-            <button type="button" id="btn-vault-open-unlock" class="btn btn-primary btn-xs">输入主密码解锁</button>
-            <button type="button" id="btn-vault-lock-now" class="btn btn-secondary btn-xs">立即锁定金库</button>
-            <label class="row text-muted" style="gap:6px; margin-left:auto;">
-              <span>自动上锁：</span>
-              <select id="vault-manage-autolock" style="width:auto;">
-                <option value="15">15 秒</option>
-                <option value="60">1 分钟</option>
-                <option value="300">5 分钟</option>
-                <option value="900">15 分钟</option>
-              </select>
-            </label>
-          </div>
-
-          <div class="divider-top col" style="gap:6px;">
-            <div class="fw-600">修改主密码 / 关闭加密</div>
-            <div class="form-grid-2">
-              <input id="vault-old-pwd" type="password" placeholder="输入当前主密码" />
-              <input id="vault-new-pwd" type="password" placeholder="输入新主密码（修改密码时填写）" />
-            </div>
-            <div class="row" style="gap:8px;">
-              <button type="button" id="btn-vault-change-pwd" class="btn btn-outline btn-xs">更换主密码并重加密</button>
-              <button type="button" id="btn-vault-disable" class="btn btn-danger btn-xs">验证当前密码并关闭加密（还原明文）</button>
-            </div>
-          </div>
-        </div>
-      </div>
-
-      <div class="card col" style="max-width:720px; gap:12px;">
-        <div class="row-between" style="flex-wrap:wrap; gap:8px;">
-          <div>
-            <div class="fw-600">☁️ WebDAV 云端同步（坚果云 / Nextcloud / Alist）</div>
-            <div class="text-xs text-muted" style="margin-top:2px;">
-              本地优先读写（零延迟防限流）+ 增量同步全部 JSON 与附件；配合加密金库，云端全程密文存储，新电脑克隆代码即可一键拉取无损恢复。
-            </div>
-          </div>
-          <span id="webdav-status-badge" class="tag">未启用</span>
-        </div>
-
-        <form id="webdav-form" class="col text-xs" style="gap:10px;">
-          <div class="form-grid-2">
-            <div>
-              <div class="row-between" style="margin-bottom:4px;">
-                <span class="text-muted">WebDAV 服务器地址 *</span>
-                <button type="button" id="btn-webdav-fill-jgy" class="btn btn-outline btn-xs" style="padding:1px 6px; font-size:10.5px;">填坚果云</button>
+        <!-- 分组 1：AI 能力与策略 -->
+        <div class="settings-group" data-settings-group="ai">
+          <div class="card col settings-card">
+            <div class="row-between" style="flex-wrap:wrap; gap:8px;">
+              <div>
+                <div class="fw-600" style="font-size:15px;">🤖 全局 AI 助手与搜图设置</div>
+                <div class="text-xs text-muted" style="margin-top:4px;">指定内置全局 AI 助手模型，驱动智能填表、快速翻译、穿衣建议、海龟汤与随手记辅助。</div>
               </div>
-              <input id="wd-url" type="text" class="mono" placeholder="https://dav.jianguoyun.com/dav/" />
+              <div class="row" style="gap:6px;">
+                <button type="button" id="btn-cfg-test-ai" class="btn btn-secondary btn-xs">测试 AI 助手</button>
+                <button type="button" id="btn-cfg-save" class="btn btn-primary btn-xs">保存配置</button>
+              </div>
             </div>
-            <div>
-              <div class="text-muted" style="margin-bottom:4px;">远端同步目录名</div>
-              <input id="wd-remoteDir" type="text" class="mono" placeholder="OmniDesk" />
+
+            <div class="col text-xs" style="gap:6px;">
+              <label class="text-muted">AI 助手模型（仅列出可对话模型）</label>
+              <select id="cfg-assistant-model" style="width:100%;"></select>
+              <div id="cfg-test-status" class="modal-test-result hidden" style="margin-top:4px;"></div>
+            </div>
+
+            <div class="divider-top col text-xs" style="gap:6px; padding-top:10px;">
+              <div class="fw-600">物品高清图片自动搜图代理</div>
+              <label class="row text-muted" style="cursor:pointer; gap:6px;">
+                <input id="cfg-img-proxy" type="checkbox" />
+                <span>搜图与自动下载图片时走系统代理（默认国内直连更快；若搜海外产品图失败可勾选）</span>
+              </label>
             </div>
           </div>
 
-          <div class="form-grid-2">
-            <div>
-              <div class="text-muted" style="margin-bottom:4px;">账号 / 邮箱 *</div>
-              <input id="wd-username" type="text" placeholder="坚果云注册邮箱" autocomplete="username" />
+          <div class="card col settings-card">
+            <div class="row-between" style="flex-wrap:wrap; gap:8px;">
+              <div>
+                <div class="fw-600" style="font-size:15px;">⚡ AI 场景思考模式策略</div>
+                <div class="text-xs text-muted" style="margin-top:4px;">高频轻量场景关闭思考可提速 3–10 倍并大幅省 Token；点击开关即时生效，服务端自动适配不同厂商协议与 400 降级。</div>
+              </div>
+              <div class="row" style="gap:6px;">
+                <button id="btn-cfg-thinking-fast" type="button" class="btn btn-xs btn-outline">⚡ 全部极速直出</button>
+                <button id="btn-cfg-thinking-default" type="button" class="btn btn-xs btn-ghost">恢复推荐默认</button>
+              </div>
             </div>
-            <div>
-              <div class="text-muted" style="margin-bottom:4px;">应用专用密码 *（仅存本机，不上传云端）</div>
-              <input id="wd-password" type="password" placeholder="请输入应用密码" autocomplete="new-password" />
-            </div>
-          </div>
-
-          <div class="row" style="gap:14px; flex-wrap:wrap; padding-top:2px;">
-            <label class="row text-muted" style="cursor:pointer; gap:5px;">
-              <input id="wd-enabled" type="checkbox" /> 启用 WebDAV 同步
-            </label>
-            <label class="row text-muted" style="cursor:pointer; gap:5px;">
-              <input id="wd-autoSync" type="checkbox" checked /> 数据变更后 10 秒防抖自动上传
-            </label>
-            <label class="row text-muted" style="cursor:pointer; gap:5px;">
-              <input id="wd-syncAttachments" type="checkbox" checked /> 增量同步图片/附件
-            </label>
-            <label class="row text-muted" style="cursor:pointer; gap:5px;">
-              <input id="wd-useProxy" type="checkbox" /> 走系统代理
-            </label>
-          </div>
-          <div class="row" style="gap:14px; flex-wrap:wrap; padding:6px 10px; border-radius:7px; background:var(--surface-2); border:1px dashed var(--border);">
-            <label class="row" style="cursor:pointer; gap:5px;" title="同步模型槽位、USER.md、小助手灵魂与长期记忆、Skills、提示词、MCP/自定义工具、邮箱配置及 3.0 工作流（不含易损的 SQLite 锁文件，拉取后自动重建记忆索引）">
-              <input id="wd-syncAiCore" type="checkbox" checked /> 同步 2.0/3.0 AI 核心资产（小助手/记忆/Skill/MCP/邮箱/工作流）
-            </label>
-            <label class="row text-muted" style="cursor:pointer; gap:5px;" title="同步历史对话 JSONL 与主动消息收件箱">
-              <input id="wd-syncAiSessions" type="checkbox" checked /> 同步 AI 对话历史与收件箱
-            </label>
-          </div>
-
-          <div id="webdav-sync-meta" class="text-xs text-muted" style="padding:7px 10px; border-radius:7px; background:var(--surface-2); border:1px solid var(--border);">
-            尚未执行过云端同步（坚果云请在网页端「账户信息 → 安全选项 → 第三方应用管理」添加应用获取专用密码）。
-          </div>
-
-          <div class="row-between" style="flex-wrap:wrap; gap:8px; padding-top:4px;">
-            <div class="row" style="gap:6px;">
-              <button type="submit" class="btn btn-primary btn-xs">保存配置</button>
-              <button type="button" id="btn-webdav-test" class="btn btn-outline btn-xs">测试连接</button>
-            </div>
-            <div class="row" style="gap:6px;">
-              <button type="button" id="btn-webdav-push" class="btn btn-secondary btn-xs">⬆ 立即上传到云端</button>
-              <button type="button" id="btn-webdav-pull" class="btn btn-outline btn-xs" title="拉取前会自动备份本地数据到 data/.pre-restore-backup/">⬇ 从云端拉取恢复</button>
-            </div>
-          </div>
-        </form>
-      </div>
-
-      <div class="card col" style="max-width:720px; gap:10px;">
-        <div class="row-between" style="flex-wrap:wrap; gap:8px;">
-          <div class="row" style="gap:8px; align-items:center;">
-            <span class="fw-600">关于项目与版本更新</span>
-            <span id="app-version-badge" class="tag mono">当前版本：读取中...</span>
-          </div>
-          <div class="row" style="gap:6px;">
-            <button type="button" id="btn-check-update" class="btn btn-primary btn-xs">🔍 检查新版本</button>
-            <a href="https://github.com/Arzelan/OmniDesk" target="_blank" rel="noopener noreferrer" class="btn btn-outline btn-xs">访问 GitHub 仓库 ↗</a>
+            <div id="cfg-thinking-policy-list" class="settings-thinking-grid"></div>
           </div>
         </div>
-        <div class="text-xs text-muted" style="line-height:1.6;">
-          OmniDesk 是一个零外部依赖的本地个人全能工作台，集成了 AI 模型与服务商管理、多协议测试工坊、加密金库、WebDAV 同步与个人效率工具。
-        </div>
-        <div class="row-between" style="flex-wrap:wrap; gap:8px;">
-          <div class="text-xs mono">
-            仓库地址：<a href="https://github.com/Arzelan/OmniDesk" target="_blank" rel="noopener noreferrer" style="color:var(--accent); text-decoration:none;">https://github.com/Arzelan/OmniDesk</a>
+
+        <!-- 分组 2：隐私与安全 -->
+        <div class="settings-group hidden" data-settings-group="security">
+          <div class="card col settings-card">
+            <div class="row-between" style="flex-wrap:wrap; gap:8px;">
+              <div>
+                <div class="fw-600" style="font-size:15px;">🔐 敏感字段加密金库（scrypt + AES-256-GCM · 防 F12 偷窥）</div>
+                <div class="text-xs text-muted" style="margin-top:4px;">开启后，磁盘中的 API Key、模型 URL/ID、VPN 账号/密码/订阅链接、软件账号/授权码全部加密存储；锁定时后端不下发明文，按 F12 也看不到。</div>
+              </div>
+              <span id="vault-cfg-badge" class="tag">检测中...</span>
+            </div>
+
+            <!-- 未开启时显示：首次设置主密码 -->
+            <div id="vault-setup-panel" class="col text-xs" style="gap:8px;">
+              <div class="form-grid-2">
+                <div>
+                  <div class="text-muted" style="margin-bottom:4px;">设置主密码 *（至少 4 位，绝不落盘，请牢记）</div>
+                  <input id="vault-setup-pwd1" type="password" placeholder="输入主密码" />
+                </div>
+                <div>
+                  <div class="text-muted" style="margin-bottom:4px;">确认主密码 *</div>
+                  <input id="vault-setup-pwd2" type="password" placeholder="再次输入主密码" />
+                </div>
+              </div>
+              <div class="row-between" style="flex-wrap:wrap; gap:8px;">
+                <label class="row text-muted" style="gap:6px;">
+                  <span>无操作自动上锁时间：</span>
+                  <select id="vault-setup-autolock" style="width:auto;">
+                    <option value="15" selected>15 秒（高安全）</option>
+                    <option value="60">60 秒（1 分钟）</option>
+                    <option value="300">300 秒（5 分钟）</option>
+                    <option value="900">900 秒（15 分钟）</option>
+                  </select>
+                </label>
+                <button type="button" id="btn-vault-enable" class="btn btn-primary">开启加密并立即加密现有数据</button>
+              </div>
+            </div>
+
+            <!-- 已开启时显示：锁定/解锁、修改主密码、关闭加密 -->
+            <div id="vault-manage-panel" class="hidden col text-xs" style="gap:10px;">
+              <div class="row" style="gap:8px; flex-wrap:wrap;">
+                <button type="button" id="btn-vault-open-unlock" class="btn btn-primary btn-xs">输入主密码解锁</button>
+                <button type="button" id="btn-vault-lock-now" class="btn btn-secondary btn-xs">立即锁定金库</button>
+                <label class="row text-muted" style="gap:6px; margin-left:auto;">
+                  <span>自动上锁：</span>
+                  <select id="vault-manage-autolock" style="width:auto;">
+                    <option value="15">15 秒</option>
+                    <option value="60">1 分钟</option>
+                    <option value="300">5 分钟</option>
+                    <option value="900">15 分钟</option>
+                  </select>
+                </label>
+              </div>
+
+              <div class="divider-top col" style="gap:6px; padding-top:10px;">
+                <div class="fw-600">修改主密码 / 关闭加密</div>
+                <div class="form-grid-2">
+                  <input id="vault-old-pwd" type="password" placeholder="输入当前主密码" />
+                  <input id="vault-new-pwd" type="password" placeholder="输入新主密码（修改密码时填写）" />
+                </div>
+                <div class="row" style="gap:8px;">
+                  <button type="button" id="btn-vault-change-pwd" class="btn btn-outline btn-xs">更换主密码并重加密</button>
+                  <button type="button" id="btn-vault-disable" class="btn btn-danger btn-xs">验证当前密码并关闭加密（还原明文）</button>
+                </div>
+              </div>
+            </div>
           </div>
-          <label class="row text-xs text-muted" style="cursor:pointer; gap:5px;" title="每天最多自动静默检查一次 GitHub 新版本并缓存结果">
-            <input id="auto-check-update-toggle" type="checkbox" checked />
-            <span>每天自动检查新版本</span>
-          </label>
         </div>
 
-        <!-- 版本检查与更新结果展示区 -->
-        <div id="app-update-box" class="hidden col text-xs" style="gap:8px; padding:10px 12px; border-radius:8px; background:var(--surface-2); border:1px solid var(--border);">
-          <div id="app-update-status" style="line-height:1.6;"></div>
-          <div id="app-update-commits" class="hidden col mono" style="gap:3px; padding:6px 8px; border-radius:6px; background:var(--surface); border:1px solid var(--border); max-height:150px; overflow-y:auto;"></div>
-          <div id="app-update-actions" class="row" style="gap:8px; flex-wrap:wrap;"></div>
+        <!-- 分组 3：云端同步 -->
+        <div class="settings-group hidden" data-settings-group="sync">
+          <div class="card col settings-card">
+            <div class="row-between" style="flex-wrap:wrap; gap:8px;">
+              <div>
+                <div class="fw-600" style="font-size:15px;">☁️ WebDAV 云端同步（坚果云 / Nextcloud / Alist）</div>
+                <div class="text-xs text-muted" style="margin-top:4px;">
+                  本地优先读写（零延迟防限流）+ 增量同步全部 JSON 与附件；配合加密金库，云端全程密文存储，新电脑克隆代码即可一键拉取无损恢复。
+                </div>
+              </div>
+              <span id="webdav-status-badge" class="tag">未启用</span>
+            </div>
+
+            <form id="webdav-form" class="col text-xs" style="gap:10px;">
+              <div class="form-grid-2">
+                <div>
+                  <div class="row-between" style="margin-bottom:4px;">
+                    <span class="text-muted">WebDAV 服务器地址 *</span>
+                    <button type="button" id="btn-webdav-fill-jgy" class="btn btn-outline btn-xs" style="padding:1px 6px; font-size:10.5px;">填坚果云</button>
+                  </div>
+                  <input id="wd-url" type="text" class="mono" placeholder="https://dav.jianguoyun.com/dav/" />
+                </div>
+                <div>
+                  <div class="text-muted" style="margin-bottom:4px;">远端同步目录名</div>
+                  <input id="wd-remoteDir" type="text" class="mono" placeholder="OmniDesk" />
+                </div>
+              </div>
+
+              <div class="form-grid-2">
+                <div>
+                  <div class="text-muted" style="margin-bottom:4px;">账号 / 邮箱 *</div>
+                  <input id="wd-username" type="text" placeholder="坚果云注册邮箱" autocomplete="username" />
+                </div>
+                <div>
+                  <div class="text-muted" style="margin-bottom:4px;">应用专用密码 *（仅存本机，不上传云端）</div>
+                  <input id="wd-password" type="password" placeholder="请输入应用密码" autocomplete="new-password" />
+                </div>
+              </div>
+
+              <div class="row" style="gap:14px; flex-wrap:wrap; padding-top:2px;">
+                <label class="row text-muted" style="cursor:pointer; gap:5px;">
+                  <input id="wd-enabled" type="checkbox" /> 启用 WebDAV 同步
+                </label>
+                <label class="row text-muted" style="cursor:pointer; gap:5px;">
+                  <input id="wd-autoSync" type="checkbox" checked /> 数据变更后 10 秒防抖自动上传
+                </label>
+                <label class="row text-muted" style="cursor:pointer; gap:5px;">
+                  <input id="wd-syncAttachments" type="checkbox" checked /> 增量同步图片/附件
+                </label>
+                <label class="row text-muted" style="cursor:pointer; gap:5px;">
+                  <input id="wd-useProxy" type="checkbox" /> 走系统代理
+                </label>
+              </div>
+              <div class="row" style="gap:14px; flex-wrap:wrap; padding:6px 10px; border-radius:7px; background:var(--surface-2); border:1px dashed var(--border);">
+                <label class="row" style="cursor:pointer; gap:5px;" title="同步模型槽位、USER.md、小助手灵魂与长期记忆、Skills、提示词、MCP/自定义工具、邮箱配置及 3.0 工作流（不含易损的 SQLite 锁文件，拉取后自动重建记忆索引）">
+                  <input id="wd-syncAiCore" type="checkbox" checked /> 同步 2.0/3.0 AI 核心资产（小助手/记忆/Skill/MCP/邮箱/工作流）
+                </label>
+                <label class="row text-muted" style="cursor:pointer; gap:5px;" title="同步历史对话 JSONL 与主动消息收件箱">
+                  <input id="wd-syncAiSessions" type="checkbox" checked /> 同步 AI 对话历史与收件箱
+                </label>
+              </div>
+
+              <div id="webdav-sync-meta" class="text-xs text-muted" style="padding:7px 10px; border-radius:7px; background:var(--surface-2); border:1px solid var(--border);">
+                尚未执行过云端同步（坚果云请在网页端「账户信息 → 安全选项 → 第三方应用管理」添加应用获取专用密码）。
+              </div>
+
+              <div class="row-between" style="flex-wrap:wrap; gap:8px; padding-top:4px;">
+                <div class="row" style="gap:6px;">
+                  <button type="submit" class="btn btn-primary btn-xs">保存配置</button>
+                  <button type="button" id="btn-webdav-test" class="btn btn-outline btn-xs">测试连接</button>
+                </div>
+                <div class="row" style="gap:6px;">
+                  <button type="button" id="btn-webdav-push" class="btn btn-secondary btn-xs">⬆ 立即上传到云端</button>
+                  <button type="button" id="btn-webdav-pull" class="btn btn-outline btn-xs" title="拉取前会自动备份本地数据到 data/.pre-restore-backup/">⬇ 从云端拉取恢复</button>
+                </div>
+              </div>
+            </form>
+          </div>
+        </div>
+
+        <!-- 分组 4：系统与关于 -->
+        <div class="settings-group hidden" data-settings-group="system">
+          <div class="card col settings-card">
+            <div class="row-between" style="flex-wrap:wrap; gap:8px;">
+              <div class="row" style="gap:8px; align-items:center;">
+                <span class="fw-600" style="font-size:15px;">ℹ️ 关于项目与版本更新</span>
+                <span id="app-version-badge" class="tag mono">当前版本：读取中...</span>
+              </div>
+              <div class="row" style="gap:6px;">
+                <button type="button" id="btn-check-update" class="btn btn-primary btn-xs">🔍 检查新版本</button>
+                <a href="https://github.com/Arzelan/OmniDesk" target="_blank" rel="noopener noreferrer" class="btn btn-outline btn-xs">访问 GitHub 仓库 ↗</a>
+              </div>
+            </div>
+            <div class="text-xs text-muted" style="line-height:1.6;">
+              OmniDesk 是一个零外部依赖的本地个人全能工作台，集成了 AI 模型与服务商管理、多 Agent 协同与像素办公室、加密金库、WebDAV 同步与个人效率工具。
+            </div>
+            <div class="row-between" style="flex-wrap:wrap; gap:8px;">
+              <div class="text-xs mono">
+                仓库地址：<a href="https://github.com/Arzelan/OmniDesk" target="_blank" rel="noopener noreferrer" style="color:var(--accent); text-decoration:none;">https://github.com/Arzelan/OmniDesk</a>
+              </div>
+              <label class="row text-xs text-muted" style="cursor:pointer; gap:5px;" title="每天最多自动静默检查一次 GitHub 新版本并缓存结果">
+                <input id="auto-check-update-toggle" type="checkbox" checked />
+                <span>每天自动检查新版本</span>
+              </label>
+            </div>
+
+            <!-- 版本检查与更新结果展示区 -->
+            <div id="app-update-box" class="hidden col text-xs" style="gap:8px; padding:10px 12px; border-radius:8px; background:var(--surface-2); border:1px solid var(--border);">
+              <div id="app-update-status" style="line-height:1.6;"></div>
+              <div id="app-update-commits" class="hidden col mono" style="gap:3px; padding:6px 8px; border-radius:6px; background:var(--surface); border:1px solid var(--border); max-height:150px; overflow-y:auto;"></div>
+              <div id="app-update-actions" class="row" style="gap:8px; flex-wrap:wrap;"></div>
+            </div>
+          </div>
+
+          <div class="card col settings-card">
+            <div class="fw-600" style="font-size:15px;">💾 本地运行与存储状态</div>
+            <div id="cfg-system-info" class="inspector-meta mono text-xs">加载中...</div>
+          </div>
         </div>
       </div>
     </section>
