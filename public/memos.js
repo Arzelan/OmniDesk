@@ -115,16 +115,19 @@
     return `dopamine-tag-${idx}`;
   }
 
+  // 统一随手记 #标签 匹配规则（支持点号 . 如 #Node.js / #v3.0 及 / 嵌套标签，与后端 extractMemoTags 保持一致）
+  const MEMO_TAG_PATTERN = /(^|[\s\u3000])#([^\s#`'"<>()[\]{},;:!?，。；：！？]+)/g;
+
   // 从正文提取标签（与后端保持一致，用于兜底补齐）
   function extractInlineTags(content) {
     const tags = [];
     const seen = new Set();
     const withoutCode = String(content || '').replace(/```[\s\S]*?```/g, '');
-    const re = /(?:^|[\s\u3000])#([^\s#`'"<>()[\]{}.,;:!?，。；：！？]+)/g;
+    const re = new RegExp(MEMO_TAG_PATTERN.source, 'g');
     let m;
     while ((m = re.exec(withoutCode)) !== null) {
-      const t = m[1].replace(/\/+$/, '').trim();
-      if (t && !/^\d+$/.test(t) && !seen.has(t)) {
+      const t = m[2].replace(/\/+$/, '').trim();
+      if (t && !/^\d+$/.test(t) && !/^\.+$/.test(t) && !seen.has(t)) {
         seen.add(t);
         tags.push(t);
       }
@@ -132,11 +135,11 @@
     return tags;
   }
 
-  // 剥离单行文本中的 #标签（保留纯数字如 #123），避免正文夹杂标签影响阅读
+  // 剥离单行文本中的 #标签（保留纯数字如 #123 与纯点号如 #...），避免正文夹杂标签影响阅读
   function stripInlineTagsFromLine(line) {
     return String(line || '')
-      .replace(/(^|[\s\u3000])#([^\s#`'"<>()[\]{}.,;:!?，。；：！？]+)/g, (match, pre, tag) => {
-        if (/^\d+$/.test(tag)) return match;
+      .replace(new RegExp(MEMO_TAG_PATTERN.source, 'g'), (match, pre, tag) => {
+        if (/^\d+$/.test(tag) || /^\.+$/.test(tag)) return match;
         return pre ? ' ' : '';
       })
       .replace(/[ \t]{2,}/g, ' ')
@@ -189,7 +192,7 @@
         continue;
       }
       // 如果整行原本包含 #标签 且剥离后为空，直接跳过该行，避免首尾出现多余空行
-      const hadTag = /(?:^|[\s\u3000])#([^\s#`'"<>()[\]{}.,;:!?，。；：！？]+)/.test(line);
+      const hadTag = new RegExp(MEMO_TAG_PATTERN.source).test(line);
       const cleanLine = stripInlineTagsFromLine(line);
       if (hadTag && !cleanLine) {
         continue;
@@ -353,7 +356,7 @@
     if (curTags.has(tag)) {
       const escaped = tag.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
       const next = val
-        .replace(new RegExp(`(^|[\\s\\u3000])#${escaped}(?=$|[\\s\\u3000#\`'"<>()\\[\\]{}.,;:!?，。；：！？])`, 'g'), (_, pre) => (pre ? ' ' : ''))
+        .replace(new RegExp(`(^|[\\s\\u3000])#${escaped}(?=$|[\\s\\u3000#\`'"<>()\\[\\]{},;:!?，。；：！？])`, 'g'), (_, pre) => (pre ? ' ' : ''))
         .replace(/[ \t]{2,}/g, ' ')
         .replace(/[ \t]+\n/g, '\n')
         .trim();

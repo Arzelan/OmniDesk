@@ -3419,17 +3419,18 @@ async function callAssistantDetectReminder(inputText, attachments = []) {
   return result;
 }
 
-// 从 Memo 正文中自动提取 #标签（支持中文、英文、数字、下划线和 / 嵌套标签）
+// 从 Memo 正文中自动提取 #标签（支持中文、英文、数字、下划线、点号 . 如 #Node.js / #v3.0 及 / 嵌套标签）
 function extractMemoTags(content) {
   const tags = new Set();
   const str = String(content || '');
   // 排除代码块里的 # 注释
   const withoutCode = str.replace(/```[\s\S]*?```/g, '');
-  const re = /(?:^|[\s\u3000])#([^\s#`'"<>()[\]{}.,;:!?，。；：！？]+)/g;
+  const re = /(?:^|[\s\u3000])#([^\s#`'"<>()[\]{},;:!?，。；：！？]+)/g;
   let m;
   while ((m = re.exec(withoutCode)) !== null) {
     const t = m[1].replace(/\/+$/, '').trim();
-    if (t && !/^\d+$/.test(t)) tags.add(t);
+    // 排除纯数字（如 #123）与纯点号（如 #...）
+    if (t && !/^\d+$/.test(t) && !/^\.+$/.test(t)) tags.add(t);
   }
   return Array.from(tags);
 }
@@ -4799,7 +4800,11 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (req.method === 'GET' && pathname === '/api/memos') {
-      return sendJson(res, 200, { items: readJsonArrayFile(MEMOS_FILE) });
+      const items = readJsonArrayFile(MEMOS_FILE).map((item) => {
+        if (!item || typeof item.content !== 'string') return item;
+        return { ...item, tags: extractMemoTags(item.content) };
+      });
+      return sendJson(res, 200, { items });
     }
     if (req.method === 'POST' && pathname === '/api/memos') {
       const body = await readJsonBody(req);
