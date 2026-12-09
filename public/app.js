@@ -4479,15 +4479,15 @@ function startMainWorkbenchTour(force = false) {
       },
       {
         selector: '#nav-enter-ai-workbench',
-        title: '2. 进入沉浸式 AI 工作台 3.0',
+        title: '2. 进入沉浸式 AI 工作台',
         content:
-          '点击这里直达 <strong>多模态对话、2.0 小助手灵魂与长期记忆、MCP 工具、邮箱自动化</strong> 以及全新 <strong>⚡ 3.0 卡片式工作流引擎</strong>（进入后同样有专属交互教学）。'
+          '点击这里直达 <strong>多模态对话、AI 小助手灵魂与长期记忆、MCP 工具、邮箱自动化</strong> 以及 <strong>⚡ 卡片式工作流引擎</strong>（进入后同样有专属交互教学）。'
       },
       {
         selector: '#sidebar-nav [data-module="settings"]',
         title: '3. 加密金库 + WebDAV 跨机全量同步',
         content:
-          '在 <strong>配置管理</strong> 中可开启 <code>AES-256-GCM</code> 敏感字段加密金库，并配置 <strong>WebDAV 云端同步</strong>（已覆盖 1.0 资产 + 2.0/3.0 小助手/记忆/Skill/邮箱/工作流），换电脑一键无损复原。'
+          '在 <strong>配置管理</strong> 中可开启 <code>AES-256-GCM</code> 敏感字段加密金库，并配置 <strong>WebDAV 云端同步</strong>（已覆盖工作台资产 + 小助手/记忆/Skill/邮箱/工作流），换电脑一键无损复原。'
       },
       {
         selector: '#cyber-pet-card',

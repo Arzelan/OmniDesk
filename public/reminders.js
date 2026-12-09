@@ -92,9 +92,14 @@
     } catch (_) {}
   }
 
-  // ==================== 系统通知权限管理（后端离线原生通知 + 浏览器通知协同） ====================
+  // ==================== 系统通知权限管理（前后台智能路由：前台页内提醒，后台/离线系统原生通知） ====================
   function hasBrowserNotifyPermission() {
     return 'Notification' in window && Notification.permission === 'granted';
+  }
+
+  function isPageForegroundActive() {
+    if (document.visibilityState !== 'visible') return false;
+    return typeof document.hasFocus === 'function' ? document.hasFocus() : true;
   }
 
   function updatePermissionBanner() {
@@ -106,8 +111,8 @@
 
     if (!('Notification' in window)) {
       if (dot) dot.className = 'dot dot-online';
-      title.textContent = '后台离线系统通知已就绪（当前浏览器不支持网页通知 API）';
-      if (desc) desc.textContent = '定时任务由后台服务统一调度，即使关闭网页也会直接弹出系统桌面通知。';
+      title.textContent = '系统原生桌面通知已就绪（当前浏览器不支持网页通知 API）';
+      if (desc) desc.textContent = '正在浏览工作台时页内弹出确认框；切走标签页、切到其他软件或关闭网页时，后台自动弹出系统原生桌面通知。';
       btnReq?.classList.add('hidden');
       return;
     }
@@ -115,36 +120,36 @@
     const perm = Notification.permission;
     if (perm === 'granted') {
       if (dot) dot.className = 'dot dot-online';
-      title.textContent = '离线系统通知 + Chrome 浏览器通知均已就绪';
-      if (desc) desc.textContent = '关闭网页时由后台弹出系统原生桌面通知；打开网页时由浏览器弹窗（点击通知可直接跳回工作台）。';
+      title.textContent = '智能前后台通知已就绪（系统原生通知 + 浏览器通知兜底）';
+      if (desc) desc.textContent = '正在浏览工作台时仅页内提醒不打扰；切走标签页、切到其他软件或关闭网页时，自动推送系统原生桌面通知。';
       btnReq?.classList.add('hidden');
     } else if (perm === 'denied') {
       if (dot) dot.className = 'dot dot-online';
-      title.textContent = '后台离线系统通知已就绪（浏览器通知权限被拦截）';
-      if (desc) desc.textContent = '任务到点仍会通过后台自动弹出系统原生桌面通知；如需点击通知跳回网页，请在地址栏左侧允许通知权限。';
+      title.textContent = '系统原生桌面通知已就绪（浏览器通知权限被拦截）';
+      if (desc) desc.textContent = '切走标签页、切到其他软件或关闭网页时，后台仍会自动弹出系统原生桌面通知，无需依赖浏览器权限。';
       btnReq?.classList.add('hidden');
     } else {
       if (dot) dot.className = 'dot dot-online';
-      title.textContent = '后台离线系统通知已就绪（建议同时开启浏览器通知）';
-      if (desc) desc.textContent = '关闭网页也会由后台准时弹出系统桌面通知；开启浏览器通知后，网页打开时点击通知可直接聚焦工作台。';
+      title.textContent = '系统原生桌面通知已就绪（后台/切走页面自动系统弹窗）';
+      if (desc) desc.textContent = '正在浏览工作台时页内提醒；切到其他标签页、其他软件或关闭网页时自动弹出系统桌面通知（可选开启浏览器通知作兜底）。';
       btnReq?.classList.remove('hidden');
     }
   }
 
   async function requestNotificationPermission() {
     if (!('Notification' in window)) {
-      toast('当前浏览器不支持系统通知，但后台离线系统通知仍正常工作', 'warning');
+      toast('当前浏览器不支持网页通知，但系统原生桌面通知仍正常工作', 'warning');
       return false;
     }
     try {
       const res = await Notification.requestPermission();
       updatePermissionBanner();
-      connectReminderSse();
+      window.OmniSse?.syncPresence?.();
       if (res === 'granted') {
-        toast('Chrome 浏览器通知权限已开启', 'success');
+        toast('Chrome 浏览器通知权限已开启（作为兜底通道）', 'success');
         return true;
       }
-      toast('未获得浏览器通知权限，到点时将由后台弹出系统原生桌面通知', 'warning');
+      toast('未获得浏览器通知权限，切走页面或离线时仍将由后台弹出系统原生桌面通知', 'warning');
       return false;
     } catch (err) {
       toast(`请求通知权限失败: ${err.message}`, 'error');
@@ -152,9 +157,11 @@
     }
   }
 
-  function fireSystemNotification(title, body, tag = '', { useBrowserNotify = true } = {}) {
-    playGentleChime();
-    toast(`⏰ 提醒：${title}${body ? ' — ' + body.slice(0, 40) : ''}`, 'warning');
+  function fireSystemNotification(title, body, tag = '', { useBrowserNotify = true, playSound = true, showInPageToast = true } = {}) {
+    if (playSound) playGentleChime();
+    if (showInPageToast) {
+      toast(`⏰ 提醒：${title}${body ? ' — ' + body.slice(0, 40) : ''}`, 'warning');
+    }
     if (useBrowserNotify && hasBrowserNotifyPermission()) {
       try {
         const n = new Notification(`⏰ ${title}`, {
@@ -662,10 +669,18 @@
           apiFetchReminders();
         }
         const firedItems = Array.isArray(data.items) ? data.items : [];
-        const shouldUseBrowserNotify = !data.desktopNotified;
+        const pageActive = isPageForegroundActive();
+        // 仅当页面不在前台且后端未能发送系统原生通知时，才使用浏览器 Notification API 兜底，避免双重弹窗
+        const shouldUseBrowserNotify = !pageActive && !data.desktopNotified;
+        // 若后端已发送带提示音的系统原生 Toast，页内不再叠加播放第二声提示音
+        const shouldPlaySound = pageActive || !data.desktopNotified;
         for (const item of firedItems) {
           const tag = `rem-${item.id}-${item.dueMs || item.remindAtMs || Date.now()}`;
-          fireSystemNotification(item.title, item.content, tag, { useBrowserNotify: shouldUseBrowserNotify });
+          fireSystemNotification(item.title, item.content, tag, {
+            useBrowserNotify: shouldUseBrowserNotify,
+            playSound: shouldPlaySound,
+            showInPageToast: pageActive
+          });
           enqueueDueReminderAck(item);
         }
       }

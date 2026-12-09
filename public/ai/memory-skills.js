@@ -20,7 +20,7 @@ export function createMemorySkillsModule({ getAgents, onGotoSlots, onOpenSession
     session_msg: '💬 历史对话'
   };
 
-  async function callWithVaultRetry(fn, reason = '调用 Embedding / Rerank 模型需要先解锁 1.0 加密金库。') {
+  async function callWithVaultRetry(fn, reason = '调用 Embedding / Rerank 模型需要先解锁加密金库。') {
     try {
       return await fn();
     } catch (err) {

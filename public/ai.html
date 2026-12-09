@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>OmniDesk AI 工作台 3.0 Preview</title>
+  <title>OmniDesk AI 工作台</title>
   <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
   <link rel="icon" type="image/x-icon" href="/favicon.ico" />
   <link rel="stylesheet" href="/styles.css" />
@@ -13,10 +13,9 @@
   <!-- ==================== 顶部沉浸式导航 ==================== -->
   <header class="ai-topbar">
     <div class="ai-brand">
-      <a href="/" class="btn btn-outline btn-xs" title="返回 OmniDesk 1.0 资产工作台" style="text-decoration:none; white-space:nowrap;">← 1.0</a>
+      <a href="/" class="btn btn-outline btn-xs" title="返回 OmniDesk 主工作台" style="text-decoration:none; white-space:nowrap;">← 返回工作台</a>
       <img src="/favicon.svg" alt="OmniDesk" width="24" height="24" style="border-radius:6px; flex-shrink:0;" />
       <span class="ai-brand-title">OmniDesk AI</span>
-      <span class="ai-version-pill" title="OmniDesk v3.0.0-preview.1">v3.0</span>
     </div>
 
     <nav class="ai-nav-tabs" id="ai-nav-tabs" aria-label="AI 工作台视图切换">
@@ -35,7 +34,7 @@
       <button type="button" id="btn-ai-inbox" class="btn btn-outline btn-xs" title="查看统一消息收件箱" style="position:relative; white-space:nowrap;">
         📬 收件箱 <span id="ai-inbox-badge" class="badge-count hidden" style="background:var(--error); color:#fff; margin-left:3px;">0</span>
       </button>
-      <button type="button" id="btn-ai-vault" class="ai-vault-pill hidden" title="管理 1.0 加密金库锁定/解锁状态">
+      <button type="button" id="btn-ai-vault" class="ai-vault-pill hidden" title="管理加密金库锁定/解锁状态">
         <span id="ai-vault-text">🔒 已锁定</span>
       </button>
       <span class="ai-sse-pill" id="ai-sse-pill" title="实时事件总线连接状态">
@@ -63,7 +62,7 @@
         <div class="text-xs text-muted">加载会话列表...</div>
       </div>
       <div class="ai-pane-footer">
-        <div id="left-footer-info">正在检测 2.0 底座状态...</div>
+        <div id="left-footer-info">正在检测系统状态...</div>
       </div>
     </aside>
 
@@ -162,7 +161,7 @@
           <div class="ai-card-header">
             <div>
               <h2 class="ai-card-title">提示词管理库</h2>
-              <div class="ai-card-sub">支持 <code>{{变量}}</code> 自动识别（兼容 3.0 画布点路径语法）、版本自动快照与对话输入框 <code>/指令</code> 快捷呼出。</div>
+              <div class="ai-card-sub">支持 <code>{{变量}}</code> 自动识别（支持点路径语法）、版本自动快照与对话输入框 <code>/指令</code> 快捷呼出。</div>
             </div>
             <button type="button" class="btn btn-primary btn-xs" id="btn-new-prompt">+ 新建提示词</button>
           </div>
@@ -204,7 +203,7 @@
       <section class="ai-view" data-view="slots" data-active="false">
         <div id="slots-vault-banner" class="ai-vault-banner hidden">
           <div style="min-width:0;">
-            <strong>🔒 1.0 加密金库当前处于锁定状态</strong>
+            <strong>🔒 加密金库当前处于锁定状态</strong>
             <div class="text-xs text-muted" style="margin-top:2px;">已加密模型的 API Key 与 Base URL 均处于密文保护中，虽然可以预设槽位，但发起真实对话/生图/语音调用前需先解锁金库。</div>
           </div>
           <button type="button" class="btn btn-primary btn-xs" id="btn-banner-unlock-vault" style="flex-shrink:0;">立即解锁金库</button>
@@ -214,32 +213,15 @@
           <div class="ai-card-header">
             <div>
               <h2 class="ai-card-title">全局默认多模态模型槽位</h2>
-              <div class="ai-card-sub">直接从 1.0「模型管理」中按能力类型选择绑定；后续每个小助手均可在自身配置中独立覆盖任意槽位。</div>
+              <div class="ai-card-sub">直接从主工作台「模型管理」中按能力类型选择绑定；后续每个小助手均可在自身配置中独立覆盖任意槽位。</div>
             </div>
             <div class="row" style="gap:8px;">
-              <a href="/" class="btn btn-outline btn-xs" style="text-decoration:none;">去 1.0 管理模型</a>
+              <a href="/" class="btn btn-outline btn-xs" style="text-decoration:none;">去管理模型</a>
               <button type="button" class="btn btn-primary btn-xs" id="btn-save-slots">保存槽位配置</button>
             </div>
           </div>
           <div id="model-slots-grid" class="slot-grid">
-            <div class="text-muted text-xs">正在加载 1.0 模型库与槽位配置...</div>
-          </div>
-        </div>
-
-        <div class="ai-card">
-          <div class="ai-card-header">
-            <div>
-              <h2 class="ai-card-title">2.0 演进路线与 3.0 画布预留状态</h2>
-              <div class="ai-card-sub">当前已注册 <span id="registered-nodes-count">0</span> 个标准 RunnableNode（3.0 画布可直接编排）。</div>
-            </div>
-          </div>
-          <div class="col" style="gap:8px;">
-            <div class="ai-roadmap-item"><span><strong>Phase 0</strong> · 工程底座（SSE 总线 / Node 22 SQLite FTS5 / 模型槽位 / 三栏骨架）</span><span class="badge-count" style="background:var(--success); color:#fff;">已完成</span></div>
-            <div class="ai-roadmap-item"><span><strong>Phase 1</strong> · 统一多模态 LLM 对话（流式/图/视频/TTS/STT）+ 分支会话 + 提示词库</span><span class="badge-count" style="background:var(--success); color:#fff;">已完成</span></div>
-            <div class="ai-roadmap-item"><span><strong>Phase 2</strong> · 小助手配置 &amp; SOUL.md + MCP Host + 统一工具总线 + 1.0 数据联动</span><span class="badge-count" style="background:var(--success); color:#fff;">已完成</span></div>
-            <div class="ai-roadmap-item"><span><strong>Phase 3</strong> · 本地目录工作区引擎（类 Claude Code / Codex + Diff 审批与快照回滚）</span><span class="badge-count" style="background:var(--success); color:#fff;">已完成</span></div>
-            <div class="ai-roadmap-item"><span><strong>Phase 4</strong> · File-First 双轨记忆（MEMORY.md + FTS5）+ Skill 渐进加载 + 自动压缩</span><span class="badge-count" style="background:var(--success); color:#fff;">已完成</span></div>
-            <div class="ai-roadmap-item"><span><strong>Phase 5</strong> · 后台反思 Curator + 自主 Skill 沉淀 + Heartbeat 主动沟通通知</span><span class="badge-count" style="background:var(--success); color:#fff;">已完成</span></div>
+            <div class="text-muted text-xs">正在加载模型库与槽位配置...</div>
           </div>
         </div>
 
@@ -248,7 +230,7 @@
           <div class="ai-card-header">
             <div>
               <h2 class="ai-card-title">💓 后台反思与主动沟通（Heartbeat &amp; Curator）</h2>
-              <div class="ai-card-sub">小助手在后台定期复盘近期对话与 1.0 动态，自动提炼记忆/Skill 草案，并在重要时机主动找你沟通（严守免打扰时段与每日上限）。</div>
+              <div class="ai-card-sub">小助手在后台定期复盘近期对话与工作台动态，自动提炼记忆/Skill 草案，并在重要时机主动找你沟通（严守免打扰时段与每日上限）。</div>
             </div>
             <div class="row" style="gap:6px;">
               <button type="button" class="btn btn-secondary btn-xs" id="btn-trigger-reflect">🧠 立即反思一次</button>
@@ -347,8 +329,8 @@
         <div class="ai-card">
           <div class="ai-card-header">
             <div>
-              <h2 class="ai-card-title">统一工具总线（1.0 联动工具 + 自定义工具 + MCP 工具）</h2>
-              <div class="ai-card-sub">内置 1.0 随手记/提醒/物品/订阅只读联动工具；支持注册自定义 HTTP API 或本地脚本工具，均可直接在线试跑。</div>
+              <h2 class="ai-card-title">统一工具总线（内置工作台工具 + 自定义工具 + MCP 工具）</h2>
+              <div class="ai-card-sub">内置随手记/提醒/物品/订阅只读联动工具；支持注册自定义 HTTP API 或本地脚本工具，均可直接在线试跑。</div>
             </div>
             <button type="button" class="btn btn-primary btn-xs" id="btn-toggle-custom-tool-form">+ 新增自定义工具</button>
           </div>
@@ -531,7 +513,7 @@
           <div class="ai-card-header">
             <div>
               <h2 class="ai-card-title">📧 邮箱接入配置（IMAP / SMTP）</h2>
-              <div class="ai-card-sub">接入后，AI 小助手可直接帮你查收/分析/管理邮件（删邮件与发邮件强制弹出人工审批）；授权码通过 1.0 AES-256-GCM 加密金库安全存储。</div>
+              <div class="ai-card-sub">接入后，AI 小助手可直接帮你查收/分析/管理邮件（删邮件与发邮件强制弹出人工审批）；授权码通过 AES-256-GCM 加密金库安全存储。</div>
             </div>
             <div class="row" style="gap:8px; align-items:center; flex-shrink:0; white-space:nowrap;">
               <span id="em-config-status" class="text-xs fw-600 text-muted">未配置</span>
@@ -661,13 +643,13 @@
         <div class="ai-card wf-topbar-card">
           <div class="row-between" style="gap:10px; flex-wrap:wrap;">
             <div class="row" style="gap:10px; align-items:center; min-width:0;">
-              <strong style="font-size:15px; white-space:nowrap;">⚡ 3.0 自动化工作流</strong>
+              <strong style="font-size:15px; white-space:nowrap;">⚡ 自动化工作流</strong>
               <span class="wf-preview-badge">所见即所得流程图</span>
               <span class="text-xs text-muted truncate">点左侧挑流程，点中间任意卡片在右侧填人话配置，不会写公式也能 10 秒上手。</span>
             </div>
             <div class="row" style="gap:6px; flex-shrink:0;">
               <button type="button" class="btn btn-primary btn-xs" id="btn-wf-open-wizard">✨ + 新建 / 选模板</button>
-              <button type="button" class="btn btn-outline btn-xs" id="btn-wf-tour" title="重新查看 3.0 工作流新手教学">📖 玩法引导</button>
+              <button type="button" class="btn btn-outline btn-xs" id="btn-wf-tour" title="重新查看工作流新手教学">📖 玩法引导</button>
               <button type="button" class="btn btn-outline btn-xs" id="btn-wf-refresh" title="刷新工作流列表">🔄</button>
             </div>
           </div>
@@ -800,7 +782,7 @@
         <div class="ai-stat-grid" id="inspector-stats">
           <div class="ai-stat-box"><div class="ai-stat-val" id="stat-node">-</div><div class="ai-stat-lbl">Node 运行时</div></div>
           <div class="ai-stat-box"><div class="ai-stat-val" id="stat-fts5">-</div><div class="ai-stat-lbl">SQLite FTS5</div></div>
-          <div class="ai-stat-box"><div class="ai-stat-val" id="stat-models">-</div><div class="ai-stat-lbl">1.0 可用模型</div></div>
+          <div class="ai-stat-box"><div class="ai-stat-val" id="stat-models">-</div><div class="ai-stat-lbl">可用模型</div></div>
           <div class="ai-stat-box"><div class="ai-stat-val" id="stat-runs">-</div><div class="ai-stat-lbl">累计 Runs</div></div>
         </div>
 
@@ -886,7 +868,7 @@
             <div class="row" style="gap:14px; flex-wrap:wrap;">
               <label class="row text-xs" style="gap:4px; cursor:pointer;"><input id="wiz-out-inbox" type="checkbox" checked /> 📬 推送到统一消息收件箱</label>
               <label class="row text-xs" style="gap:4px; cursor:pointer;"><input id="wiz-out-email" type="checkbox" /> 📧 发送到系统提醒邮箱</label>
-              <label class="row text-xs" style="gap:4px; cursor:pointer;"><input id="wiz-expose-agent" type="checkbox" checked /> 🤖 允许 2.0 小助手在聊天中调用</label>
+              <label class="row text-xs" style="gap:4px; cursor:pointer;"><input id="wiz-expose-agent" type="checkbox" checked /> 🤖 允许 AI 小助手在聊天中调用</label>
             </div>
           </div>
           <div class="row" style="justify-content:flex-end; gap:8px;">
@@ -902,7 +884,7 @@
             <button type="button" class="wf-var-pill" data-ai-idea="每天早上 8 点查询待办提醒和最近随手记，由 AI 总结今日重点 Top 3 并发送到我的提醒邮箱">☀️ 每日早报发邮箱</button>
             <button type="button" class="wf-var-pill" data-ai-idea="每周一早上 9 点检查我的软件和 VPN 订阅，找出 30 天内即将到期的项目并推送到收件箱">💳 每周一订阅到期预警</button>
             <button type="button" class="wf-var-pill" data-ai-idea="每周五晚上 6 点汇总最近 10 条随手记，整理成一份精炼的周报发到收件箱和邮箱">📝 周五自动随手记周报</button>
-            <button type="button" class="wf-var-pill" data-ai-idea="输入一个技术主题，让 2.0 小助手自主检索我的记忆与工具产出深度研报并推送到收件箱">🧠 主题深度研报助手</button>
+            <button type="button" class="wf-var-pill" data-ai-idea="输入一个技术主题，让 AI 小助手自主检索我的记忆与工具产出深度研报并推送到收件箱">🧠 主题深度研报助手</button>
           </div>
           <textarea id="wf-ai-prompt" rows="4" style="width:100%; font-size:13px;" placeholder="例如：每天早上 8 点查一下我的待办和随手记，整理成简洁早报发到提醒邮箱..."></textarea>
           <div class="row" style="justify-content:flex-end; gap:8px;">
@@ -1009,7 +991,7 @@
       <div class="ai-card-header" style="margin-bottom:8px;">
         <div>
           <h3 class="ai-card-title">🔐 解锁 OmniDesk 加密金库</h3>
-          <div class="ai-card-sub" id="ai-vault-modal-reason">输入 1.0 加密金库主密码，解锁后 2.0 即可解密调用真实模型 API Key。</div>
+          <div class="ai-card-sub" id="ai-vault-modal-reason">输入加密金库主密码，解锁后即可解密调用真实模型 API Key。</div>
         </div>
       </div>
       <input id="ai-vault-pwd" type="password" placeholder="请输入金库主密码..." autocomplete="current-password" style="width:100%; margin-bottom:8px;" />
@@ -1024,6 +1006,7 @@
   <div class="ai-toast" id="ai-toast"></div>
   <script src="/sse-client.js"></script>
   <script src="/tour.js"></script>
+  <script src="/pet-sprites.js"></script>
   <script src="/pet-roamer.js"></script>
   <script type="module" src="/ai/app.js"></script>
 </body>

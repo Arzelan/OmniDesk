@@ -15,21 +15,25 @@
   const SPECIES_EMOJI = {
     cat: '🐱',
     dog: '🐶',
-    fox: '🦊',
-    bot: '🤖',
-    dragon: '🐉'
+    pikachu: '⚡',
+    eevee: '🦊',
+    gengar: '👻',
+    snorlax: '😴'
   };
 
   function getPetProfile() {
     try {
       const raw = JSON.parse(localStorage.getItem(PET_STORE_KEY) || '{}');
+      const species = SPECIES_EMOJI[raw.species] ? raw.species : 'cat';
+      const meta = window.OmniPetSprites?.getMeta?.(species);
       return {
-        species: raw.species || 'cat',
-        icon: SPECIES_EMOJI[raw.species] || '🐱',
-        nickname: raw.nickname || '小墨'
+        species,
+        icon: meta?.icon || SPECIES_EMOJI[species] || '🐱',
+        nickname: raw.nickname || meta?.defaultName || '小墨',
+        glow: meta?.glow || 'rgba(99, 102, 241, 0.28)'
       };
     } catch (_) {
-      return { species: 'cat', icon: '🐱', nickname: '小墨' };
+      return { species: 'cat', icon: '🐱', nickname: '小墨', glow: 'rgba(56, 189, 248, 0.28)' };
     }
   }
 
@@ -106,26 +110,37 @@
     }
     #omni-pet-roamer .pr-sprite {
       pointer-events: auto;
-      width: 38px;
-      height: 38px;
+      width: 56px;
+      height: 56px;
       border-radius: 50%;
       display: flex;
       align-items: center;
       justify-content: center;
-      font-size: 22px;
-      background: rgba(15, 23, 42, 0.85);
-      border: 1.5px solid rgba(99, 102, 241, 0.55);
-      box-shadow: 0 4px 14px rgba(0, 0, 0, 0.28);
+      background: radial-gradient(circle at 50% 62%, var(--pr-glow, rgba(99, 102, 241, 0.24)) 0%, transparent 72%);
+      border: 1.5px solid transparent;
       cursor: grab;
-      transition: transform 0.15s ease, border-color 0.2s ease;
+      transition: filter 0.2s ease, border-color 0.2s ease, box-shadow 0.2s ease;
+    }
+    #omni-pet-roamer .pr-sprite:hover {
+      filter: drop-shadow(0 6px 12px var(--pr-glow, rgba(99, 102, 241, 0.35)));
     }
     #omni-pet-roamer .pr-sprite:active { cursor: grabbing; }
-    #omni-pet-roamer .pr-sprite.is-flipped { transform: scaleX(-1); }
+    #omni-pet-roamer .pr-sprite-inner {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      transition: transform 0.2s ease;
+    }
+    #omni-pet-roamer .pr-sprite-inner.is-flipped { transform: scaleX(-1); }
     #omni-pet-roamer .pr-sprite.is-hopping { animation: omniPetHop 0.42s ease-in-out infinite alternate; }
-    #omni-pet-roamer .pr-sprite.is-alert { border-color: #f59e0b; box-shadow: 0 0 0 3px rgba(245, 158, 11, 0.28); }
+    #omni-pet-roamer .pr-sprite.is-alert {
+      background: rgba(30, 27, 18, 0.72);
+      border-color: #f59e0b;
+      box-shadow: 0 0 0 3px rgba(245, 158, 11, 0.28);
+    }
     @keyframes omniPetHop {
       from { transform: translateY(0); }
-      to { transform: translateY(-4px); }
+      to { transform: translateY(-5px); }
     }
   `;
   document.head.appendChild(style);
@@ -138,7 +153,9 @@
       <div id="pr-bubble-text"></div>
       <div class="pr-bubble-actions" id="pr-bubble-actions"></div>
     </div>
-    <div class="pr-sprite" id="pr-sprite" title="点击互动 · 拖拽移动 · 双击回窝">🐱</div>
+    <div class="pr-sprite" id="pr-sprite" title="点击互动 · 拖拽移动 · 双击回窝">
+      <div class="pr-sprite-inner" id="pr-sprite-inner">🐱</div>
+    </div>
   `;
   document.body.appendChild(root);
 
@@ -146,6 +163,7 @@
   const bubbleTextEl = root.querySelector('#pr-bubble-text');
   const bubbleActionsEl = root.querySelector('#pr-bubble-actions');
   const spriteEl = root.querySelector('#pr-sprite');
+  const spriteInnerEl = root.querySelector('#pr-sprite-inner');
 
   const state = {
     x: Math.max(40, Math.min(window.innerWidth - 120, 120)),
@@ -162,7 +180,17 @@
 
   function refreshSpriteIcon() {
     const p = getPetProfile();
-    if (spriteEl) spriteEl.textContent = p.icon;
+    if (!spriteEl || !spriteInnerEl) return;
+    spriteEl.style.setProperty('--pr-glow', p.glow);
+    if (spriteInnerEl.dataset.species === p.species && spriteInnerEl.dataset.hasSvg === '1') return;
+    if (window.OmniPetSprites && typeof window.OmniPetSprites.renderSvg === 'function') {
+      spriteInnerEl.innerHTML = window.OmniPetSprites.renderSvg(p.species, { size: 54, prefix: `roam_${p.species}_` });
+      spriteInnerEl.dataset.hasSvg = '1';
+    } else {
+      spriteInnerEl.textContent = p.icon;
+      spriteInnerEl.dataset.hasSvg = '0';
+    }
+    spriteInnerEl.dataset.species = p.species;
   }
 
   function showActor() {
@@ -244,7 +272,7 @@
       }
       root.style.left = `${Math.round(state.x)}px`;
       spriteEl.classList.add('is-hopping');
-      spriteEl.classList.toggle('is-flipped', state.dir < 0);
+      spriteInnerEl?.classList.toggle('is-flipped', state.dir < 0);
 
       if (Date.now() >= state.nextPauseAt) {
         state.paused = true;
@@ -375,10 +403,11 @@
 
   function syncRoamButtons() {
     const on = isRoamEnabled();
+    const p = getPetProfile();
     const b1 = document.getElementById('btn-pet-roam-toggle');
     if (b1) b1.textContent = on ? '🏠 回窝' : '🐾 放风';
     const b2 = document.getElementById('btn-ai-pet-roam');
-    if (b2) b2.textContent = on ? '🐱 散步中' : '🐾 放风';
+    if (b2) b2.textContent = on ? `${p.icon} 散步中` : '🐾 放风';
   }
 
   // 订阅全站 SharedWorker SSE：审批出警 & 后台任务完成提醒
@@ -422,6 +451,18 @@
       }
     });
   }
+
+  // 监听小宠切换事件（同页或跨标签页即时同步造型）
+  window.addEventListener('omnidesk:pet-updated', () => {
+    refreshSpriteIcon();
+    syncRoamButtons();
+  });
+  window.addEventListener('storage', (e) => {
+    if (e.key === PET_STORE_KEY) {
+      refreshSpriteIcon();
+      syncRoamButtons();
+    }
+  });
 
   // 启动
   mountRoamToggleButtons();

@@ -77,7 +77,7 @@ export function createMcpToolsModule({ onChanged }) {
 
     box.innerHTML = tools
       .map((t) => {
-        const srcBadge = t.source === 'builtin' ? '内置 1.0 联动' : t.source === 'mcp' ? 'MCP 工具' : '自定义工具';
+        const srcBadge = t.source === 'builtin' ? '内置工作台工具' : t.source === 'mcp' ? 'MCP 工具' : '自定义工具';
         return `
           <div class="slot-item" style="gap:6px;">
             <div class="slot-item-head">

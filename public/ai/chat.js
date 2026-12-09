@@ -925,7 +925,7 @@ export function createChatModule({ getModels, getPrompts, getAgents, onSwitchToC
       } else if (err.code === 'VAULT_LOCKED') {
         streamState.errorText = err.message;
         syncLiveStreamDom(targetSessionId);
-        const unlocked = await onRequestVaultUnlock?.('当前所选模型受 1.0 加密金库保护，请输入主密码解锁后将自动继续刚才的对话。');
+        const unlocked = await onRequestVaultUnlock?.('当前所选模型受加密金库保护，请输入主密码解锁后将自动继续刚才的对话。');
         if (unlocked && createdUserNodeId) {
           shouldAutoRetryAfterUnlock = true;
         }

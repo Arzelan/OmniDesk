@@ -405,212 +405,36 @@
     });
   }
 
-  /* ==================== 2. 🐾 侧边栏赛博陪伴小宠（支持配置小猫/小狗 + 自定义昵称） ==================== */
+  /* ==================== 2. 🐾 侧边栏赛博陪伴小宠（复用统一精绘矢量图库 window.OmniPetSprites） ==================== */
   const LS_PET = 'omnidesk_cyber_pet_v1';
-  const PET_SPECIES = {
-    cat: {
-      icon: '🐱',
-      defaultName: '小墨',
-      levels: [
-        { min: 0,   lv: 1, title: '见习小猫' },
-        { min: 80,  lv: 2, title: '熬夜实习生' },
-        { min: 220, lv: 3, title: '全栈橘猫' },
-        { min: 450, lv: 4, title: '架构师喵' },
-        { min: 800, lv: 5, title: '首席摸鱼官' }
-      ],
-      svg: `<svg viewBox="0 0 64 64" width="52" height="52" aria-hidden="true">
-        <path class="pet-tail" d="M49 47 C58 45, 60 34, 54 30" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round"/>
-        <polygon points="16,24 12,8 26,16" fill="currentColor"/>
-        <polygon points="48,24 52,8 38,16" fill="currentColor"/>
-        <ellipse cx="32" cy="36" rx="19" ry="17" fill="currentColor"/>
-        <circle class="pet-eye" cx="25" cy="34" r="3.2" fill="#38bdf8"/>
-        <circle class="pet-eye" cx="39" cy="34" r="3.2" fill="#38bdf8"/>
-        <path d="M29 41 Q32 44 35 41" fill="none" stroke="#94a3b8" stroke-width="2" stroke-linecap="round"/>
-        <circle cx="20" cy="39" r="2.2" fill="#fb7185" opacity="0.55"/>
-        <circle cx="44" cy="39" r="2.2" fill="#fb7185" opacity="0.55"/>
-      </svg>`,
-      quotes: [
-        '喵~ 写代码前先喝口水，Bug 少一半！',
-        '刚才顺手帮你把一个 NullPointerException 拍飞了 🐾',
-        '累了就按 Alt + G 玩一把架构师 2048 回回血！',
-        '小声说：去学习中心刷 3 个单词我就给你翻个跟头~',
-        '架构设计的本质是权衡，摸鱼的本质是蓄力 😸',
-        '服务器稳如老狗，小猫稳如泰山。'
-      ]
-    },
-    dog: {
-      icon: '🐶',
-      defaultName: '阿柴',
-      levels: [
-        { min: 0,   lv: 1, title: '见习小柴' },
-        { min: 80,  lv: 2, title: '摇尾实习生' },
-        { min: 220, lv: 3, title: '护肝柴犬' },
-        { min: 450, lv: 4, title: '架构汪' },
-        { min: 800, lv: 5, title: '首席汪汪官' }
-      ],
-      svg: `<svg viewBox="0 0 64 64" width="52" height="52" aria-hidden="true">
-        <path d="M48 45 C57 42, 59 31, 52 28" fill="none" stroke="#d97706" stroke-width="4.5" stroke-linecap="round"/>
-        <polygon points="15,24 11,9 26,17" fill="#d97706"/>
-        <polygon points="49,24 53,9 38,17" fill="#d97706"/>
-        <polygon points="16,21 14,13 23,18" fill="#fef3c7"/>
-        <polygon points="48,21 50,13 41,18" fill="#fef3c7"/>
-        <ellipse cx="32" cy="36" rx="19" ry="17" fill="#f59e0b"/>
-        <ellipse cx="32" cy="42" rx="13" ry="10" fill="#fef3c7"/>
-        <circle class="pet-eye" cx="25" cy="33" r="3" fill="#1e293b"/>
-        <circle class="pet-eye" cx="39" cy="33" r="3" fill="#1e293b"/>
-        <ellipse cx="32" cy="38" rx="3.2" ry="2.2" fill="#1e293b"/>
-        <path d="M29 42 Q32 45 35 42" fill="none" stroke="#1e293b" stroke-width="1.8" stroke-linecap="round"/>
-        <ellipse cx="32" cy="45.5" rx="2.6" ry="3" fill="#fb7185"/>
-      </svg>`,
-      quotes: [
-        '汪！主人今天状态超棒，摇尾巴为你打气！',
-        '坐太久啦汪！快起来活动一下肩膀、喝口温水~',
-        '完成一个番茄钟我就给你叼来一根大骨头 🦴',
-        '汪汪！去学习中心拉片一张摄影大片吧，超好看的！',
-        '遇到难解的 Bug 别急，摸摸阿柴的头马上就有灵感！',
-        '光影最好的时候，记得抬头看看窗外呀汪~'
-      ]
-    },
-    pikachu: {
-      icon: '⚡',
-      defaultName: '皮卡丘',
-      alertPrefix: '⚡ 皮卡皮！AI 助手让我传话：',
-      doneText: '皮卡~ 消息都收好啦，十万伏特为你充能！',
-      levels: [
-        { min: 0,   lv: 1, title: '元气皮丘' },
-        { min: 80,  lv: 2, title: '电击小皮卡' },
-        { min: 220, lv: 3, title: '十万伏特搭档' },
-        { min: 450, lv: 4, title: '雷电架构师' },
-        { min: 800, lv: 5, title: '究极雷丘王' }
-      ],
-      svg: `<svg viewBox="0 0 64 64" width="52" height="52" aria-hidden="true">
-        <path d="M47 46 L54 39 L50 38 L57 27" fill="none" stroke="#eab308" stroke-width="3.6" stroke-linecap="round" stroke-linejoin="round"/>
-        <polygon points="18,24 9,6 25,18" fill="#facc15"/>
-        <polygon points="12.5,13 9,6 16.5,11.5" fill="#1e293b"/>
-        <polygon points="46,24 55,6 39,18" fill="#facc15"/>
-        <polygon points="51.5,13 55,6 47.5,11.5" fill="#1e293b"/>
-        <ellipse cx="32" cy="37" rx="19" ry="17" fill="#facc15"/>
-        <circle class="pet-eye" cx="24.5" cy="34" r="3.3" fill="#1e293b"/>
-        <circle cx="25.5" cy="32.8" r="1.1" fill="#ffffff"/>
-        <circle class="pet-eye" cx="39.5" cy="34" r="3.3" fill="#1e293b"/>
-        <circle cx="40.5" cy="32.8" r="1.1" fill="#ffffff"/>
-        <polygon points="30.5,38 33.5,38 32,40" fill="#1e293b"/>
-        <path d="M27.5 42 Q30 44.5 32 42 Q34 44.5 36.5 42" fill="none" stroke="#1e293b" stroke-width="1.8" stroke-linecap="round"/>
-        <circle cx="18.5" cy="40.5" r="3.8" fill="#ef4444" opacity="0.9"/>
-        <circle cx="45.5" cy="40.5" r="3.8" fill="#ef4444" opacity="0.9"/>
-      </svg>`,
-      quotes: [
-        '皮卡皮卡！精力满格，十万伏特帮你劈掉所有 Bug ⚡',
-        '皮卡~ 专注 25 分钟番茄钟，一起进化变强吧！',
-        '电量低的时候记得喝口水、伸个懒腰再继续冲刺皮卡！',
-        '刚才给你发了一道静电提醒：记得保存代码呀 ⚡',
-        '皮卡丘永远在侧边栏陪着你，今天也要元气满满！'
-      ]
-    },
-    eevee: {
-      icon: '🦊',
-      defaultName: '小伊布',
-      alertPrefix: '🦊 布伊！AI 助手让我传话：',
-      doneText: '布伊~ 消息都记好啦，接下来想进化成什么方向呢？',
-      levels: [
-        { min: 0,   lv: 1, title: '软萌伊布' },
-        { min: 80,  lv: 2, title: '好奇探索者' },
-        { min: 220, lv: 3, title: '太阳伊布' },
-        { min: 450, lv: 4, title: '月亮架构布' },
-        { min: 800, lv: 5, title: '仙子进化王' }
-      ],
-      svg: `<svg viewBox="0 0 64 64" width="52" height="52" aria-hidden="true">
-        <path d="M19 25 Q10 8 20 7 Q28 11 26 22 Z" fill="#b45309"/>
-        <path d="M19.5 21 Q14 11 20 10.5 Q24.5 13 24 20 Z" fill="#78350f"/>
-        <path d="M45 25 Q54 8 44 7 Q36 11 38 22 Z" fill="#b45309"/>
-        <path d="M44.5 21 Q50 11 44 10.5 Q39.5 13 40 20 Z" fill="#78350f"/>
-        <path d="M16 46 Q21 55 32 54 Q43 55 48 46 Q42 42 32 45 Q22 42 16 46 Z" fill="#fef3c7"/>
-        <ellipse cx="32" cy="36" rx="17" ry="15" fill="#c26a28"/>
-        <circle class="pet-eye" cx="25.5" cy="34.5" r="3.3" fill="#29150b"/>
-        <circle cx="26.5" cy="33.2" r="1.2" fill="#ffffff"/>
-        <circle class="pet-eye" cx="38.5" cy="34.5" r="3.3" fill="#29150b"/>
-        <circle cx="39.5" cy="33.2" r="1.2" fill="#ffffff"/>
-        <ellipse cx="32" cy="38.5" rx="2.1" ry="1.4" fill="#29150b"/>
-        <path d="M29 41.5 Q32 44 35 41.5" fill="none" stroke="#29150b" stroke-width="1.6" stroke-linecap="round"/>
-        <circle cx="20.5" cy="39.5" r="2.2" fill="#fb7185" opacity="0.45"/>
-        <circle cx="43.5" cy="39.5" r="2.2" fill="#fb7185" opacity="0.45"/>
-      </svg>`,
-      quotes: [
-        '布伊~ 拥有无限进化可能的你，今天也会超棒的！',
-        '蓬松大围脖借你靠一会儿，写完这段代码就休息下吧 🦊',
-        '去学习中心打卡一个知识点，伊布的进化能量又涨啦~',
-        '布伊布伊！保持好奇心，任何复杂系统都能拆解明白！',
-        '温柔是最强大的力量，慢慢来，别着急哦~'
-      ]
-    },
-    gengar: {
-      icon: '👻',
-      defaultName: '耿鬼',
-      alertPrefix: '👻 桀桀！AI 助手让我传话：',
-      doneText: '桀桀~ 消息全吞掉啦，继续去捉 Bug 吧！',
-      levels: [
-        { min: 0,   lv: 1, title: '顽皮鬼斯' },
-        { min: 80,  lv: 2, title: '暗影鬼斯通' },
-        { min: 220, lv: 3, title: '夜班耿鬼' },
-        { min: 450, lv: 4, title: '影子球大师' },
-        { min: 800, lv: 5, title: '超级极巨耿鬼' }
-      ],
-      svg: `<svg viewBox="0 0 64 64" width="52" height="52" aria-hidden="true">
-        <polygon points="15,26 11,8 27,18" fill="#6d28d9"/>
-        <polygon points="49,26 53,8 37,18" fill="#6d28d9"/>
-        <polygon points="27,17 30,10 33,17 36,11 38,18" fill="#6d28d9"/>
-        <ellipse cx="32" cy="37" rx="20" ry="18" fill="#7c3aed"/>
-        <path class="pet-eye" d="M19 30 L29 35 L21 37 Z" fill="#ef4444"/>
-        <path class="pet-eye" d="M45 30 L35 35 L43 37 Z" fill="#ef4444"/>
-        <circle cx="24" cy="34.5" r="1.1" fill="#1e1b4b"/>
-        <circle cx="40" cy="34.5" r="1.1" fill="#1e1b4b"/>
-        <path d="M19 42 Q32 50 45 42 Q32 45 19 42 Z" fill="#f8fafc" stroke="#1e1b4b" stroke-width="1.2"/>
-        <line x1="25" y1="43.5" x2="25" y2="46.5" stroke="#1e1b4b" stroke-width="1.2"/>
-        <line x1="32" y1="44.5" x2="32" y2="47.5" stroke="#1e1b4b" stroke-width="1.2"/>
-        <line x1="39" y1="43.5" x2="39" y2="46.5" stroke="#1e1b4b" stroke-width="1.2"/>
-      </svg>`,
-      quotes: [
-        '桀桀桀~ 刚才有个隐藏极深的边界 Bug，已经被我一记暗影球带走！',
-        '别熬太晚，不然耿鬼就要把你的咖啡藏进影子里啦 👻',
-        '线上零报错的感觉，比吞掉十个噩梦还爽！',
-        '摸摸头？小心我顺手偷走你的焦虑值，留给你全是好心情~',
-        '高并发架构就像暗影分身，关键时刻稳得一批！'
-      ]
-    },
-    snorlax: {
-      icon: '😴',
-      defaultName: '卡比兽',
-      alertPrefix: '😴 呼噜… AI 助手让我传话：',
-      doneText: '呼噜~ 看完就放心啦，记得按时吃饭和午休哦~',
-      levels: [
-        { min: 0,   lv: 1, title: '贪睡小卡比' },
-        { min: 80,  lv: 2, title: '干饭练习生' },
-        { min: 220, lv: 3, title: '养生卡比兽' },
-        { min: 450, lv: 4, title: '稳如泰山兽' },
-        { min: 800, lv: 5, title: '极巨摸鱼宗师' }
-      ],
-      svg: `<svg viewBox="0 0 64 64" width="52" height="52" aria-hidden="true">
-        <polygon points="17,21 14,9 26,16" fill="#0f766e"/>
-        <polygon points="47,21 50,9 38,16" fill="#0f766e"/>
-        <ellipse cx="32" cy="37" rx="21" ry="19" fill="#0f766e"/>
-        <path d="M17 37 C17 26, 25 23, 32 27 C39 23, 47 26, 47 37 C47 48, 40 53, 32 53 C24 53, 17 48, 17 37 Z" fill="#fef3c7"/>
-        <path class="pet-eye" d="M21.5 34 Q25 32 28.5 34" fill="none" stroke="#1e293b" stroke-width="2.2" stroke-linecap="round"/>
-        <path class="pet-eye" d="M35.5 34 Q39 32 42.5 34" fill="none" stroke="#1e293b" stroke-width="2.2" stroke-linecap="round"/>
-        <path d="M26 42 Q32 46 38 42" fill="none" stroke="#1e293b" stroke-width="2" stroke-linecap="round"/>
-        <polygon points="27.5,42.5 29,40 30.5,43" fill="#ffffff"/>
-        <polygon points="33.5,43 35,40 36.5,42.5" fill="#ffffff"/>
-        <circle cx="20" cy="39" r="2.3" fill="#fb7185" opacity="0.45"/>
-        <circle cx="44" cy="39" r="2.3" fill="#fb7185" opacity="0.45"/>
-      </svg>`,
-      quotes: [
-        '呼噜~ 劳逸结合才能跑得更远，工作 1 小时记得起来活动 5 分钟！',
-        '中午吃什么？点 Alt + G 转一下美食转盘吧，卡比兽先流口水了 🍱',
-        '系统稳如卡比兽，睡一觉起来依然 99.99% 可用！',
-        '别给自己太大压力，慢慢来反而最快 😴',
-        '完成一个番茄钟就奖励自己一杯好喝的吧~'
-      ]
+  const PET_SPECIES = (window.OmniPetSprites && window.OmniPetSprites.META) || {};
+
+  function renderPetSvgHtml(species, size = 78, prefix = '') {
+    if (window.OmniPetSprites && typeof window.OmniPetSprites.renderSvg === 'function') {
+      return window.OmniPetSprites.renderSvg(species, { size, prefix });
     }
-  };
+    return '';
+  }
+
+  function spawnPetParticles(containerEl, deltaExp = 2) {
+    if (!containerEl) return;
+    const icons = ['💖', '✨', '⭐', '🐾'];
+    const icon = icons[Math.floor(Math.random() * icons.length)];
+    const items = [
+      { text: icon, offset: `${-65 + Math.round(Math.random() * 30)}%`, color: '#f43f5e' },
+      { text: `+${deltaExp} EXP`, offset: `${-35 + Math.round(Math.random() * 30)}%`, color: 'var(--primary)' }
+    ];
+    items.forEach((it, idx) => {
+      const span = document.createElement('span');
+      span.className = 'pet-float-particle';
+      span.textContent = it.text;
+      span.style.setProperty('--px', it.offset);
+      span.style.color = it.color;
+      span.style.animationDelay = `${idx * 90}ms`;
+      containerEl.appendChild(span);
+      setTimeout(() => span.remove(), 1050);
+    });
+  }
 
   function loadPetStore() {
     try {
@@ -761,10 +585,14 @@
     if (titleEl) titleEl.textContent = cur.title;
     if (expEl) expEl.textContent = `${totalExp} EXP`;
     if (barEl) barEl.style.width = `${Math.max(8, pct)}%`;
-    if (cardEl) cardEl.classList.toggle('is-collapsed', petState.collapsed);
+    if (cardEl) {
+      cardEl.classList.toggle('is-collapsed', petState.collapsed);
+      if (sp.accent) cardEl.style.setProperty('--pet-accent', sp.accent);
+      if (sp.glow) cardEl.style.setProperty('--pet-glow', sp.glow);
+    }
     if (minBtn) minBtn.textContent = petState.collapsed ? '+' : '—';
     if (avEl && avEl.dataset.renderedSpecies !== petState.species) {
-      avEl.innerHTML = sp.svg;
+      avEl.innerHTML = renderPetSvgHtml(petState.species, 78, `sidebar_${petState.species}_`);
       avEl.dataset.renderedSpecies = petState.species;
     }
     if (customBubble && $('#cyber-pet-bubble')) {
@@ -781,6 +609,7 @@
       av.classList.remove('is-happy');
       void av.offsetWidth;
       av.classList.add('is-happy');
+      spawnPetParticles(av, delta);
     }
   }
 
@@ -847,7 +676,17 @@
     let draftSpecies = petState.species;
     const syncSpeciesCards = () => {
       $$('.pet-species-card').forEach((btn) => {
-        btn.dataset.active = String(btn.dataset.petSpecies === draftSpecies);
+        const spKey = btn.dataset.petSpecies;
+        btn.dataset.active = String(spKey === draftSpecies);
+        if (!btn.dataset.svgMounted && spKey && PET_SPECIES[spKey]) {
+          const iconEl = btn.querySelector('span:first-child');
+          if (iconEl) {
+            iconEl.className = 'pet-species-preview';
+            iconEl.style.fontSize = '';
+            iconEl.innerHTML = renderPetSvgHtml(spKey, 58, `modal_${spKey}_`);
+          }
+          btn.dataset.svgMounted = '1';
+        }
       });
     };
     const openPetModal = () => {
@@ -895,6 +734,9 @@
       };
       renderPetUI(greetingMap[draftSpecies] || `你好！我是${petState.nickname}，以后请多关照~`);
       renderPetAlertOverlay();
+      window.dispatchEvent(new CustomEvent('omnidesk:pet-updated', {
+        detail: { species: petState.species, nickname: petState.nickname }
+      }));
       if (petState.syncAiInbox) fetchUnreadAiAlerts();
       closePetModal();
       toast(`已切换陪伴伙伴为 ${sp.icon} ${petState.nickname}`, 'success');

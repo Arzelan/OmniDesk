@@ -10,7 +10,7 @@ import { $, $$, escapeHtml, fetchJson, formatTime, showToast } from './api.js';
 const STEP_META = {
   tool:      { icon: '🔧', label: '查数据 / 调工具', desc: '读取随手记、提醒、订阅、邮件或调用 MCP 工具' },
   llm:       { icon: '🤖', label: 'AI 智能处理',     desc: '让大模型总结、提炼、翻译、打分或写报告' },
-  agent:     { icon: '🧠', label: '2.0 小助手执行',  desc: '交给具备记忆与工具权限的小助手自主完成复杂任务' },
+  agent:     { icon: '🧠', label: 'AI 小助手执行',  desc: '交给具备记忆与工具权限的小助手自主完成复杂任务' },
   condition: { icon: '🔀', label: '条件分叉',        desc: '按结果是否为空或包含关键词分两条路线执行' },
   http:      { icon: '🌐', label: 'HTTP 网页/接口',  desc: '请求外部 API、抓网页数据或调用 Webhook' },
   template:  { icon: '🧩', label: '文本排版模板',    desc: '零 Token 确定性拼接格式化文本或 JSON' },
@@ -124,20 +124,20 @@ const BUILTIN_SCENARIO_TEMPLATES = [
     }
   },
   {
-    badge: '2.0 联动',
+    badge: '小助手联动',
     icon: '🧠',
-    name: '2.0 小助手深度主题研报',
-    desc: '输入任意主题，交给 2.0 小助手自主调工具/查记忆深度调研，再按模板输出整洁研报。',
+    name: 'AI 小助手深度主题研报',
+    desc: '输入任意主题，交给 AI 小助手自主调工具/查记忆深度调研，再按模板输出整洁研报。',
     workflow: {
       name: '主题深度研报助手',
       icon: '🧠',
-      description: '调用 2.0 小助手自主检索与分析并输出结构化主题研报',
+      description: '调用 AI 小助手自主检索与分析并输出结构化主题研报',
       enabled: true,
       exposeAsTool: false,
       trigger: { type: 'manual', cron: '0 20 * * 5' },
       inputs: [{ key: 'topic', label: '研究主题', type: 'string', default: '梳理我近期随手记里的技术想法', required: true }],
       steps: [
-        { id: 'step_agent', name: '2.0 小助手自主调研', type: 'agent', config: { agentId: 'default', prompt: '请围绕主题「{{input.topic}}」按需调用工具与记忆展开深入调研，给出清晰结论与建议。', maxSteps: 6 } },
+        { id: 'step_agent', name: 'AI 小助手自主调研', type: 'agent', config: { agentId: 'default', prompt: '请围绕主题「{{input.topic}}」按需调用工具与记忆展开深入调研，给出清晰结论与建议。', maxSteps: 6 } },
         { id: 'step_tpl', name: '排版封装研报', type: 'template', config: { template: '# 研报：{{input.topic}}\n- 生成时间：{{sys.date}} {{sys.time}}\n\n---\n\n{{step_agent.content}}' } },
         { id: 'step_notify', name: '推送到收件箱', type: 'notify', config: { title: '🧠 研报：{{input.topic}}', content: '{{step_tpl.text}}' } }
       ]
@@ -280,7 +280,7 @@ function createDefaultStep(type, seq = 1, prevStep = null) {
       enableThinking: false
     };
   } else if (type === 'agent') {
-    base.name = '2.0 小助手执行';
+    base.name = 'AI 小助手执行';
     base.config = {
       agentId: 'default',
       prompt: prevVar ? `请基于以下前置信息展开深入处理：\n${prevVar}` : '请帮我完成以下任务：',
@@ -475,7 +475,7 @@ export function createWorkflowsModule({ onStatusChanged, ensureVaultUnlocked }) 
     const t = wf.trigger?.type || 'manual';
     if (t === 'cron') return `⏱ ${describeCron(wf.trigger?.cron)} 自动执行`;
     if (t === 'webhook') return '🔗 外部 Webhook HTTP 触发';
-    return wf.exposeAsTool ? '▶ 手动运行 / 2.0 小助手随时调用' : '▶ 点击试跑按钮手动运行';
+    return wf.exposeAsTool ? '▶ 手动运行 / AI 小助手随时调用' : '▶ 点击试跑按钮手动运行';
   }
 
   function describeStep(step) {
@@ -776,7 +776,7 @@ export function createWorkflowsModule({ onStatusChanged, ensureVaultUnlocked }) 
 
       <label class="row text-xs" style="gap:6px; cursor:pointer; padding:8px 10px; border-radius:8px; background:var(--surface-2); border:1px solid var(--border);">
         <input id="cfg-expose-tool" type="checkbox" ${wf.exposeAsTool ? 'checked' : ''} />
-        <span><strong>允许 2.0 小助手调用</strong>（聊天说“帮我跑一下这个流程”即可触发）</span>
+        <span><strong>允许 AI 小助手调用</strong>（聊天说“帮我跑一下这个流程”即可触发）</span>
       </label>
 
       <details class="wf-adv-details" ${(wf.inputs || []).length ? 'open' : ''}>
@@ -906,7 +906,7 @@ export function createWorkflowsModule({ onStatusChanged, ensureVaultUnlocked }) 
         .join('');
       fieldsHtml = `
         <div class="wf-field-group">
-          <label class="wf-field-label">派哪位 2.0 小助手出马？</label>
+          <label class="wf-field-label">派哪位 AI 小助手出马？</label>
           <select data-step-path="${pathKey}" data-cfg="agentId" style="font-size:12.5px;">${agentOpts || '<option value="default">默认小助手</option>'}</select>
         </div>
         <div class="wf-field-group">
@@ -1223,7 +1223,7 @@ export function createWorkflowsModule({ onStatusChanged, ensureVaultUnlocked }) 
       if (!state.isNewDraft) await loadAll(state.current.id);
     } catch (err) {
       if (err.code === 'VAULT_LOCKED' && typeof ensureVaultUnlocked === 'function') {
-        const ok = await ensureVaultUnlocked('工作流需要调用大模型，请先解锁 1.0 加密金库。');
+        const ok = await ensureVaultUnlocked('工作流需要调用大模型，请先解锁加密金库。');
         if (ok) return runCurrentWorkflow();
       }
       showToast(`试跑失败: ${err.message}`, 4000);
@@ -1376,7 +1376,7 @@ export function createWorkflowsModule({ onStatusChanged, ensureVaultUnlocked }) 
     if (!window.OmniTour) return;
     window.OmniTour.start({
       id: 'workflow_studio_v3',
-      title: '⚡ 3.0 自动化工作流教学',
+      title: '⚡ 自动化工作流教学',
       force,
       steps: [
         {

@@ -145,7 +145,7 @@ export function createEmailModule({ onRequestVaultUnlock, onAnalyzeEmailInChat }
       const payload = collectConfigPayload();
       const data = await callWithVaultRetry(
         () => fetchJson('/api/ai/email/config', { method: 'PUT', body: JSON.stringify(payload) }),
-        '保存邮箱授权码需要先解锁 1.0 加密金库，以便使用 AES-256-GCM 加密存储。'
+        '保存邮箱授权码需要先解锁加密金库，以便使用 AES-256-GCM 加密存储。'
       );
       eState.config = data.config;
       fillConfigForm(eState.config);

@@ -5526,8 +5526,19 @@ const server = http.createServer(async (req, res) => {
     // ==================== 定时提醒任务 CRUD 与后端推送 ====================
     if (req.method === 'GET' && pathname === '/api/reminders/events') {
       const browserNotify = urlObj.searchParams.get('browserNotify') === '1';
-      reminderScheduler.subscribeSse(req, res, { browserNotify });
+      const active = urlObj.searchParams.get('active') === '1';
+      const visible = urlObj.searchParams.get('visible') === '1';
+      reminderScheduler.subscribeSse(req, res, { browserNotify, active, visible });
       return;
+    }
+    if (req.method === 'POST' && pathname === '/api/reminders/presence') {
+      const body = await readJsonBody(req).catch(() => ({}));
+      const ok = reminderScheduler.updateClientPresence(body?.clientId, {
+        active: typeof body?.active === 'boolean' ? body.active : undefined,
+        visible: typeof body?.visible === 'boolean' ? body.visible : undefined,
+        browserNotify: typeof body?.browserNotify === 'boolean' ? body.browserNotify : undefined
+      });
+      return sendJson(res, 200, { ok, scheduler: reminderScheduler.getStats() });
     }
     if (req.method === 'POST' && pathname === '/api/reminders/test-desktop-notify') {
       const result = reminderScheduler.sendTestDesktopNotification();

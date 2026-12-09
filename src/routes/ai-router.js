@@ -103,8 +103,18 @@ function createAiRouter(bridge) {
     if (req.method === 'GET' && pathname === '/api/ai/events') {
       const runId = urlObj.searchParams.get('runId') || null;
       const sessionId = urlObj.searchParams.get('sessionId') || null;
-      aiEventBus.subscribe(req, res, { runId, sessionId });
+      const active = urlObj.searchParams.get('active') === '1';
+      const visible = urlObj.searchParams.get('visible') === '1';
+      aiEventBus.subscribe(req, res, { runId, sessionId, active, visible });
       return true;
+    }
+    if (req.method === 'POST' && pathname === '/api/ai/presence') {
+      const body = await readJsonBody(req).catch(() => ({}));
+      const ok = aiEventBus.updateClientPresence(body?.clientId, {
+        active: typeof body?.active === 'boolean' ? body.active : undefined,
+        visible: typeof body?.visible === 'boolean' ? body.visible : undefined
+      });
+      return sendJson(res, 200, { ok, sse: aiEventBus.getStats() }), true;
     }
 
     // 启动脚本检测是否已有打开的工作台页面：

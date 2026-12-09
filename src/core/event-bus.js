@@ -74,7 +74,10 @@ class AiEventBus {
       res,
       filterRunId,
       filterSessionId,
-      connectedAt: Date.now()
+      active: Boolean(options.active),
+      visible: Boolean(options.visible),
+      connectedAt: Date.now(),
+      lastPresenceAt: Date.now()
     };
     this.clients.set(clientId, client);
     this._persistClientSnapshot();
@@ -130,10 +133,27 @@ class AiEventBus {
     res.write(`event: ${eventType}\ndata: ${JSON.stringify(data)}\n\n`);
   }
 
+  /**
+   * 更新指定 SSE 客户端的前台活跃状态（可见性与窗口焦点）
+   */
+  updateClientPresence(clientId, { active, visible } = {}) {
+    const client = this.clients.get(String(clientId || ''));
+    if (!client) return false;
+    if (typeof active === 'boolean') client.active = active;
+    if (typeof visible === 'boolean') client.visible = visible;
+    client.lastPresenceAt = Date.now();
+    return true;
+  }
+
   getStats() {
+    let foregroundClients = 0;
+    for (const client of this.clients.values()) {
+      if (client.active) foregroundClients += 1;
+    }
     return {
       activeClients: this.clients.size,
       clients: this.clients.size,
+      foregroundClients,
       bootId: this.bootId
     };
   }

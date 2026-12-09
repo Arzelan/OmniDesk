@@ -123,13 +123,15 @@ function connectSse() {
     if (evName === 'inbox.new') {
       loadInbox();
       const it = parsed?.payload?.item;
+      const desktopAlreadyNotified = Boolean(parsed?.payload?.desktopNotified);
       if (it) {
         const modalOpen = !$('#ai-inbox-modal')?.classList.contains('hidden');
-        if (document.visibilityState === 'visible') {
+        const isPageActive = document.visibilityState === 'visible' && (typeof document.hasFocus !== 'function' || document.hasFocus());
+        if (isPageActive) {
           if (!modalOpen) {
             showToast(`📬 ${it.agentAvatar || '✨'} ${it.title}`, 3500);
           }
-        } else if ('Notification' in window && Notification.permission === 'granted') {
+        } else if (!desktopAlreadyNotified && 'Notification' in window && Notification.permission === 'granted') {
           const plainBody = String(it.content || '').replace(/[#*`|>_-]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 140);
           const n = new Notification(`${it.agentAvatar || '✨'} ${it.title}`, {
             body: plainBody,
@@ -211,7 +213,7 @@ async function submitVaultUnlock() {
       method: 'POST',
       body: JSON.stringify({ password })
     });
-    showToast('🔓 加密金库已解锁，2.0 现可正常调用真实模型');
+    showToast('🔓 加密金库已解锁，现可正常调用真实模型');
     closeVaultUnlockModal(true);
     await loadStatusAndModels();
   } catch (err) {
@@ -241,13 +243,13 @@ async function handleVaultPillClick() {
   const uncachedAll = getUncachedRealModels();
   if (!v.unlocked && (!(rc && rc.cachedCount > 0) || uncachedAll.length > 0)) {
     const tip = uncachedAll.length > 0 && rc?.cachedCount > 0
-      ? `检测到有 ${uncachedAll.length} 个新配置/更新的模型尚未进入 2.0 托管，验证一次主密码即可直接重新托管全部模型（无需清空旧缓存）。`
-      : '输入一次主密码后，2.0 会将模型凭证安全托管在后端内存中（不落盘、不下发前端），本次运行期间无需重复解锁即可持续对话。';
+      ? `检测到有 ${uncachedAll.length} 个新配置/更新的模型尚未进入内存托管，验证一次主密码即可直接重新托管全部模型（无需清空旧缓存）。`
+      : '输入一次主密码后，系统会将模型凭证安全托管在后端内存中（不落盘、不下发前端），本次运行期间无需重复解锁即可持续对话。';
     await openVaultUnlockModal(tip);
   } else {
-    if (!confirm('确定锁定金库并清空 2.0 内存托管凭证吗？清空后再次对话需要重新输入主密码。')) return;
+    if (!confirm('确定锁定金库并清空内存托管凭证吗？清空后再次对话需要重新输入主密码。')) return;
     await fetchJson('/api/ai/runtime-cache/clear', { method: 'POST' });
-    showToast('🔒 已锁定金库并清空 2.0 内存托管缓存');
+    showToast('🔒 已锁定金库并清空内存托管缓存');
     await loadStatusAndModels();
   }
 }
@@ -327,16 +329,16 @@ function renderModelSlots() {
         !cachedSet.has(selectedModel.id)
       );
       if (matched.length === 0) {
-        statusHint = `<div class="text-xs" style="color:var(--warning);">1.0 模型库中暂无匹配 [${slot.allowedTypes.join('/')}] 类型的模型</div>`;
+        statusHint = `<div class="text-xs" style="color:var(--warning);">模型库中暂无匹配 [${slot.allowedTypes.join('/')}] 类型的模型</div>`;
       } else if (selectedModel) {
         if (selectedModel.isDemo) {
           statusHint = `<div class="text-xs" style="color:var(--primary);">🧪 内置演示模型（无需解锁可直接体验）</div>`;
         } else if (isSelectedUncached) {
           statusHint = `<div class="text-xs" style="color:var(--warning);">🔄 新配置模型尚未托管，点击「保存槽位配置」将直接弹窗验证密码并重新托管</div>`;
         } else if (vaultLockedAndNotCached) {
-          statusHint = `<div class="text-xs" style="color:var(--warning);">🔒 已绑定，需先输入一次密码激活 2.0 托管</div>`;
+          statusHint = `<div class="text-xs" style="color:var(--warning);">🔒 已绑定，需先输入一次密码激活内存托管</div>`;
         } else if (usingRuntimeCache) {
-          statusHint = `<div class="text-xs" style="color:var(--success);">⚡ 已内存托管就绪（1.0 金库已自动锁，2.0 可免密持续对话）</div>`;
+          statusHint = `<div class="text-xs" style="color:var(--success);">⚡ 已内存托管就绪（金库已自动锁，可免密持续对话）</div>`;
         } else {
           const stMap = { online: '🟢 最近检测可用', error: '🔴 最近检测异常', untested: '⚪ 尚未测速（可直接尝试调用）' };
           statusHint = `<div class="text-xs text-muted">${stMap[selectedModel.status] || stMap.untested}</div>`;
@@ -373,10 +375,10 @@ function renderInspector() {
   const rc = st.runtimeCache || {};
   const vaultText = st.vault?.enabled
     ? st.vault.unlocked
-      ? `加密金库：已解锁（2.0 托管 ${rc.cachedCount || 0} 模型）`
+      ? `加密金库：已解锁（已托管 ${rc.cachedCount || 0} 模型）`
       : rc.cachedCount > 0
-        ? `加密金库：已自动锁定 · 2.0 内存托管就绪（${rc.cachedCount} 模型免密可用）`
-        : '加密金库：已锁定（需输入一次主密码激活 2.0 模型）'
+        ? `加密金库：已自动锁定 · 内存托管就绪（${rc.cachedCount} 模型免密可用）`
+        : '加密金库：已锁定（需输入一次主密码激活模型）'
     : '加密金库：未开启';
   const proxyText = `系统代理：${st.systemProxy || '直连'}`;
   $('#inspector-vault-proxy').innerHTML = `<div>${escapeHtml(vaultText)}</div><div style="margin-top:4px;">${escapeHtml(proxyText)}</div>`;
@@ -857,7 +859,7 @@ $('#ai-inbox-list')?.addEventListener('click', async (e) => {
 $('#btn-save-user-md')?.addEventListener('click', saveUserMd);
 $('#btn-ai-vault')?.addEventListener('click', handleVaultPillClick);
 $('#btn-banner-unlock-vault')?.addEventListener('click', () =>
-  openVaultUnlockModal('解锁 1.0 加密金库后，2.0 即可解密并使用你配置的模型槽位。')
+  openVaultUnlockModal('解锁加密金库后，即可解密并使用你配置的模型槽位。')
 );
 $('#btn-vault-cancel')?.addEventListener('click', () => closeVaultUnlockModal(false));
 $('#btn-vault-confirm')?.addEventListener('click', submitVaultUnlock);
@@ -886,7 +888,7 @@ function startAiWorkbenchTour(force = false) {
         selector: '#ai-nav-tabs',
         title: '1. 一站式 8 大 AI 能力视图',
         content:
-          '顶部一键切换：<strong>多模态对话</strong>、<strong>⚡ 3.0 声明式工作流</strong>、提示词库、9 大模型槽位、小助手灵魂、MCP 工具、长期记忆/Skill 与 <strong>📧 邮箱管理</strong>。'
+          '顶部一键切换：<strong>多模态对话</strong>、<strong>⚡ 自动化工作流</strong>、提示词库、9 大模型槽位、小助手灵魂、MCP 工具、长期记忆/Skill 与 <strong>📧 邮箱管理</strong>。'
       },
       {
         selector: '.ai-left-pane',
@@ -898,7 +900,7 @@ function startAiWorkbenchTour(force = false) {
         selector: '.chat-header-bar',
         title: '3. 小助手切换、模型覆盖与本地目录授权',
         content:
-          '可按会话切换不同灵魂的 2.0 小助手或临时覆盖模型；点击 <strong>📁 绑定目录</strong> 即可让小助手像编程助手一样读写代码与执行命令（带 Diff 审批与快照回滚）。',
+          '可按会话切换不同灵魂的 AI 小助手或临时覆盖模型；点击 <strong>📁 绑定目录</strong> 即可让小助手像编程助手一样读写代码与执行命令（带 Diff 审批与快照回滚）。',
         beforeStep: () => switchView('chat')
       },
       {
@@ -911,13 +913,13 @@ function startAiWorkbenchTour(force = false) {
         selector: '#btn-ai-inbox',
         title: '5. 统一消息收件箱（全端状态同步）',
         content:
-          '3.0 工作流推送、小助手后台反思通知都会汇集在这里，支持 Markdown 表格渲染、自由拖动缩放与批量管理；一处标为已读，小宠物与系统通知同步消失。'
+          '自动化工作流推送、小助手后台反思通知都会汇集在这里，支持 Markdown 表格渲染、自由拖动缩放与批量管理；一处标为已读，小宠物与系统通知同步消失。'
       },
       {
         selector: '#ai-nav-tabs .ai-nav-btn[data-view="workflows"]',
-        title: '6. 探索 3.0 卡片式工作流',
+        title: '6. 探索卡片式工作流',
         content:
-          '点击 <strong>⚡ 工作流 3.0</strong> 即可用积木卡片编排定时早报、订阅巡检与自动发邮件任务（进入后还有专属工作流玩法引导，随时点右上角 <strong>📖 引导</strong> 可重学）。'
+          '点击 <strong>⚡ 工作流</strong> 即可用积木卡片编排定时早报、订阅巡检与自动发邮件任务（进入后还有专属工作流玩法引导，随时点右上角 <strong>📖 引导</strong> 可重学）。'
       }
     ]
   });

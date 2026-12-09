@@ -183,7 +183,7 @@ export function createAgentsModule({ getModels, getSlotDefs, onAgentsChanged, on
       </div>
 
       <div style="margin-bottom:12px;">
-        <div class="text-xs fw-600" style="margin-bottom:6px;">已授权工具白名单（内置 1.0 联动 &amp; 自定义工具）</div>
+        <div class="text-xs fw-600" style="margin-bottom:6px;">已授权工具白名单（内置工作台工具 &amp; 自定义工具）</div>
         <div class="row" style="gap:6px; flex-wrap:wrap;">${toolsCheckHtml}</div>
       </div>
 

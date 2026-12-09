@@ -2,10 +2,12 @@
  * OmniDesk 后端定时提醒调度引擎 & SSE 实时推送中心
  *
  * 解决核心痛点：
- * - 以前定时提醒仅在浏览器前端轮询触发，关闭网页后无法弹出提醒，进网页才补弹；
+ * - 以前定时提醒仅在浏览器前端轮询触发，关闭网页或切走标签页后无法及时感知；
  * - 现在由常驻后端作为唯一调度中心（Single Source of Truth），每 5 秒检查一次到点任务：
- *   1. 网页未打开（或浏览器未授通知权限）时，后端直接调用系统原生桌面通知（Windows WinRT Toast / 气泡），无需打开网页即可准时弹窗；
- *   2. 网页已打开时，通过 SSE 实时推送至前端弹出页内「我知道了」确认框与提示音，并自动去重避免多标签页或系统/浏览器双重打扰；
+ *   1. 当用户不在浏览工作台页面（网页关闭、切换到其他标签页、浏览器最小化或切到其他桌面软件）时，
+ *      后端直接调用系统原生桌面通知（Windows WinRT Toast / macOS / Linux），确保系统级准时触达；
+ *   2. 当用户正在前台浏览工作台页面（可见且获得焦点）时，通过 SSE 实时推送至前端弹出页内「我知道了」确认框与提示音，
+ *      避免重复弹出系统通知造成打扰；
  *   3. 电脑休眠/关机后积压多条过期提醒时自动合并汇总通知，防止弹窗风暴。
  */
 
@@ -38,8 +40,16 @@ function computeNextRepeatMs(baseMs, repeat, now = Date.now()) {
   return d.getTime();
 }
 
-function createReminderScheduler({ readReminders, writeReminders, writeAppLog }) {
-  /** @type {Map<string, { id: string, res: import('http').ServerResponse, browserNotify: boolean, connectedAt: number }>} */
+function createReminderScheduler({
+  readReminders,
+  writeReminders,
+  writeAppLog,
+  sendDesktopNotification: customSendDesktopNotification
+}) {
+  const sendDesktop = typeof customSendDesktopNotification === 'function'
+    ? customSendDesktopNotification
+    : sendDesktopNotification;
+  /** @type {Map<string, { id: string, res: import('http').ServerResponse, browserNotify: boolean, active: boolean, visible: boolean, connectedAt: number, lastPresenceAt: number }>} */
   const sseClients = new Map();
   let pollTimer = null;
   let heartbeatTimer = null;
@@ -63,9 +73,9 @@ function createReminderScheduler({ readReminders, writeReminders, writeAppLog })
   }
 
   /**
-   * 接入前端 SSE 订阅连接（GET /api/reminders/events?browserNotify=1|0）
+   * 接入前端 SSE 订阅连接（GET /api/reminders/events?browserNotify=1|0&active=1|0&visible=1|0）
    */
-  function subscribeSse(req, res, { browserNotify = false } = {}) {
+  function subscribeSse(req, res, { browserNotify = false, active = false, visible = false } = {}) {
     const clientId = 'rem-sse-' + crypto.randomBytes(6).toString('hex');
     res.writeHead(200, {
       'Content-Type': 'text/event-stream; charset=utf-8',
@@ -75,17 +85,21 @@ function createReminderScheduler({ readReminders, writeReminders, writeAppLog })
     });
     res.flushHeaders?.();
 
+    const now = Date.now();
     const client = {
       id: clientId,
       res,
       browserNotify: Boolean(browserNotify),
-      connectedAt: Date.now()
+      active: Boolean(active),
+      visible: Boolean(visible),
+      connectedAt: now,
+      lastPresenceAt: now
     };
     sseClients.set(clientId, client);
 
     writeSseEvent(res, 'reminder.connected', {
       clientId,
-      ts: Date.now(),
+      ts: now,
       desktopNotifySupported: ['win32', 'darwin', 'linux'].includes(process.platform)
     });
 
@@ -97,47 +111,63 @@ function createReminderScheduler({ readReminders, writeReminders, writeAppLog })
   }
 
   /**
+   * 更新指定 SSE 客户端的前台活跃状态（可见性、窗口焦点与浏览器通知权限）
+   */
+  function updateClientPresence(clientId, { active, visible, browserNotify } = {}) {
+    const client = sseClients.get(String(clientId || ''));
+    if (!client) return false;
+    if (typeof active === 'boolean') client.active = active;
+    if (typeof visible === 'boolean') client.visible = visible;
+    if (typeof browserNotify === 'boolean') client.browserNotify = browserNotify;
+    client.lastPresenceAt = Date.now();
+    return true;
+  }
+
+  /**
    * 发送系统原生桌面通知（含多条积压防风暴合并）
+   * @returns {boolean} 是否成功触发至少一条系统原生通知
    */
   function dispatchDesktopNotifications(firedList, now) {
-    if (!firedList.length) return;
+    if (!firedList.length) return false;
 
     const STALE_MS = 30 * 60 * 1000; // 超过 30 分钟视为电脑休眠/关机期间错过的提醒
     const staleItems = firedList.filter((it) => now - it.dueMs > STALE_MS);
     const freshItems = firedList.filter((it) => now - it.dueMs <= STALE_MS);
+    let delivered = false;
 
     // 准时到点的提醒：不超过 3 条逐条弹窗，超过 3 条合并汇总防炸屏
     if (freshItems.length > 0 && freshItems.length <= 3) {
       for (const item of freshItems) {
         const body = item.content || `预定时间：${String(item.remindAt || '').replace('T', ' ')}`;
-        sendDesktopNotification(`⏰ 提醒：${item.title}`, body, { urgent: true });
+        if (sendDesktop(`⏰ 提醒：${item.title}`, body, { urgent: true })) delivered = true;
       }
     } else if (freshItems.length > 3) {
       const preview = freshItems.slice(0, 3).map((x) => x.title).join('、');
-      sendDesktopNotification(
+      if (sendDesktop(
         `⏰ 您有 ${freshItems.length} 条到点的定时提醒`,
         `${preview} 等，请打开 OmniDesk 查看详情。`,
         { urgent: true }
-      );
+      )) delivered = true;
     }
 
     // 电脑关机/休眠期间错过的历史提醒：统一合并为 1 条汇总通知
     if (staleItems.length === 1) {
       const one = staleItems[0];
       const timeStr = String(one.remindAt || '').replace('T', ' ');
-      sendDesktopNotification(
+      if (sendDesktop(
         `⏰ 错过提醒：${one.title}`,
         `原定时间 ${timeStr}${one.content ? ` · ${one.content}` : ''}`,
         { urgent: false }
-      );
+      )) delivered = true;
     } else if (staleItems.length > 1) {
       const preview = staleItems.slice(0, 3).map((x) => x.title).join('、');
-      sendDesktopNotification(
+      if (sendDesktop(
         `⏰ 您有 ${staleItems.length} 条错过的定时提醒`,
         `${preview}${staleItems.length > 3 ? ' 等' : ''}，请打开 OmniDesk 查看。`,
         { urgent: false }
-      );
+      )) delivered = true;
     }
+    return delivered;
   }
 
   /**
@@ -187,19 +217,22 @@ function createReminderScheduler({ readReminders, writeReminders, writeAppLog })
       writeReminders(list);
 
       const hasOnlineClients = sseClients.size > 0;
-      const hasBrowserNotifyClient = Array.from(sseClients.values()).some((c) => c.browserNotify);
-      // 网页未打开，或在线网页未开启 Chrome 通知权限时，由后端发送系统原生桌面通知
-      const shouldSendDesktop = !hasOnlineClients || !hasBrowserNotifyClient;
+      const activeClientsCount = Array.from(sseClients.values()).filter((c) => c.active).length;
+      const hasActiveForegroundClient = activeClientsCount > 0;
+      // 只要当前没有任何正在前台浏览工作台的提醒客户端（网页关闭、切到其他标签页或切到其他软件），
+      // 就由后端直接发送系统原生桌面通知，确保用户第一时间看到提醒。
+      const shouldSendDesktop = !hasActiveForegroundClient;
 
+      let desktopDelivered = false;
       if (shouldSendDesktop) {
-        dispatchDesktopNotifications(firedSnapshots, now);
+        desktopDelivered = dispatchDesktopNotifications(firedSnapshots, now);
       }
 
       if (hasOnlineClients) {
         broadcast('reminder.triggered', {
           items: firedSnapshots,
           reminders: list,
-          desktopNotified: shouldSendDesktop,
+          desktopNotified: desktopDelivered,
           ts: now
         });
       }
@@ -208,13 +241,15 @@ function createReminderScheduler({ readReminders, writeReminders, writeAppLog })
         count: firedSnapshots.length,
         titles: firedSnapshots.map((x) => x.title),
         onlineClients: sseClients.size,
-        desktopNotified: shouldSendDesktop
+        activeClients: activeClientsCount,
+        desktopNotified: desktopDelivered
       });
 
       return {
         firedCount: firedSnapshots.length,
-        desktopNotified: shouldSendDesktop,
-        onlineClients: sseClients.size
+        desktopNotified: desktopDelivered,
+        onlineClients: sseClients.size,
+        activeClients: activeClientsCount
       };
     } catch (err) {
       writeAppLog?.('ERROR', 'REMINDER', `后端提醒调度检查异常: ${err.message}`);
@@ -228,9 +263,9 @@ function createReminderScheduler({ readReminders, writeReminders, writeAppLog })
    * 手动测试系统原生桌面通知（验证离线弹窗能力）
    */
   function sendTestDesktopNotification() {
-    const ok = sendDesktopNotification(
+    const ok = sendDesktop(
       '⏰ OmniDesk 系统原生桌面通知测试',
-      '恭喜！系统级后台桌面通知已正常工作，即使关闭浏览器网页也会准时弹出提醒。',
+      '恭喜！系统级后台桌面通知已正常工作，即使切走标签页或关闭网页也会准时弹出提醒。',
       { urgent: true }
     );
     return { ok, platform: process.platform };
@@ -276,9 +311,11 @@ function createReminderScheduler({ readReminders, writeReminders, writeAppLog })
   }
 
   function getStats() {
+    const activeClients = Array.from(sseClients.values()).filter((c) => c.active).length;
     return {
       running: Boolean(pollTimer),
       onlineClients: sseClients.size,
+      activeClients,
       platform: process.platform
     };
   }
@@ -288,6 +325,7 @@ function createReminderScheduler({ readReminders, writeReminders, writeAppLog })
     stop,
     checkDueReminders,
     subscribeSse,
+    updateClientPresence,
     sendTestDesktopNotification,
     getStats
   };

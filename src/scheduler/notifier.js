@@ -173,20 +173,22 @@ function pushInboxMessage(payload = {}) {
   saveInbox(list);
 
   const unreadCount = list.filter((x) => !x.read).length;
-  aiEventBus.emit('inbox.new', { item, unreadCount }, { agentId: item.agentId, sessionId: item.sessionId });
 
   const settings = readAiSettings();
-  const sseStats = typeof aiEventBus.getStats === 'function' ? aiEventBus.getStats() : { clients: 0 };
-  const hasActiveWebClient = Number(sseStats?.clients || 0) > 0;
+  const sseStats = typeof aiEventBus.getStats === 'function' ? aiEventBus.getStats() : { clients: 0, foregroundClients: 0 };
+  const hasForegroundWebClient = Number(sseStats?.foregroundClients || 0) > 0;
   const forceDesktop = Boolean(payload.forceDesktop);
 
+  let desktopNotified = false;
   if (
     settings.heartbeat?.windowsToastEnabled !== false &&
     payload.notifyDesktop !== false &&
-    (forceDesktop || !hasActiveWebClient)
+    (forceDesktop || !hasForegroundWebClient)
   ) {
-    sendWindowsToast(`${item.agentAvatar} ${item.agentName} · ${item.title}`, item.content);
+    desktopNotified = sendDesktopNotification(`${item.agentAvatar} ${item.agentName} · ${item.title}`, item.content);
   }
+
+  aiEventBus.emit('inbox.new', { item, unreadCount, desktopNotified }, { agentId: item.agentId, sessionId: item.sessionId });
   return item;
 }
 
