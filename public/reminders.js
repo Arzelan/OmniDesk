@@ -549,7 +549,7 @@
                   <span class="fw-600" style="font-size:14px; ${isDone ? 'text-decoration:line-through; opacity:0.65;' : ''}">${escapeHtml(item.title)}</span>
                   <span class="status-pill"><span class="dot ${dotCls}"></span><span>${escapeHtml(statusText)}</span></span>
                   ${item.source === 'memo-ai' ? '<span class="provider-protocol-badge">✨ AI识别</span>' : ''}
-                  ${item.emailNotify ? '<span class="provider-protocol-badge" title="到点后若未在网页点「我知道了」，超时将自动发邮件提醒">📧 邮件兜底</span>' : ''}
+                  ${item.emailNotify ? '<span class="provider-protocol-badge" title="重要提醒：到点同步推飞书（如已启用），超时未确认自动发邮件兜底">🔔 飞书/邮件</span>' : ''}
                   ${item.acknowledgedAt ? '<span class="provider-protocol-badge" style="color:var(--success, #22c55e);">✅ 已确认</span>' : ''}
                   ${item.emailSentAt ? '<span class="provider-protocol-badge" style="color:var(--warning, #f59e0b);">✉️ 已发邮件</span>' : ''}
                 </div>

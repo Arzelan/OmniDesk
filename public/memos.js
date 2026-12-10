@@ -151,30 +151,92 @@
     const raw = String(memo.content || '');
     const lines = raw.split('\n');
     let inCode = false;
+    let codeLang = '';
     let codeBuf = [];
+    let quoteBuf = [];
     const out = [];
     let todoLineIdx = -1;
 
-    const formatInline = (text) => {
-      let s = escapeHtml(text);
-      // 行内代码
-      s = s.replace(/`([^`]+)`/g, '<code class="mono" style="padding:1px 5px; border-radius:4px; background:var(--surface-2); font-size:12px;">$1</code>');
-      // 粗体
-      s = s.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
-      // URL 链接
-      s = s.replace(/(https?:\/\/[^\s<]+)/g, '<a href="$1" target="_blank" rel="noopener noreferrer" style="color:var(--primary,#2563eb);">$1</a>');
-      return s;
+    const isSafeUrl = (u) => /^(https?:\/\/|\/api\/memo-files\/|\/api\/uploads\/)/i.test(String(u || '').trim());
+
+    const buildFigureHtml = (alt, url) => {
+      const cleanAlt = String(alt || '').trim();
+      const showCap = cleanAlt && cleanAlt !== '图片' && cleanAlt.length <= 80;
+      return `<figure class="memo-md-figure"><img src="${url}" alt="${cleanAlt}" data-lightbox-src="${url}" loading="lazy" />${showCap ? `<figcaption class="memo-md-caption">${cleanAlt}</figcaption>` : ''}</figure>`;
     };
+
+    const formatInline = (text) => {
+      const tokens = [];
+      const hold = (html) => {
+        const idx = tokens.length;
+        tokens.push(html);
+        return `\u0000MTOKEN_${idx}\u0000`;
+      };
+
+      let s = escapeHtml(text);
+
+      // 1. 行内代码先占位保护
+      s = s.replace(/`([^`]+)`/g, (_m, code) =>
+        hold(`<code class="memo-md-inline-code">${code}</code>`)
+      );
+
+      // 2. 清理网页剪藏中常见的“图片嵌套在链接里”的残留，如 [![alt](imgUrl) ...](linkUrl)
+      s = s.replace(/\[!\[([^\]]*)\]\(([^)\s]+)\)[^\]]*\]\((https?:\/\/[^)\s]+)\)/g, (full, alt, imgUrl) => {
+        if (!isSafeUrl(imgUrl)) return full;
+        return hold(buildFigureHtml(alt, imgUrl));
+      });
+
+      // 3. Markdown 图片 ![alt](url) -> 画廊居中图框 + 灯箱大图预览
+      s = s.replace(/!\[([^\]]*)\]\(([^)\s]+)\)/g, (full, alt, url) => {
+        if (!isSafeUrl(url)) return full;
+        return hold(buildFigureHtml(alt, url));
+      });
+
+      // 4. Markdown 链接 [文字](url) -> Typora 柔和虚线链接
+      s = s.replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g, (_m, label, url) =>
+        hold(`<a class="memo-md-link" href="${url}" target="_blank" rel="noopener noreferrer">${label}</a>`)
+      );
+
+      // 5. 粗体 / 删除线 / 斜体
+      s = s.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
+      s = s.replace(/~~([^~]+)~~/g, '<del>$1</del>');
+      s = s.replace(/(^|[^*])\*([^*\n]+)\*(?!\*)/g, '$1<em>$2</em>');
+
+      // 6. 裸 URL 链接（遇中文标点/括号即止）
+      s = s.replace(/(https?:\/\/[^\s<>"')\]，。！？、；：（）【】]+)/g, (url) =>
+        `<a class="memo-md-link" href="${url}" target="_blank" rel="noopener noreferrer">${url}</a>`
+      );
+
+      return s.replace(/\u0000MTOKEN_(\d+)\u0000/g, (_m, i) => tokens[Number(i)] || '');
+    };
+
+    const flushQuote = () => {
+      if (!quoteBuf.length) return;
+      out.push(`<blockquote class="memo-md-quote">${quoteBuf.map((q) => `<p>${formatInline(q)}</p>`).join('')}</blockquote>`);
+      quoteBuf = [];
+    };
+
+    const flushCode = () => {
+      const langLabel = codeLang || 'code';
+      out.push(`<div class="memo-md-code-wrap"><div class="memo-md-code-head"><span>${escapeHtml(langLabel)}</span></div><pre>${escapeHtml(codeBuf.join('\n'))}</pre></div>`);
+      codeBuf = [];
+      codeLang = '';
+    };
+
+    const isTableSep = (l) => /^\s*\|?[\s:-]+\|[\s|:-]*$/.test(String(l || ''));
+    const splitTableCells = (l) => String(l || '').trim().replace(/^\|/, '').replace(/\|$/, '').split('|').map((c) => c.trim());
 
     for (let i = 0; i < lines.length; i++) {
       const line = lines[i];
       if (line.trim().startsWith('```')) {
+        flushQuote();
         if (!inCode) {
           inCode = true;
+          codeLang = line.trim().slice(3).trim().split(/\s+/)[0] || '';
           codeBuf = [];
         } else {
           inCode = false;
-          out.push(`<pre class="code-block" style="margin:6px 0; font-size:12px;">${escapeHtml(codeBuf.join('\n'))}</pre>`);
+          flushCode();
         }
         continue;
       }
@@ -182,26 +244,89 @@
         codeBuf.push(line);
         continue;
       }
-      // 交互式待办行：- [ ] 或 - [x]（紧凑单行，剥离行内标签）
+
+      // 交互式待办行：- [ ] 或 - [x]
       const todoMatch = line.match(/^(\s*[-*]\s*)\[([ xX])\]\s+(.*)$/);
       if (todoMatch) {
+        flushQuote();
         todoLineIdx++;
         const done = todoMatch[2].toLowerCase() === 'x';
         const cleanTodoText = stripInlineTagsFromLine(todoMatch[3]);
         out.push(`<label class="memo-todo-line ${done ? 'is-done' : ''}"><input type="checkbox" data-memo-todo="${escapeHtml(memo.id)}" data-line-idx="${i}" ${done ? 'checked' : ''} /><span>${formatInline(cleanTodoText)}</span></label>`);
         continue;
       }
-      // 如果整行原本包含 #标签 且剥离后为空，直接跳过该行，避免首尾出现多余空行
+
+      // Markdown 表格块（header + separator + rows）
+      if (line.includes('|') && i + 1 < lines.length && isTableSep(lines[i + 1])) {
+        flushQuote();
+        const headers = splitTableCells(line);
+        const bodyRows = [];
+        i += 2;
+        while (i < lines.length && lines[i].includes('|') && lines[i].trim()) {
+          bodyRows.push(splitTableCells(lines[i]));
+          i++;
+        }
+        i--; // 回退一行给外层 for 循环自增
+        const thead = `<thead><tr>${headers.map((h) => `<th>${formatInline(h)}</th>`).join('')}</tr></thead>`;
+        const tbody = bodyRows.length
+          ? `<tbody>${bodyRows.map((r) => `<tr>${headers.map((_, idx) => `<td>${formatInline(r[idx] || '')}</td>`).join('')}</tr>`).join('')}</tbody>`
+          : '';
+        out.push(`<div class="memo-md-table-wrap"><table class="memo-md-table">${thead}${tbody}</table></div>`);
+        continue;
+      }
+
+      // Markdown 标题行（# ~ ######）
+      const headingMatch = line.match(/^\s*(#{1,6})\s+(.+)$/);
+      if (headingMatch) {
+        flushQuote();
+        const lvl = headingMatch[1].length;
+        out.push(`<div class="memo-md-h memo-md-h${lvl}">${formatInline(headingMatch[2].trim())}</div>`);
+        continue;
+      }
+
+      // 分割线
+      if (/^\s*([-*_])\1{2,}\s*$/.test(line)) {
+        flushQuote();
+        out.push('<hr class="memo-md-hr" />');
+        continue;
+      }
+
+      // 如果整行原本包含 #标签 且剥离后为空，跳过
       const hadTag = new RegExp(MEMO_TAG_PATTERN.source).test(line);
       const cleanLine = stripInlineTagsFromLine(line);
       if (hadTag && !cleanLine) {
+        flushQuote();
         continue;
       }
-      // 引用行
+
+      // 引用行（连续合并为一个 Typora 卡片式引用块）
       if (cleanLine.startsWith('> ')) {
-        out.push(`<div style="border-left:3px solid var(--primary,#2563eb); padding-left:10px; color:var(--text-muted); margin:2px 0;">${formatInline(cleanLine.slice(2))}</div>`);
+        quoteBuf.push(cleanLine.slice(2));
         continue;
       }
+      flushQuote();
+
+      // 独立图片行 -> 直接输出画廊居中图框
+      const soloImgMatch = cleanLine.match(/^!\[([^\]]*)\]\(([^)\s]+)\)$/);
+      if (soloImgMatch && isSafeUrl(soloImgMatch[2])) {
+        out.push(buildFigureHtml(escapeHtml(soloImgMatch[1]), escapeHtml(soloImgMatch[2])));
+        continue;
+      }
+
+      // 无序/有序列表行
+      const ulMatch = cleanLine.match(/^(\s*)[-*+]\s+(.+)$/);
+      if (ulMatch) {
+        const pad = Math.min(36, ulMatch[1].length * 8);
+        out.push(`<div class="memo-md-li" style="padding-left:${6 + pad}px;"><span class="memo-md-li-bullet">•</span><span>${formatInline(ulMatch[2])}</span></div>`);
+        continue;
+      }
+      const olMatch = cleanLine.match(/^(\s*)(\d+)\.\s+(.+)$/);
+      if (olMatch) {
+        const pad = Math.min(36, olMatch[1].length * 8);
+        out.push(`<div class="memo-md-li" style="padding-left:${6 + pad}px;"><span class="memo-md-li-bullet">${olMatch[2]}.</span><span>${formatInline(olMatch[3])}</span></div>`);
+        continue;
+      }
+
       if (!cleanLine) {
         if (out.length > 0 && out[out.length - 1] !== '<div class="memo-empty-gap"></div>') {
           out.push('<div class="memo-empty-gap"></div>');
@@ -210,10 +335,9 @@
       }
       out.push(`<div class="memo-text-line">${formatInline(cleanLine)}</div>`);
     }
-    if (inCode && codeBuf.length) {
-      out.push(`<pre class="code-block" style="margin:6px 0; font-size:12px;">${escapeHtml(codeBuf.join('\n'))}</pre>`);
-    }
-    // 清理末尾多余空行占位
+
+    flushQuote();
+    if (inCode && codeBuf.length) flushCode();
     while (out.length > 0 && out[out.length - 1] === '<div class="memo-empty-gap"></div>') {
       out.pop();
     }
@@ -458,8 +582,10 @@
 
   function renderMemoCard(memo) {
     const isEditing = mState.editingId === memo.id;
-    const imgs = (memo.attachments || []).filter(a => a.isImage);
-    const files = (memo.attachments || []).filter(a => !a.isImage);
+    const rawContentStr = String(memo.content || '');
+    // 已在 Markdown 正文中原位渲染的图片，不再在底部九宫格重复展示
+    const imgs = (memo.attachments || []).filter((a) => a.isImage && !(a.url && rawContentStr.includes(`](${a.url})`)));
+    const files = (memo.attachments || []).filter((a) => !a.isImage);
     const tagSet = new Set([...(memo.tags || []), ...extractInlineTags(memo.content)]);
     const cardTags = Array.from(tagSet);
     const bodyHtml = renderMemoContentHtml(memo);

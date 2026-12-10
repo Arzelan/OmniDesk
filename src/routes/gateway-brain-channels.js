@@ -84,9 +84,10 @@ function createExtendedAiSubRouter({ sendJson, readJsonBody, bridge }) {
     if (req.method === 'POST' && pathname === '/api/ai/brain/clip') {
       try {
         const body = await readJsonBody(req);
-        const result = secondBrain.clipWebPage(body || {});
+        const result = await secondBrain.clipWebPage(body || {});
         bridge.writeAppLog('INFO', 'BRAIN', `收到网页剪藏: ${body?.title || '未命名'}`, {
           memoId: result.memo.id,
+          imagesSaved: Array.isArray(result.memo.attachments) ? result.memo.attachments.length : 0,
           relatedCount: result.relatedNotes.length
         });
         return sendJson(res, 201, { ok: true, ...result }), true;

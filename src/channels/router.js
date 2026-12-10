@@ -39,7 +39,7 @@ async function routeIncomingMessage(rawText, context = {}) {
   const memoMatch = text.match(/^(?:\/memo|记一下|随手记)[:：\s]+([\s\S]+)$/i);
   if (memoMatch && memoMatch[1].trim()) {
     const body = memoMatch[1].trim();
-    const res = secondBrain.clipWebPage(
+    const res = await secondBrain.clipWebPage(
       {
         title: body.split(/\r?\n/)[0].slice(0, 60),
         selection: body,

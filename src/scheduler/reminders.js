@@ -237,6 +237,19 @@ function createReminderScheduler({
         });
       }
 
+      // 勾选了「重要提醒」的任务到点同步推送飞书（若已在外部通道启用飞书机器人）
+      const importantItems = firedSnapshots.filter((x) => Boolean(x.emailNotify));
+      if (importantItems.length > 0) {
+        try {
+          const { feishuChannel } = require('../channels/feishu');
+          for (const imp of importantItems) {
+            feishuChannel.pushImportantReminder(imp).catch((err) => {
+              writeAppLog?.('WARN', 'FEISHU_REMINDER', `飞书推送重要提醒失败 (${imp.title}): ${err?.message || err}`);
+            });
+          }
+        } catch (_) {}
+      }
+
       writeAppLog?.('INFO', 'REMINDER', `后端定时引擎已触发 ${firedSnapshots.length} 条提醒`, {
         count: firedSnapshots.length,
         titles: firedSnapshots.map((x) => x.title),

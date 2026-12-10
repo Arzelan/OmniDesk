@@ -27,7 +27,8 @@ function readChannelsConfig() {
       allowedOpenIds: Array.isArray(feishu.allowedOpenIds)
         ? feishu.allowedOpenIds.map((x) => String(x || '').trim()).filter(Boolean)
         : [],
-      pushApprovals: feishu.pushApprovals !== false
+      pushApprovals: feishu.pushApprovals !== false,
+      pushReminders: feishu.pushReminders !== false
     }
   };
 }
@@ -54,7 +55,8 @@ function saveChannelsConfig(patch = {}) {
             ? fPatch.allowedOpenIds
             : String(fPatch.allowedOpenIds || '').split(/[\s,，]+/)).map((x) => String(x || '').trim()).filter(Boolean)
         : cur.feishu.allowedOpenIds,
-      pushApprovals: fPatch.pushApprovals !== undefined ? Boolean(fPatch.pushApprovals) : cur.feishu.pushApprovals
+      pushApprovals: fPatch.pushApprovals !== undefined ? Boolean(fPatch.pushApprovals) : cur.feishu.pushApprovals,
+      pushReminders: fPatch.pushReminders !== undefined ? Boolean(fPatch.pushReminders) : cur.feishu.pushReminders
     }
   };
   writeJsonAtomic(AI_PATHS.channelsConfigFile, next);
@@ -234,6 +236,40 @@ class FeishuChannelManager {
       return { skipped: true };
     }
     const card = buildApprovalCard(approvalInfo);
+    return this.sendMessage({
+      receiveId: cfg.defaultReceiveId,
+      receiveIdType: cfg.defaultReceiveIdType,
+      msgType: 'interactive',
+      content: JSON.stringify(card)
+    });
+  }
+
+  /**
+   * 推送重要定时提醒到飞书（到点立即推送，支持卡片高亮展示）
+   */
+  async pushImportantReminder(rem = {}) {
+    const cfg = readChannelsConfig().feishu;
+    if (!cfg.enabled || !cfg.pushReminders || !cfg.appId || !cfg.appSecret || !cfg.defaultReceiveId) {
+      return { skipped: true };
+    }
+    const timeStr = String(rem.remindAt || '').replace('T', ' ');
+    const card = {
+      config: { wide_screen_mode: true },
+      header: {
+        template: 'blue',
+        title: { tag: 'plain_text', content: `⏰ 重要定时提醒：${String(rem.title || '日程提醒').slice(0, 50)}` }
+      },
+      elements: [
+        {
+          tag: 'markdown',
+          content: [
+            `**预定时间**：${timeStr || '刚刚'}`,
+            rem.content ? `**详细备注**：${String(rem.content).slice(0, 800)}` : '',
+            '—— 来自本地 OmniDesk 定时提醒引擎'
+          ].filter(Boolean).join('\n')
+        }
+      ]
+    };
     return this.sendMessage({
       receiveId: cfg.defaultReceiveId,
       receiveIdType: cfg.defaultReceiveIdType,

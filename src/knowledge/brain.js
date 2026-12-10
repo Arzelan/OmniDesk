@@ -10,8 +10,10 @@ const path = require('path');
 const crypto = require('crypto');
 const { AI_PATHS, readJsonSafe, writeJsonAtomic } = require('../core/paths');
 const { getAiDb } = require('../core/db');
+const { assertSafeExternalUrl } = require('../core/security');
 
 const MEMOS_FILE = path.join(AI_PATHS.dataDir, 'memos.json');
+const MEMO_FILES_DIR = path.join(AI_PATHS.dataDir, 'memo-files');
 
 const STOP_WORDS = new Set([
   'the', 'and', 'for', 'that', 'with', 'this', 'from', 'have', 'your', 'about', 'http', 'https', 'www', 'com',
@@ -214,16 +216,107 @@ function findRelatedNotes(text, { excludeMemoId = '', limit = 5, memosOverride =
 }
 
 /**
- * 接收来自 Chrome 剪藏插件或外部的网页剪藏，落盘为随手记 + 同步索引 + 返回 Zettelkasten 双链推荐
+ * 将剪藏附带的图片（http(s) URL 或 data:image/*）安全下载落盘到 data/memo-files/
+ * 并生成与随手记完全一致的 attachment 对象，支持灯箱预览与防防盗链
  */
-function clipWebPage(payload = {}, { memosFile = MEMOS_FILE } = {}) {
+async function localizeClippedImages(images = [], refererUrl = '', { memoFilesDir = MEMO_FILES_DIR } = {}) {
+  if (!Array.isArray(images) || images.length === 0) return { attachments: [], urlMap: new Map(), fallbackMdLines: [] };
+  if (!fs.existsSync(memoFilesDir)) fs.mkdirSync(memoFilesDir, { recursive: true });
+
+  const attachments = [];
+  const urlMap = new Map(); // 原图 URL -> 本地 /api/memo-files/... URL
+  const fallbackMdLines = [];
+  const extByMime = {
+    'image/png': '.png',
+    'image/jpeg': '.jpg',
+    'image/jpg': '.jpg',
+    'image/webp': '.webp',
+    'image/gif': '.gif',
+    'image/avif': '.avif'
+  };
+
+  for (const rawItem of images.slice(0, 12)) {
+    const imgUrl = typeof rawItem === 'string' ? rawItem.trim() : String(rawItem?.url || '').trim();
+    const alt = typeof rawItem === 'object' ? String(rawItem?.alt || '').trim().slice(0, 60) : '';
+    if (!imgUrl) continue;
+
+    try {
+      let buf = null;
+      let mime = 'image/png';
+
+      if (imgUrl.startsWith('data:image/')) {
+        const m = imgUrl.match(/^data:(image\/[a-z0-9.+-]+);base64,(.+)$/i);
+        if (!m || m[1].toLowerCase().includes('svg')) continue;
+        mime = m[1].toLowerCase();
+        buf = Buffer.from(m[2], 'base64');
+      } else if (/^https?:\/\//i.test(imgUrl)) {
+        await assertSafeExternalUrl(imgUrl, { allowPrivateNetwork: false, selfPort: Number(process.env.PORT || 3456) });
+        const headers = {
+          'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
+          Accept: 'image/avif,image/webp,image/png,image/jpeg,image/*,*/*;q=0.5'
+        };
+        if (refererUrl && /^https?:\/\//i.test(refererUrl)) {
+          try {
+            const refU = new URL(refererUrl);
+            headers.Referer = `${refU.protocol}//${refU.host}/`;
+          } catch (_) {}
+        }
+        const resp = await fetch(imgUrl, { headers, signal: AbortSignal.timeout(8000) });
+        if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+        const ct = String(resp.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
+        if (!ct.startsWith('image/') || ct.includes('svg')) throw new Error('非安全图片类型');
+        const arrBuf = await resp.arrayBuffer();
+        buf = Buffer.from(arrBuf);
+        mime = ct;
+      } else {
+        continue;
+      }
+
+      if (!buf || buf.length < 64 || buf.length > 8 * 1024 * 1024) continue;
+      const ext = extByMime[mime] || '.jpg';
+      const savedName = `clip-${Date.now().toString(36)}-${crypto.randomBytes(3).toString('hex')}${ext}`;
+      fs.writeFileSync(path.join(memoFilesDir, savedName), buf);
+      const localUrl = `/api/memo-files/${savedName}`;
+      urlMap.set(imgUrl, localUrl);
+      attachments.push({
+        id: 'att_' + Date.now().toString(36) + '_' + crypto.randomBytes(2).toString('hex'),
+        name: alt ? `${alt}${ext}` : savedName,
+        url: localUrl,
+        mime,
+        size: buf.length,
+        isImage: true
+      });
+    } catch (_) {
+      // 下载失败优雅降级为外链 Markdown，绝不阻塞剪藏
+      if (/^https?:\/\//i.test(imgUrl)) {
+        fallbackMdLines.push(`![${alt || '图片'}](${imgUrl})`);
+      }
+    }
+  }
+
+  return { attachments, urlMap, fallbackMdLines };
+}
+
+/**
+ * 接收来自 Chrome 剪藏插件或外部的网页剪藏，落盘为随手记（保留 Markdown + 原位图片本地化）+ 同步索引 + 返回 Zettelkasten 双链推荐
+ */
+async function clipWebPage(payload = {}, { memosFile = MEMOS_FILE, memoFilesDir = MEMO_FILES_DIR } = {}) {
   const title = String(payload.title || '网页剪藏').trim().slice(0, 160);
   const url = String(payload.url || '').trim();
-  const selection = String(payload.selection || payload.content || '').trim().slice(0, 12000);
+  let selection = String(payload.selection || payload.content || '').trim().slice(0, 18000);
   const note = String(payload.note || '').trim().slice(0, 2000);
   const extraTags = Array.isArray(payload.tags)
     ? payload.tags
     : String(payload.tags || '').split(/[\s,，]+/).filter(Boolean);
+
+  const { attachments, urlMap, fallbackMdLines } = await localizeClippedImages(payload.images, url, { memoFilesDir });
+
+  // 将 Markdown 正文中原位嵌入的外链图片 URL 自动替换为本地缓存路径，保留图文混排且永不失效
+  if (selection && urlMap.size > 0) {
+    for (const [origUrl, localUrl] of urlMap.entries()) {
+      selection = selection.split(origUrl).join(localUrl);
+    }
+  }
 
   const tagSet = new Set(['网页剪藏', ...extraTags.map((t) => String(t).replace(/^#/, '').trim()).filter(Boolean)]);
   const tagLine = Array.from(tagSet).map((t) => `#${t}`).join(' ');
@@ -232,6 +325,9 @@ function clipWebPage(payload = {}, { memosFile = MEMOS_FILE } = {}) {
   if (url) lines.push(`> 来源：${url}`);
   if (note) lines.push('', note);
   if (selection) lines.push('', selection);
+  // 仅追加未在 Markdown 正文中出现过的降级外链图
+  const extraFallback = fallbackMdLines.filter((line) => !selection.includes(line));
+  if (extraFallback.length) lines.push('', ...extraFallback);
   lines.push('', tagLine);
 
   const fullContent = lines.join('\n').trim();
@@ -244,7 +340,7 @@ function clipWebPage(payload = {}, { memosFile = MEMOS_FILE } = {}) {
     content: fullContent,
     tags: Array.from(tagSet),
     pinned: false,
-    attachments: [],
+    attachments,
     createdAt: Date.now(),
     updatedAt: Date.now()
   };

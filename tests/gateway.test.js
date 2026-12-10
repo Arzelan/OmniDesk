@@ -112,7 +112,7 @@ test('3. 端到端 HTTP Gateway：鉴权拦截 + 429 自动降级 + 流式 SSE +
   const activeCfg = saveGatewayConfig({ enabled: true, requireAuth: true, aliases: testAliases });
 
   const bridge = {
-    listAllModels: () => models,
+    getModels: () => models,
     buildUpstreamUrl: (base, ep) => `${String(base).replace(/\/+$/, '')}${ep}`,
     readJsonBody: (req) => new Promise((resolve, reject) => {
       const ch = [];

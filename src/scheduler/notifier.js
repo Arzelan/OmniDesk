@@ -202,6 +202,62 @@ function buildFallbackSuggestedActions(item = {}) {
   ];
 }
 
+/**
+ * 提取主动提醒的中英文 2-gram 与英文/数字词元集合，用于语义近似去重
+ */
+function extractProactiveTokens(text = '') {
+  const clean = String(text || '')
+    .toLowerCase()
+    .replace(/[\s\p{P}\p{S}]+/gu, ' ')
+    .trim();
+  const tokens = new Set();
+  const enWords = clean.match(/[a-z0-9]{2,}/g) || [];
+  for (const w of enWords) tokens.add(w);
+  const zhChunks = clean.match(/[\u4e00-\u9fa5]{2,}/g) || [];
+  for (const chunk of zhChunks) {
+    for (let i = 0; i < chunk.length - 1; i++) {
+      tokens.add(chunk.slice(i, i + 2));
+    }
+  }
+  return tokens;
+}
+
+/**
+ * 在最近 windowMs（默认 24 小时）内查找同主题/高度相似的主动提醒，防止换个标题重复骚扰
+ */
+function findDuplicateProactiveMessage(candidate = {}, existingList = [], windowMs = 24 * 60 * 60 * 1000) {
+  const now = Number(candidate.createdAt || Date.now());
+  const normTitle = String(candidate.title || '').toLowerCase().replace(/[\s\p{P}\p{S}]+/gu, '');
+  const candTokens = extractProactiveTokens(`${candidate.title || ''} ${candidate.content || ''}`);
+  if (!normTitle && candTokens.size === 0) return null;
+
+  for (const ex of Array.isArray(existingList) ? existingList : []) {
+    if (!ex || ex.kind !== 'proactive') continue;
+    if (now - Number(ex.createdAt || 0) > windowMs) continue;
+
+    const exTitle = String(ex.title || '').toLowerCase().replace(/[\s\p{P}\p{S}]+/gu, '');
+    if (normTitle && exTitle && normTitle.length >= 4 && exTitle.length >= 4) {
+      if (normTitle === exTitle || normTitle.includes(exTitle) || exTitle.includes(normTitle)) {
+        return ex;
+      }
+    }
+
+    const exTokens = extractProactiveTokens(`${ex.title || ''} ${ex.content || ''}`);
+    if (candTokens.size >= 4 && exTokens.size >= 4) {
+      let inter = 0;
+      for (const t of candTokens) {
+        if (exTokens.has(t)) inter++;
+      }
+      const overlap = inter / Math.min(candTokens.size, exTokens.size);
+      const dice = (2 * inter) / (candTokens.size + exTokens.size);
+      if (overlap >= 0.45 || dice >= 0.42) {
+        return ex;
+      }
+    }
+  }
+  return null;
+}
+
 function pushInboxMessage(payload = {}) {
   const now = Date.now();
   const suggestedActions = normalizeSuggestedActions(payload.suggestedActions);
@@ -220,6 +276,13 @@ function pushInboxMessage(payload = {}) {
   };
 
   const list = readInbox();
+  if (item.kind === 'proactive' && !payload.allowDuplicate) {
+    const dup = findDuplicateProactiveMessage(item, list);
+    if (dup) {
+      return { ...dup, skipped: true, duplicateOf: dup.id };
+    }
+  }
+
   list.unshift(item);
   saveInbox(list);
 
@@ -337,6 +400,7 @@ module.exports = {
   countTodayProactive,
   normalizeSuggestedActions,
   buildFallbackSuggestedActions,
+  findDuplicateProactiveMessage,
   pushInboxMessage,
   bindInboxSession,
   markInboxRead,

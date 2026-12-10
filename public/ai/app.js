@@ -50,9 +50,15 @@ function switchView(target) {
   if (target === 'memory') memorySkillsMod.loadAll();
   if (target === 'slots') loadStatusAndModels();
   if (target === 'prompts') promptsMod.loadPrompts();
-  if (target === 'agents') agentsMod.loadAgents();
+  if (target === 'agents') {
+    agentsMod.loadAgents();
+    loadStatusAndModels();
+  }
   if (target === 'mcp') mcpToolsMod.loadAll();
-  if (target === 'email') emailMod.loadConfig();
+  if (target === 'email') {
+    emailMod.loadConfig();
+    gatewayMod.loadFeishuStatus();
+  }
   if (target === 'gateway') gatewayMod.loadAll();
   if (target === 'workflows') workflowsMod.loadAll();
   if (target === 'office') pixelOfficeMod.start();

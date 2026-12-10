@@ -165,7 +165,7 @@ curl ${base}/chat/completions \\
         headers: {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${state.config.apiKey}`,
-          'X-Client-Name': 'OmniDesk 控制台测试'
+          'X-Client-Name': 'OmniDesk-Console-Test'
         },
         body: JSON.stringify({
           model: aliasId,
@@ -186,7 +186,15 @@ curl ${base}/chat/completions \\
         resBox.style.color = 'var(--success, #10b981)';
         resBox.textContent = `✅ 连通成功！实际路由模型：${resolvedModel}${fbCount > 0 ? `（触发备用降级 ×${fbCount}）` : ''} · 耗时 ${ms}ms · 回复：「${reply || 'OK'}」`;
       }
-      await loadAll();
+      // 仅刷新 KPI 与调用明细，不重绘代号卡片，保留上方测试结果提示
+      const [statsRes, logsRes] = await Promise.all([
+        fetchJson(`/api/ai/gateway/stats?days=${state.days}`),
+        fetchJson('/api/ai/gateway/logs?limit=50')
+      ]);
+      state.stats = statsRes;
+      state.logs = logsRes.logs || [];
+      renderStats();
+      renderLogs();
     } catch (err) {
       if (resBox) {
         resBox.style.color = 'var(--error, #ef4444)';
@@ -293,6 +301,7 @@ curl ${base}/chat/completions \\
       const cfg = data.configForClient || {};
       if ($('#feishu-enabled')) $('#feishu-enabled').checked = Boolean(cfg.enabled);
       if ($('#feishu-push-approvals')) $('#feishu-push-approvals').checked = cfg.pushApprovals !== false;
+      if ($('#feishu-push-reminders')) $('#feishu-push-reminders').checked = cfg.pushReminders !== false;
       if ($('#feishu-app-id')) $('#feishu-app-id').value = cfg.appId || '';
       if ($('#feishu-app-secret')) $('#feishu-app-secret').placeholder = cfg.hasAppSecret ? '已保存（留空不修改）' : '填入飞书 App Secret';
       if ($('#feishu-receive-id')) $('#feishu-receive-id').value = cfg.defaultReceiveId || '';
@@ -397,6 +406,7 @@ curl ${base}/chat/completions \\
           body: JSON.stringify({
             enabled: Boolean($('#feishu-enabled')?.checked),
             pushApprovals: Boolean($('#feishu-push-approvals')?.checked),
+            pushReminders: Boolean($('#feishu-push-reminders')?.checked),
             appId: $('#feishu-app-id')?.value?.trim() || '',
             appSecret: $('#feishu-app-secret')?.value?.trim() || '',
             defaultReceiveId: $('#feishu-receive-id')?.value?.trim() || '',
@@ -421,5 +431,5 @@ curl ${base}/chat/completions \\
   }
 
   bindEvents();
-  return { loadAll };
+  return { loadAll, loadFeishuStatus };
 }

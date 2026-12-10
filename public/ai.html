@@ -27,7 +27,7 @@
       <button type="button" class="ai-nav-btn" data-view="agents" data-active="false">小助手</button>
       <button type="button" class="ai-nav-btn" data-view="mcp" data-active="false">MCP 工具</button>
       <button type="button" class="ai-nav-btn" data-view="memory" data-active="false">记忆 Skill</button>
-      <button type="button" class="ai-nav-btn" data-view="email" data-active="false">📧 邮箱</button>
+      <button type="button" class="ai-nav-btn" data-view="email" data-active="false">📡 外部通道</button>
       <button type="button" class="ai-nav-btn" data-view="gateway" data-active="false">🛰️ AI 网关</button>
     </nav>
 
@@ -266,9 +266,25 @@
             <div class="text-muted text-xs">正在加载模型库与槽位配置...</div>
           </div>
         </div>
+      </section>
 
-        <!-- 后台反思与主动沟通（Heartbeat）控制台 -->
-        <div class="ai-card">
+      <!-- ==================== 视图 4：小助手 & 灵魂配置 ==================== -->
+      <section class="ai-view" data-view="agents" data-active="false">
+        <div class="agents-layout">
+          <div class="ai-card" style="padding:14px;">
+            <div class="row-between" style="margin-bottom:10px;">
+              <strong style="font-size:14px;">小助手列表</strong>
+              <button type="button" class="btn btn-primary btn-xs" id="btn-new-agent">+ 新建</button>
+            </div>
+            <div id="agents-list" class="col" style="gap:6px;"></div>
+          </div>
+          <div class="ai-card" id="agent-editor-wrap" style="padding:18px;">
+            <div class="text-muted text-xs">正在加载小助手配置...</div>
+          </div>
+        </div>
+
+        <!-- 后台反思与主动沟通（Heartbeat & Curator）控制台 -->
+        <div class="ai-card" style="margin-top:14px;">
           <div class="ai-card-header">
             <div>
               <h2 class="ai-card-title">💓 后台反思与主动沟通（Heartbeat &amp; Curator）</h2>
@@ -303,22 +319,6 @@
             </div>
           </div>
           <div id="hb-reflect-result" class="text-xs text-muted hidden" style="margin-top:10px; padding:8px 10px; border-radius:8px; background:var(--surface-2); border:1px solid var(--border);"></div>
-        </div>
-      </section>
-
-      <!-- ==================== 视图 4：小助手 & 灵魂配置 ==================== -->
-      <section class="ai-view" data-view="agents" data-active="false">
-        <div class="agents-layout">
-          <div class="ai-card" style="padding:14px;">
-            <div class="row-between" style="margin-bottom:10px;">
-              <strong style="font-size:14px;">小助手列表</strong>
-              <button type="button" class="btn btn-primary btn-xs" id="btn-new-agent">+ 新建</button>
-            </div>
-            <div id="agents-list" class="col" style="gap:6px;"></div>
-          </div>
-          <div class="ai-card" id="agent-editor-wrap" style="padding:18px;">
-            <div class="text-muted text-xs">正在加载小助手配置...</div>
-          </div>
         </div>
       </section>
 
@@ -677,6 +677,37 @@
             </div>
           </div>
         </div>
+
+        <!-- 飞书机器人（对外通道：长连接免公网 IP + 卡片审批 + 重要提醒推送） -->
+        <div class="ai-card" style="display:flex; flex-direction:column; gap:10px;">
+          <div class="row" style="justify-content:space-between; flex-wrap:wrap; gap:8px;">
+            <div>
+              <strong style="font-size:14px;">🤖 飞书机器人（长连接免公网 IP + 卡片审批 + 重要提醒）</strong>
+              <span id="feishu-status-badge" class="text-xs text-muted" style="margin-left:8px;">未连接</span>
+            </div>
+            <div class="row" style="gap:10px; flex-wrap:wrap;">
+              <label class="row text-xs" style="gap:4px; cursor:pointer;"><input type="checkbox" id="feishu-enabled" /> 启用飞书</label>
+              <label class="row text-xs" style="gap:4px; cursor:pointer;"><input type="checkbox" id="feishu-push-approvals" checked /> 推送高危审批卡片</label>
+              <label class="row text-xs" style="gap:4px; cursor:pointer;"><input type="checkbox" id="feishu-push-reminders" checked /> 推送重要定时提醒</label>
+              <button type="button" id="btn-feishu-test" class="btn btn-outline btn-xs">发送测试消息</button>
+              <button type="button" id="btn-feishu-save" class="btn btn-primary btn-xs">保存并连接</button>
+            </div>
+          </div>
+          <div id="feishu-error-banner" class="text-xs" style="color:var(--warning, #f59e0b); display:none;"></div>
+          <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(210px, 1fr)); gap:8px;">
+            <label class="text-xs">App ID<input id="feishu-app-id" type="text" placeholder="cli_xxxxxxxx" style="margin-top:4px; width:100%; font-size:12px;" /></label>
+            <label class="text-xs">App Secret（留空则保持不变）<input id="feishu-app-secret" type="password" placeholder="已保存则无需重填" style="margin-top:4px; width:100%; font-size:12px;" /></label>
+            <label class="text-xs">默认推送目标 ID（chat_id / open_id）<input id="feishu-receive-id" type="text" placeholder="oc_xxxx 或 ou_xxxx" style="margin-top:4px; width:100%; font-size:12px;" /></label>
+            <label class="text-xs">目标 ID 类型
+              <select id="feishu-receive-type" style="margin-top:4px; width:100%; font-size:12px;">
+                <option value="chat_id">群聊 chat_id</option>
+                <option value="open_id">个人 open_id</option>
+                <option value="user_id">用户 user_id</option>
+              </select>
+            </label>
+          </div>
+          <div class="text-xs text-muted">💡 支持指令：<code>/memo 内容</code>（记随手记并推荐关联旧笔记）、<code>/search 关键词</code>（搜第二大脑）、<code>/approve &lt;ID&gt;</code>（远程审批）或直接提问 AI；定时提醒中勾选「重要提醒」到点也会同步推到飞书。</div>
+        </div>
       </section>
 
       <!-- ==================== 视图 8：3.0 自动化工作流（流程图 + 右侧配置抽屉 + 场景向导） ==================== -->
@@ -889,35 +920,6 @@
             <button type="button" id="btn-gw-clear-logs" class="btn btn-outline btn-xs">清空记录</button>
           </div>
           <div id="gw-logs-list"></div>
-        </div>
-
-        <div class="card" style="padding:14px; display:flex; flex-direction:column; gap:10px;">
-          <div class="row" style="justify-content:space-between; flex-wrap:wrap; gap:8px;">
-            <div>
-              <strong style="font-size:13px;">🤖 飞书机器人（长连接免公网 IP + 卡片审批）</strong>
-              <span id="feishu-status-badge" class="text-xs text-muted" style="margin-left:8px;">未连接</span>
-            </div>
-            <div class="row" style="gap:8px;">
-              <label class="row text-xs" style="gap:4px; cursor:pointer;"><input type="checkbox" id="feishu-enabled" /> 启用飞书</label>
-              <label class="row text-xs" style="gap:4px; cursor:pointer;"><input type="checkbox" id="feishu-push-approvals" checked /> 推送高危审批卡片</label>
-              <button type="button" id="btn-feishu-test" class="btn btn-outline btn-xs">发送测试消息</button>
-              <button type="button" id="btn-feishu-save" class="btn btn-primary btn-xs">保存并连接</button>
-            </div>
-          </div>
-          <div id="feishu-error-banner" class="text-xs" style="color:var(--warning, #f59e0b); display:none;"></div>
-          <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(210px, 1fr)); gap:8px;">
-            <label class="text-xs">App ID<input id="feishu-app-id" type="text" placeholder="cli_xxxxxxxx" style="margin-top:4px; width:100%; font-size:12px;" /></label>
-            <label class="text-xs">App Secret（留空则保持不变）<input id="feishu-app-secret" type="password" placeholder="已保存则无需重填" style="margin-top:4px; width:100%; font-size:12px;" /></label>
-            <label class="text-xs">默认推送目标 ID（chat_id / open_id）<input id="feishu-receive-id" type="text" placeholder="oc_xxxx 或 ou_xxxx" style="margin-top:4px; width:100%; font-size:12px;" /></label>
-            <label class="text-xs">目标 ID 类型
-              <select id="feishu-receive-type" style="margin-top:4px; width:100%; font-size:12px;">
-                <option value="chat_id">群聊 chat_id</option>
-                <option value="open_id">个人 open_id</option>
-                <option value="user_id">用户 user_id</option>
-              </select>
-            </label>
-          </div>
-          <div class="text-xs text-muted">💡 支持指令：<code>/memo 内容</code>（记随手记并推荐关联旧笔记）、<code>/search 关键词</code>（搜第二大脑）、<code>/approve &lt;ID&gt;</code>（远程审批）或直接提问 AI。</div>
         </div>
       </section>
     </main>

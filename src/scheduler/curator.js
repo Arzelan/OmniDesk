@@ -125,6 +125,11 @@ async function runReflectionForAgent(agentId, bridge, options = {}) {
 
     const curatorState = readCuratorState(agent.id);
     const watermarkTs = manual ? 0 : curatorState.lastReflectedAt;
+    const intervalMs = Math.max(5, Number(hb.intervalMinutes) || 30) * 60 * 1000;
+    // 持久化冷却保护：防止服务重启后内存 lastHeartbeatRunAt 归零导致短时间内重复反思
+    if (!manual && watermarkTs > 0 && Date.now() - watermarkTs < intervalMs) {
+      return { skipped: true, reason: '距离上次后台反思尚未到达设定间隔（重启冷却保护）' };
+    }
 
     // 增量采集对话片段：非手动触发时严格只读取上次反思水位线（lastReflectedAt）之后的新消息，已检查过的历史对话永不重复扫描
     const recentSessions = sessionStore.listSessions({ agentId: agent.id }).slice(0, 5);
@@ -177,6 +182,11 @@ async function runReflectionForAgent(agentId, bridge, options = {}) {
       .listSkills({ includeDrafts: true })
       .slice(0, 40)
       .map((s) => `- [${s.status === 'active' ? '已生效' : '待审核'}] ${s.slug} (${s.name}): ${String(s.description || '').slice(0, 80)}`);
+    const recentProactives = notifier
+      .listInbox()
+      .filter((x) => x.kind === 'proactive' && Date.now() - Number(x.createdAt || 0) <= 48 * 60 * 60 * 1000)
+      .slice(0, 12)
+      .map((x) => `- [${new Date(x.createdAt).toLocaleString('zh-CN')}] ${x.title}：${String(x.content || '').slice(0, 100)}`);
 
     const ctx = new RunContext({
       triggerType: 'heartbeat',
@@ -219,7 +229,7 @@ async function runReflectionForAgent(agentId, bridge, options = {}) {
   "memoryDraft": "从近期对话中提炼出的、值得长期记住的【全新】事实或用户偏好；若已有 MEMORY.md 或待审核记忆草案中已包含相同或相近主题，必须严格返回空字符串 \"\"，严禁换个说法重复提炼！",
   "skillDraft": null 或 { "slug": "英文短横线标识", "name": "中文名称", "description": "一句话场景", "body": "Markdown SOP步骤" }（【极度克制】仅当沉淀出全新、通用、可复用的跨任务 SOP 时才输出；若已有 Skill 清单（含待审核草案）中已覆盖类似主题，必须严格返回 null，严禁换个 slug 重复生成！）,
   "proactiveMessage": {
-    "shouldNotify": true或false（只有在有明确价值、重要待跟进事项、临期提醒或值得主动提醒用户的关怀时才设为 true；否则必须设为 false 避免打扰）,
+    "shouldNotify": true或false（只有在有明确价值、重要待跟进事项、临期提醒或值得主动提醒用户的关怀时才设为 true；若「最近 48 小时已发送过的主动提醒」中已经提醒过同一事项且无全新变化，必须严格设为 false，严禁换个标题重复提醒！）,
     "title": "简短标题（不超过20字）",
     "content": "自然真诚、简洁具体的主动开场白（不超过180字）",
     "suggestedActions": [
@@ -235,6 +245,7 @@ async function runReflectionForAgent(agentId, bridge, options = {}) {
           `=== 已有待审核记忆草案（严禁重复提炼以下内容） ===\n${existingDrafts.join('\n') || '（无）'}`,
           `=== 用户已明确丢弃/拒绝的记忆（绝对不要再次生成类似内容） ===\n${rejectedMemories.join('\n') || '（无）'}`,
           `=== 已有 Skill 技能库与草案（严禁重复生成以下同类技能） ===\n${existingSkills.join('\n') || '（无）'}`,
+          `=== 最近 48 小时已发送过的主动提醒（严禁对同一事项换个标题重复提醒） ===\n${recentProactives.join('\n') || '（无）'}`,
           `=== 近期对话 ===\n${convSnippets.join('\n\n') || '（暂无近期对话）'}`,
           `=== 1.0 待触发提醒 ===\n${pendingRems.join('\n') || '（无）'}`,
           `=== 1.0 近期随手记 ===\n${recentMemos.join('\n') || '（无）'}`
@@ -285,8 +296,10 @@ async function runReflectionForAgent(agentId, bridge, options = {}) {
             content: parsed.proactiveMessage.content,
             suggestedActions: parsed.proactiveMessage.suggestedActions
           });
-          actionsTaken.proactiveSent = true;
-          actionsTaken.inboxItem = item;
+          if (item && !item.skipped) {
+            actionsTaken.proactiveSent = true;
+            actionsTaken.inboxItem = item;
+          }
         }
       }
 

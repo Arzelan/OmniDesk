@@ -95,6 +95,7 @@ function buildRequestPreview(payload = {}, endpoint = '/v1/chat/completions') {
 
 function detectClientApp(req) {
   const custom = String(req?.headers?.['x-client-name'] || req?.headers?.['x-title'] || '').trim();
+  if (custom === 'OmniDesk-Console-Test') return 'OmniDesk 控制台测试';
   if (custom) return custom.slice(0, 80);
   const ua = String(req?.headers?.['user-agent'] || '').trim();
   if (!ua) return 'unknown';
@@ -234,9 +235,15 @@ async function handleGatewayRoute(req, res, pathname, bridge) {
     return true;
   }
 
+  const fetchModels = (opts) => {
+    if (typeof bridge.getModels === 'function') return bridge.getModels(opts) || [];
+    if (typeof bridge.listAllModels === 'function') return bridge.listAllModels(opts) || [];
+    return [];
+  };
+
   // 1. GET /v1/models
   if (req.method === 'GET' && pathname === '/v1/models') {
-    const models = bridge.listAllModels({ includeSecrets: false }) || [];
+    const models = fetchModels({ includeSecrets: false });
     const nowSec = Math.floor(Date.now() / 1000);
     const aliasItems = (cfg.aliases || []).map((a) => ({
       id: a.id,
@@ -282,7 +289,7 @@ async function handleGatewayRoute(req, res, pathname, bridge) {
     const wantStream = Boolean(payload?.stream) && pathname === '/v1/chat/completions';
     const requestPreview = buildRequestPreview(payload, pathname);
 
-    const allModels = bridge.listAllModels({ includeSecrets: true }) || [];
+    const allModels = fetchModels({ includeSecrets: true });
     const { routeRule, candidates } = resolveGatewayRouteCandidates(requestedModel, allModels, cfg);
     if (!candidates.length) {
       insertGatewayLog({

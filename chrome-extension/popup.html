@@ -4,11 +4,12 @@
   <meta charset="UTF-8" />
   <title>OmniDesk 剪藏</title>
   <style>
-    body { width: 360px; margin: 0; padding: 14px; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", sans-serif; font-size: 13px; background: #0f172a; color: #e2e8f0; }
-    h3 { margin: 0 0 10px; font-size: 15px; display: flex; justify-content: space-between; align-items: center; }
+    body { width: 380px; margin: 0; padding: 14px; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", sans-serif; font-size: 13px; background: #0f172a; color: #e2e8f0; }
+    h3 { margin: 0 0 8px; font-size: 15px; display: flex; justify-content: space-between; align-items: center; }
+    .mode-pill { font-size: 11px; padding: 2px 7px; border-radius: 999px; background: rgba(99,102,241,0.2); color: #a5b4fc; font-weight: 500; }
     label { display: block; margin-bottom: 8px; font-size: 12px; color: #94a3b8; }
     input, textarea { width: 100%; box-sizing: border-box; margin-top: 4px; padding: 7px 9px; border-radius: 6px; border: 1px solid #334155; background: #1e293b; color: #f8fafc; font-size: 12px; }
-    textarea { resize: vertical; min-height: 76px; }
+    textarea { resize: vertical; min-height: 92px; }
     .row { display: flex; gap: 8px; align-items: center; }
     button { cursor: pointer; border: 0; border-radius: 6px; padding: 8px 12px; font-size: 13px; font-weight: 600; background: #6366f1; color: #fff; width: 100%; }
     button:hover { background: #4f46e5; }
@@ -16,6 +17,10 @@
     .status { margin-top: 8px; font-size: 12px; }
     .ok { color: #34d399; }
     .err { color: #f87171; }
+    .img-strip { display: flex; gap: 6px; flex-wrap: wrap; margin: 6px 0 8px; max-height: 116px; overflow-y: auto; }
+    .img-thumb { position: relative; width: 52px; height: 52px; border-radius: 6px; overflow: hidden; border: 1px solid #334155; background: #1e293b; flex-shrink: 0; }
+    .img-thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
+    .img-thumb .rm { position: absolute; top: 1px; right: 1px; width: 16px; height: 16px; padding: 0; font-size: 10px; line-height: 16px; border-radius: 50%; background: rgba(15,23,42,0.85); color: #f87171; }
     .related { margin-top: 10px; border-top: 1px solid #334155; padding-top: 8px; }
     .rel-item { padding: 6px 8px; border-radius: 6px; background: #1e293b; margin-top: 6px; font-size: 12px; }
     .rel-meta { font-size: 11px; color: #94a3b8; margin-top: 2px; }
@@ -24,7 +29,10 @@
   </style>
 </head>
 <body>
-  <h3>📥 剪藏到 OmniDesk</h3>
+  <h3>
+    <span>📥 剪藏到 OmniDesk</span>
+    <span id="extract-mode" class="mode-pill">解析中...</span>
+  </h3>
   <details id="cfg-box">
     <summary>⚙️ 本地服务与 API Key 配置</summary>
     <div style="margin-top:6px;">
@@ -34,7 +42,16 @@
   </details>
   <label>标题<input id="title" /></label>
   <label>来源链接<input id="url" /></label>
-  <label>摘录内容（自动获取当前选中文本）<textarea id="selection"></textarea></label>
+  <label>剪藏正文（选中则取选区，未选中自动提取整页正文）<textarea id="selection"></textarea></label>
+  <div id="img-section" style="display:none;">
+    <div class="row" style="justify-content:space-between; font-size:12px; color:#94a3b8;">
+      <span id="img-count-label">🖼️ 已提取图片 (0)</span>
+      <label style="margin:0; display:flex; align-items:center; gap:4px; cursor:pointer;">
+        <input id="save-images" type="checkbox" checked style="width:auto; margin:0;" /> 同步下载到本地
+      </label>
+    </div>
+    <div id="img-strip" class="img-strip"></div>
+  </div>
   <label>个人批注（可选）<input id="note" placeholder="记录你的思考或待办..." /></label>
   <label>标签（空格分隔）<input id="tags" placeholder="例如：AI 架构 灵感" /></label>
   <button id="btn-clip">📥 保存到随手记 & 关联旧笔记</button>

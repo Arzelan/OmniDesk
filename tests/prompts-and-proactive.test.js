@@ -7,7 +7,8 @@ const { extractVariables } = require('../src/prompts/store');
 const { renderTemplate } = require('../src/core/runnable');
 const {
   normalizeSuggestedActions,
-  buildFallbackSuggestedActions
+  buildFallbackSuggestedActions,
+  findDuplicateProactiveMessage
 } = require('../src/scheduler/notifier');
 const sessionStore = require('../src/sessions/store');
 
@@ -73,4 +74,42 @@ test('会话消息子树删除：删除中间消息会级联移除其后续回�
   } finally {
     sessionStore.deleteSession(sess.id);
   }
+});
+
+test('主动提醒 24 小时语义去重：换个标题提醒同一件事应被拦截，不同事项正常放行', () => {
+  const now = Date.now();
+  const existing = [
+    {
+      id: 'inb-1',
+      kind: 'proactive',
+      title: 'AI中级班开课提醒',
+      content: '距离12月13日上午现场课还有3天。建议提前确认签到方式、携带设备/证件，并整理课程材料。需要我帮你生成一份课前准备清单吗？',
+      createdAt: now - 16 * 60 * 1000
+    }
+  ];
+
+  // 同主题换标题应被精准拦下
+  const dup = findDuplicateProactiveMessage(
+    {
+      kind: 'proactive',
+      title: 'AI中级班现场课临近',
+      content: '距离12月13日AI中级班上午现场课还有3天。建议今天确认教室、签到方式、携带设备与课程材料，并提前规划路线。需要我帮你把准备清单转成待办吗？',
+      createdAt: now
+    },
+    existing
+  );
+  assert.ok(dup, '24小时内高度相似的主动提醒应被识别为重复');
+  assert.equal(dup.id, 'inb-1');
+
+  // 完全不同的主题应正常放行
+  const diff = findDuplicateProactiveMessage(
+    {
+      kind: 'proactive',
+      title: '云闪付抢券提醒',
+      content: '今天上午 10 点有云闪付满减消费券可以领取，记得提前打开 App 准备。',
+      createdAt: now
+    },
+    existing
+  );
+  assert.equal(diff, null, '不同主题的主动提醒应正常放行');
 });

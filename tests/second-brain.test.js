@@ -36,9 +36,10 @@ test('1. 中英文关键词抽取与 Zettelkasten 自动双链相关性排序', 
   assert.ok(!related.some((r) => r.id === 'm2'), '无关生活笔记不应出现在双链推荐中');
 });
 
-test('2. 网页剪藏闭环：写入随手记 + 同步全站索引 + 自动返回相关旧笔记', () => {
+test('2. 网页剪藏闭环：写入随手记 + 图片本地化附件 + 同步全站索引 + 自动返回相关旧笔记', async () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'omnidesk-brain-'));
   const memosFile = path.join(tmpDir, 'memos.json');
+  const memoFilesDir = path.join(tmpDir, 'memo-files');
   try {
     fs.writeFileSync(memosFile, JSON.stringify([
       {
@@ -49,16 +50,22 @@ test('2. 网页剪藏闭环：写入随手记 + 同步全站索引 + 自动返�
       }
     ], null, 2));
 
-    const res = clipWebPage({
+    // 构造一张合法的 >64B PNG Data URL 验证图片自动本地化落盘
+    const fakePngB64 = Buffer.alloc(128, 0x89).toString('base64');
+    const res = await clipWebPage({
       title: 'MCP Apps 官方规范解读',
       url: 'https://modelcontextprotocol.io/apps',
       selection: 'MCP Apps 允许服务端返回安全沙盒化的交互式 HTML 组件。',
-      tags: ['MCP', '前端']
-    }, { memosFile });
+      tags: ['MCP', '前端'],
+      images: [{ url: `data:image/png;base64,${fakePngB64}`, alt: '架构图' }]
+    }, { memosFile, memoFilesDir });
 
     assert.ok(res.memo.id.startsWith('memo_'));
     assert.ok(res.memo.tags.includes('网页剪藏'));
     assert.ok(res.memo.tags.includes('MCP'));
+    assert.equal(res.memo.attachments.length, 1);
+    assert.equal(res.memo.attachments[0].isImage, true);
+    assert.ok(res.memo.attachments[0].url.startsWith('/api/memo-files/clip-'));
     assert.equal(res.relatedNotes.length, 1);
     assert.equal(res.relatedNotes[0].id, 'old-mcp-1');
 
