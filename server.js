@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
- * OmniDesk - 个人全能工作台 (本地持久化 + 无跨域代理服务端)
- * 零外部依赖，仅需 Node.js 18+
+ * OmniDesk 3.0 - 个人全能 AI 工作台服务端
+ * 本地持久化（JSON + Node 22 原生 node:sqlite）+ 多模态 AI Agent + 本地 AI Gateway + MCP + 飞书长连接
  */
 
 const http = require('http');
@@ -23,6 +23,18 @@ const {
   stripThinkingParams,
   shouldRetryWithoutThinking
 } = require('./src/core/thinking-policy');
+const {
+  validateIncomingRequest,
+  assertJsonContentTypeIfBrowser,
+  applySecurityHeaders,
+  isSafeInlineMime,
+  assertSafeExternalUrl,
+  sanitizeSensitiveText,
+  deepSanitizeMeta
+} = require('./src/core/security');
+const { writeJsonAtomic, readJsonSafe } = require('./src/core/paths');
+const { createVpnService } = require('./src/services/vpn');
+const { createLifecycleService } = require('./src/services/lifecycle');
 
 const PORT = Number(process.env.PORT || 3456);
 const HOST = process.env.HOST || '127.0.0.1';
@@ -52,6 +64,86 @@ const DEFAULT_BOOKMARKS = [
 ];
 const UPLOADS_DIR = path.join(DATA_DIR, 'uploads');
 const MEMO_FILES_DIR = path.join(DATA_DIR, 'memo-files');
+const FAVICONS_DIR = path.join(DATA_DIR, 'favicons');
+const FAVICON_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+const inflightFavicons = new Map();
+
+function sanitizeFaviconDomain(raw) {
+  const d = String(raw || '').trim().toLowerCase();
+  if (!d || d.length > 253) return '';
+  if (!/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/.test(d)) {
+    return '';
+  }
+  return d;
+}
+
+async function fetchAndCacheFavicon(domain) {
+  if (!fs.existsSync(FAVICONS_DIR)) fs.mkdirSync(FAVICONS_DIR, { recursive: true });
+  const safeKey = domain.replace(/[^a-z0-9.-]/g, '_');
+  const binFile = path.join(FAVICONS_DIR, `${safeKey}.bin`);
+  const metaFile = path.join(FAVICONS_DIR, `${safeKey}.json`);
+
+  // 1. 命中本地磁盘缓存（30 天内免外网请求）
+  if (fs.existsSync(binFile) && fs.existsSync(metaFile)) {
+    try {
+      const meta = JSON.parse(fs.readFileSync(metaFile, 'utf8'));
+      if (meta && Date.now() - Number(meta.fetchedAt || 0) < FAVICON_TTL_MS) {
+        return { buffer: fs.readFileSync(binFile), contentType: meta.contentType || 'image/png', etag: meta.etag || '' };
+      }
+    } catch (_) {}
+  }
+
+  // 2. 同域名并发去重
+  if (inflightFavicons.has(domain)) return inflightFavicons.get(domain);
+
+  const task = (async () => {
+    const hasProxy = Boolean(getSystemProxyUrl(false));
+    const candidates = [
+      { url: `https://www.google.com/s2/favicons?sz=64&domain=${encodeURIComponent(domain)}`, useProxy: hasProxy },
+      { url: `https://icons.duckduckgo.com/ip3/${encodeURIComponent(domain)}.ico`, useProxy: hasProxy },
+      { url: `https://${domain}/favicon.ico`, useProxy: false }
+    ];
+    if (hasProxy) {
+      candidates.splice(1, 0, { url: `https://www.google.com/s2/favicons?sz=64&domain=${encodeURIComponent(domain)}`, useProxy: false });
+    }
+
+    for (const c of candidates) {
+      try {
+        await assertSafeExternalUrl(c.url, { allowPrivateNetwork: false, selfPort: PORT, skipDnsLookup: c.useProxy });
+        const resp = await httpRequestBuffer(c.url, {
+          method: 'GET',
+          headers: {
+            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
+            Accept: 'image/png,image/webp,image/x-icon,image/*,*/*;q=0.5'
+          },
+          useProxy: c.useProxy,
+          timeoutMs: 6000,
+          maxBytes: 512 * 1024
+        });
+        const ct = String(resp.headers['content-type'] || '').split(';')[0].trim().toLowerCase();
+        if (resp.status >= 200 && resp.status < 300 && resp.buffer.length >= 64 && !ct.includes('html') && !ct.includes('svg')) {
+          const finalCt = ct.startsWith('image/') ? ct : 'image/x-icon';
+          const etag = `"${crypto.createHash('sha1').update(resp.buffer).digest('hex').slice(0, 16)}"`;
+          fs.writeFileSync(binFile, resp.buffer);
+          writeJsonAtomic(metaFile, { domain, contentType: finalCt, etag, fetchedAt: Date.now() });
+          return { buffer: resp.buffer, contentType: finalCt, etag };
+        }
+      } catch (_) {}
+    }
+
+    // 若拉取失败但磁盘有过期旧图，降级返回旧图
+    if (fs.existsSync(binFile)) {
+      const oldMeta = readJsonSafe(metaFile, {});
+      return { buffer: fs.readFileSync(binFile), contentType: oldMeta.contentType || 'image/png', etag: oldMeta.etag || '' };
+    }
+    return null;
+  })().finally(() => {
+    inflightFavicons.delete(domain);
+  });
+
+  inflightFavicons.set(domain, task);
+  return task;
+}
 const LOGS_DIR = path.join(ROOT_DIR, 'logs');
 const APP_LOG_FILE = path.join(LOGS_DIR, 'app.log');
 const APP_LOG_ARCHIVE = path.join(LOGS_DIR, 'app.log.1');
@@ -160,15 +252,12 @@ function writeModels(models) {
   if (!fs.existsSync(DATA_DIR)) {
     fs.mkdirSync(DATA_DIR, { recursive: true });
   }
-  const content = JSON.stringify(models, null, 2);
-  const tmpFile = `${DATA_FILE}.tmp.${process.pid}.${Date.now()}`;
-  fs.writeFileSync(tmpFile, content, 'utf8');
   if (fs.existsSync(DATA_FILE)) {
     try {
       fs.copyFileSync(DATA_FILE, BACKUP_FILE);
     } catch (_) {}
   }
-  fs.renameSync(tmpFile, DATA_FILE);
+  writeJsonAtomic(DATA_FILE, models);
   if (typeof isVaultUnlocked === 'function' && isVaultUnlocked() && typeof refreshAiRuntimeModelCache === 'function') {
     try { refreshAiRuntimeModelCache(); } catch (_) {}
   }
@@ -176,62 +265,32 @@ function writeModels(models) {
 }
 
 function readExamples() {
-  if (!fs.existsSync(EXAMPLES_FILE)) return [];
-  try {
-    const parsed = JSON.parse(fs.readFileSync(EXAMPLES_FILE, 'utf8'));
-    return Array.isArray(parsed) ? parsed : [];
-  } catch (_) {
-    return [];
-  }
+  const parsed = readJsonSafe(EXAMPLES_FILE, []);
+  return Array.isArray(parsed) ? parsed : [];
 }
 
 function writeExamples(examples) {
-  if (!fs.existsSync(DATA_DIR)) {
-    fs.mkdirSync(DATA_DIR, { recursive: true });
-  }
-  const tmpFile = `${EXAMPLES_FILE}.tmp.${process.pid}.${Date.now()}`;
-  fs.writeFileSync(tmpFile, JSON.stringify(examples, null, 2), 'utf8');
-  fs.renameSync(tmpFile, EXAMPLES_FILE);
+  writeJsonAtomic(EXAMPLES_FILE, examples);
   if (typeof scheduleWebdavAutoSync === 'function') scheduleWebdavAutoSync();
 }
 
 function readVpnSubs() {
-  if (!fs.existsSync(VPN_SUBS_FILE)) return [];
-  try {
-    const parsed = JSON.parse(fs.readFileSync(VPN_SUBS_FILE, 'utf8'));
-    return Array.isArray(parsed) ? parsed : [];
-  } catch (_) {
-    return [];
-  }
+  const parsed = readJsonSafe(VPN_SUBS_FILE, []);
+  return Array.isArray(parsed) ? parsed : [];
 }
 
 function writeVpnSubs(subs) {
-  if (!fs.existsSync(DATA_DIR)) {
-    fs.mkdirSync(DATA_DIR, { recursive: true });
-  }
-  const tmpFile = `${VPN_SUBS_FILE}.tmp.${process.pid}.${Date.now()}`;
-  fs.writeFileSync(tmpFile, JSON.stringify(subs, null, 2), 'utf8');
-  fs.renameSync(tmpFile, VPN_SUBS_FILE);
+  writeJsonAtomic(VPN_SUBS_FILE, subs);
   if (typeof scheduleWebdavAutoSync === 'function') scheduleWebdavAutoSync();
 }
 
 function readJsonArrayFile(filePath) {
-  if (!fs.existsSync(filePath)) return [];
-  try {
-    const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8'));
-    return Array.isArray(parsed) ? parsed : [];
-  } catch (_) {
-    return [];
-  }
+  const parsed = readJsonSafe(filePath, []);
+  return Array.isArray(parsed) ? parsed : [];
 }
 
 function writeJsonArrayFile(filePath, arr) {
-  if (!fs.existsSync(DATA_DIR)) {
-    fs.mkdirSync(DATA_DIR, { recursive: true });
-  }
-  const tmpFile = `${filePath}.tmp.${process.pid}.${Date.now()}`;
-  fs.writeFileSync(tmpFile, JSON.stringify(arr, null, 2), 'utf8');
-  fs.renameSync(tmpFile, filePath);
+  writeJsonAtomic(filePath, arr);
   if (typeof scheduleWebdavAutoSync === 'function') scheduleWebdavAutoSync();
 }
 
@@ -280,12 +339,7 @@ function readBookmarks() {
 }
 
 function writeSettings(settings) {
-  if (!fs.existsSync(DATA_DIR)) {
-    fs.mkdirSync(DATA_DIR, { recursive: true });
-  }
-  const tmpFile = `${SETTINGS_FILE}.tmp.${process.pid}.${Date.now()}`;
-  fs.writeFileSync(tmpFile, JSON.stringify(settings, null, 2), 'utf8');
-  fs.renameSync(tmpFile, SETTINGS_FILE);
+  writeJsonAtomic(SETTINGS_FILE, settings);
   if (typeof scheduleWebdavAutoSync === 'function') scheduleWebdavAutoSync();
 }
 
@@ -429,6 +483,10 @@ function encryptAllSensitiveStores(key) {
   writeVpnSubs(vpns);
   const sws = readJsonArrayFile(SOFTWARE_FILE).map(s => encryptRecordForDisk(s, SOFTWARE_SENSITIVE_FIELDS, key));
   writeJsonArrayFile(SOFTWARE_FILE, sws);
+  if (fs.existsSync(WEBDAV_CONFIG_FILE)) {
+    const wdRaw = readWebdavConfigRaw();
+    writeWebdavConfigRaw(encryptRecordForDisk(wdRaw, WEBDAV_SENSITIVE_FIELDS, key));
+  }
 }
 
 function decryptAllSensitiveStores(key) {
@@ -440,6 +498,10 @@ function decryptAllSensitiveStores(key) {
   writeVpnSubs(vpns);
   const sws = readJsonArrayFile(SOFTWARE_FILE).map(s => decryptRecordFromDisk(s, SOFTWARE_SENSITIVE_FIELDS, key));
   writeJsonArrayFile(SOFTWARE_FILE, sws);
+  if (fs.existsSync(WEBDAV_CONFIG_FILE)) {
+    const wdRaw = readWebdavConfigRaw();
+    writeWebdavConfigRaw(decryptRecordFromDisk(wdRaw, WEBDAV_SENSITIVE_FIELDS, key));
+  }
 }
 
 function verifyPasswordAndDerive(password) {
@@ -474,15 +536,11 @@ function getLocalDateTimeStr(d = new Date()) {
   return `${getLocalDateStr(d)} ${hh}:${mm}:${ss}`;
 }
 
-// 脱敏序列化附加信息，防止 API Key 写入日志
+// 脱敏序列化附加信息（递归过滤嵌套对象与 URL/Bearer/API Key），防止敏感凭据写入日志
 function sanitizeLogMeta(meta) {
   if (!meta || typeof meta !== 'object') return '';
-  const clean = {};
-  for (const [k, v] of Object.entries(meta)) {
-    if (/key|token|secret|authorization|password/i.test(k)) continue;
-    if (v !== undefined && v !== '') clean[k] = v;
-  }
-  return Object.keys(clean).length ? ' ' + JSON.stringify(clean) : '';
+  const clean = deepSanitizeMeta(meta);
+  return clean && typeof clean === 'object' && Object.keys(clean).length ? ' ' + JSON.stringify(clean) : '';
 }
 
 // 滚动操作日志写入（单文件上限 25MB，保留 1 份归档 app.log.1，总计严格 <= 50MB）
@@ -491,7 +549,8 @@ function writeAppLog(level, category, message, meta = null) {
     if (!fs.existsSync(LOGS_DIR)) {
       fs.mkdirSync(LOGS_DIR, { recursive: true });
     }
-    const line = `[${getLocalDateTimeStr()}] [${level}] [${category}] ${message}${sanitizeLogMeta(meta)}\n`;
+    const safeMsg = sanitizeSensitiveText(message);
+    const line = `[${getLocalDateTimeStr()}] [${level}] [${category}] ${safeMsg}${sanitizeLogMeta(meta)}\n`;
     const lineBytes = Buffer.byteLength(line, 'utf8');
 
     if (fs.existsSync(APP_LOG_FILE)) {
@@ -738,6 +797,7 @@ function readBodyBuffer(req, maxBytes = 50 * 1024 * 1024) {
 }
 
 async function readJsonBody(req) {
+  assertJsonContentTypeIfBrowser(req);
   const buf = await readBodyBuffer(req);
   if (!buf.length) return {};
   return JSON.parse(buf.toString('utf8'));
@@ -910,232 +970,18 @@ function requestViaHttpProxy(targetUrlStr, { method = 'POST', headers = {}, body
   });
 }
 
-// 解析 subscription-userinfo 响应头（upload=..; download=..; total=..; expire=..）
-function parseSubscriptionUserinfo(headerVal) {
-  if (!headerVal) return null;
-  const result = {};
-  for (const part of String(headerVal).split(';')) {
-    const [k, v] = part.split('=').map(s => (s || '').trim());
-    if (k && v && !Number.isNaN(Number(v))) {
-      result[k.toLowerCase()] = Number(v);
-    }
-  }
-  if (!Object.keys(result).length) return null;
-  const fmtBytes = (b) => {
-    if (!b || b <= 0) return '0 B';
-    const units = ['B', 'KB', 'MB', 'GB', 'TB'];
-    let i = 0;
-    let val = b;
-    while (val >= 1024 && i < units.length - 1) { val /= 1024; i++; }
-    return `${val.toFixed(val >= 100 ? 1 : 2)} ${units[i]}`;
-  };
-  const upload = result.upload || 0;
-  const download = result.download || 0;
-  const total = result.total || 0;
-  const used = upload + download;
-  const remaining = Math.max(0, total - used);
-  const expireDate = result.expire ? getLocalDateStr(new Date(result.expire * 1000)) : '';
-  return {
-    upload,
-    download,
-    used,
-    total,
-    remaining,
-    usedText: fmtBytes(used),
-    totalText: fmtBytes(total),
-    remainingText: fmtBytes(remaining),
-    expireDate,
-    raw: headerVal
-  };
-}
-
-// 解析拉取到的 VPN 订阅内容（兼容 Clash YAML / Base64 节点列表 / 纯文本）
-function parseVpnSubscriptionContent(rawText) {
-  const trimmed = String(rawText || '').trim();
-  const protoRegex = /^(vmess|vless|trojan|ss|ssr|hysteria|hysteria2|hy2|tuic|socks|http|wireguard):\/\//i;
-
-  // 1. Clash YAML 检测
-  if (/^\s*proxies\s*:/m.test(trimmed) || (/^\s*port\s*:/m.test(trimmed) && /^\s*proxy-groups\s*:/m.test(trimmed))) {
-    const names = [];
-    const nameRegex = /^\s*-\s*\{?\s*name\s*:\s*['"]?([^'",}\r\n]+)['"]?/gm;
-    let m;
-    while ((m = nameRegex.exec(trimmed)) !== null && names.length < 300) {
-      names.push(m[1].trim());
-    }
-    return {
-      format: 'Clash YAML',
-      nodeCount: names.length,
-      nodes: names,
-      decodedText: trimmed
-    };
-  }
-
-  // 2. 明文多行节点协议链接
-  const plainLines = trimmed.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
-  const plainProtoLines = plainLines.filter(l => protoRegex.test(l));
-  if (plainProtoLines.length > 0) {
-    const nodes = plainProtoLines.slice(0, 300).map((line, i) => extractNodeDisplayName(line, i));
-    return {
-      format: '节点链接列表 (明文)',
-      nodeCount: plainProtoLines.length,
-      nodes,
-      decodedText: trimmed
-    };
-  }
-
-  // 3. 尝试 Base64 解码（常见 V2Ray / SSR / Shadowrocket 订阅格式）
-  const compact = trimmed.replace(/\s+/g, '');
-  if (compact.length >= 16 && /^[A-Za-z0-9+/=_-]+$/.test(compact)) {
-    try {
-      const normalized = compact.replace(/-/g, '+').replace(/_/g, '/');
-      const decoded = Buffer.from(normalized, 'base64').toString('utf8').trim();
-      const decLines = decoded.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
-      const decProtoLines = decLines.filter(l => protoRegex.test(l));
-      if (decProtoLines.length > 0) {
-        const nodes = decProtoLines.slice(0, 300).map((line, i) => extractNodeDisplayName(line, i));
-        return {
-          format: 'Base64 订阅 (已自动解码)',
-          nodeCount: decProtoLines.length,
-          nodes,
-          decodedText: decoded
-        };
-      }
-    } catch (_) {}
-  }
-
-  return {
-    format: '纯文本 / 其他格式',
-    nodeCount: 0,
-    nodes: [],
-    decodedText: trimmed
-  };
-}
-
-function extractNodeDisplayName(uri, idx) {
-  try {
-    if (/^vmess:\/\//i.test(uri)) {
-      const b64 = uri.slice(8).trim();
-      const obj = JSON.parse(Buffer.from(b64, 'base64').toString('utf8'));
-      if (obj && obj.ps) return `vmess · ${obj.ps}`;
-    }
-    const hashIdx = uri.indexOf('#');
-    if (hashIdx !== -1) {
-      const proto = uri.split('://')[0];
-      return `${proto} · ${decodeURIComponent(uri.slice(hashIdx + 1))}`;
-    }
-  } catch (_) {}
-  return `节点 #${idx + 1}: ${uri.slice(0, 48)}`;
-}
-
-// 拉取 VPN 订阅内容（支持直连或走 Windows 系统代理，自动跟随最多 5 次重定向）
-async function fetchVpnSubscription(urlStr, { useProxy = false, userAgent = 'ClashForWindows/0.20.39' } = {}) {
-  const startMs = Date.now();
-  const cleanUrl = normalizeBaseUrl(urlStr);
-  if (!cleanUrl) throw new Error('订阅地址不能为空');
-
-  const controller = new AbortController();
-  let timedOut = false;
-  const timer = setTimeout(() => {
-    timedOut = true;
-    controller.abort();
-  }, 20000);
-
-  let route = 'direct';
-  let proxyUrl = '';
-  if (useProxy) {
-    proxyUrl = getSystemProxyUrl(true);
-    if (!proxyUrl) {
-      clearTimeout(timer);
-      throw new Error('已勾选「通过代理拉取」，但未检测到开启的 Windows 系统代理或 HTTPS_PROXY 环境变量');
-    }
-    route = proxyUrl;
-  }
-
-  try {
-    let currentUrl = cleanUrl;
-    let status = 0;
-    let resHeaders = {};
-    let bodyBuf = Buffer.alloc(0);
-
-    for (let redirectCount = 0; redirectCount <= 5; redirectCount++) {
-      const reqHeaders = {
-        'User-Agent': userAgent || 'ClashForWindows/0.20.39',
-        Accept: '*/*'
-      };
-
-      if (useProxy) {
-        const proxyRes = await requestViaHttpProxy(currentUrl, {
-          method: 'GET',
-          headers: reqHeaders,
-          body: null,
-          proxyUrlStr: proxyUrl,
-          signal: controller.signal
-        });
-        status = proxyRes.statusCode || 0;
-        resHeaders = proxyRes.headers || {};
-        if ([301, 302, 303, 307, 308].includes(status) && resHeaders.location && redirectCount < 5) {
-          proxyRes.resume();
-          currentUrl = new URL(resHeaders.location, currentUrl).href;
-          continue;
-        }
-        const chunks = [];
-        let totalLen = 0;
-        for await (const chunk of proxyRes) {
-          totalLen += chunk.length;
-          if (totalLen <= 2 * 1024 * 1024) chunks.push(chunk);
-        }
-        bodyBuf = Buffer.concat(chunks);
-        break;
-      } else {
-        const r = await fetch(currentUrl, {
-          method: 'GET',
-          headers: reqHeaders,
-          redirect: 'follow',
-          signal: controller.signal
-        });
-        status = r.status;
-        resHeaders = {};
-        r.headers.forEach((v, k) => { resHeaders[k.toLowerCase()] = v; });
-        const arrBuf = await r.arrayBuffer();
-        bodyBuf = Buffer.from(arrBuf.slice(0, 2 * 1024 * 1024));
-        break;
-      }
-    }
-
-    clearTimeout(timer);
-    const ms = Date.now() - startMs;
-    const rawText = bodyBuf.toString('utf8');
-    const parsed = parseVpnSubscriptionContent(rawText);
-    const userinfo = parseSubscriptionUserinfo(resHeaders['subscription-userinfo']);
-
-    const maxPreview = 120000;
-    return {
-      ok: status >= 200 && status < 300,
-      status,
-      ms,
-      route,
-      sizeBytes: bodyBuf.length,
-      contentType: resHeaders['content-type'] || '',
-      userinfo,
-      format: parsed.format,
-      nodeCount: parsed.nodeCount,
-      nodes: parsed.nodes,
-      decodedText: parsed.decodedText.length > maxPreview
-        ? parsed.decodedText.slice(0, maxPreview) + '\n... (内容过长，已截断前 120KB)'
-        : parsed.decodedText,
-      rawText: rawText.length > maxPreview
-        ? rawText.slice(0, maxPreview) + '\n... (原始内容过长，已截断前 120KB)'
-        : rawText
-    };
-  } catch (err) {
-    clearTimeout(timer);
-    if (timedOut) {
-      throw new Error('拉取订阅超时 (20s 无响应)，可尝试切换直连/系统代理');
-    }
-    const causeMsg = err.cause ? (err.cause.message || err.cause.code || String(err.cause)) : '';
-    throw new Error(`拉取订阅失败: ${err.message}${causeMsg ? ` [${causeMsg}]` : ''}`);
-  }
-}
+// VPN 订阅解析与拉取服务（已抽离至 src/services/vpn.js）
+const {
+  parseSubscriptionUserinfo,
+  parseVpnSubscriptionContent,
+  extractNodeDisplayName,
+  fetchVpnSubscription
+} = createVpnService({
+  normalizeBaseUrl,
+  getSystemProxyUrl,
+  requestViaHttpProxy,
+  port: PORT
+});
 
 // 通用带代理支持的 GET/POST 请求工具（返回 { status, headers, buffer }）
 async function httpRequestBuffer(urlStr, { method = 'GET', headers = {}, body = null, useProxy = false, timeoutMs = 25000, maxBytes = 15 * 1024 * 1024 } = {}) {
@@ -1834,6 +1680,11 @@ async function downloadImageToUploads(imageUrl, useProxy = false) {
   if (!cleanUrl || !/^https?:\/\//i.test(cleanUrl)) {
     throw new Error('无效的图片地址');
   }
+  await assertSafeExternalUrl(cleanUrl, {
+    allowPrivateNetwork: false,
+    selfPort: PORT,
+    skipDnsLookup: useProxy
+  });
   const uObj = new URL(cleanUrl);
   const resp = await httpRequestBuffer(cleanUrl, {
     method: 'GET',
@@ -1850,7 +1701,7 @@ async function downloadImageToUploads(imageUrl, useProxy = false) {
     throw new Error(`下载图片失败 (HTTP ${resp.status})`);
   }
   const ct = String(resp.headers['content-type'] || '').toLowerCase();
-  if (!ct.includes('image/') && resp.buffer.length < 256) {
+  if (!ct.includes('image/') || ct.includes('svg') || resp.buffer.length < 256) {
     throw new Error('目标地址返回的不是有效图片文件');
   }
   let ext = 'jpg';
@@ -2055,7 +1906,9 @@ function guessContentTypeByRelPath(relPath) {
 let webdavAutoSyncTimer = null;
 let webdavSyncRunning = false;
 
-function readWebdavConfig() {
+const WEBDAV_SENSITIVE_FIELDS = ['password'];
+
+function readWebdavConfigRaw() {
   const defaults = {
     enabled: false,
     url: 'https://dav.jianguoyun.com/dav/',
@@ -2080,11 +1933,27 @@ function readWebdavConfig() {
   }
 }
 
+function writeWebdavConfigRaw(cfg) {
+  writeJsonAtomic(WEBDAV_CONFIG_FILE, cfg);
+}
+
+function readWebdavConfig() {
+  const raw = readWebdavConfigRaw();
+  if (isVaultEnabled() && typeof raw.password === 'string' && raw.password.startsWith(ENC_PREFIX)) {
+    if (isVaultUnlocked() && vaultRuntime.key) {
+      return decryptRecordFromDisk(raw, WEBDAV_SENSITIVE_FIELDS, vaultRuntime.key);
+    }
+    return { ...raw, password: '' };
+  }
+  return raw;
+}
+
 function writeWebdavConfig(cfg) {
-  if (!fs.existsSync(DATA_DIR)) fs.mkdirSync(DATA_DIR, { recursive: true });
-  const tmpFile = `${WEBDAV_CONFIG_FILE}.tmp.${process.pid}.${Date.now()}`;
-  fs.writeFileSync(tmpFile, JSON.stringify(cfg, null, 2), 'utf8');
-  fs.renameSync(tmpFile, WEBDAV_CONFIG_FILE);
+  let toWrite = { ...(cfg || {}) };
+  if (isVaultEnabled() && isVaultUnlocked() && vaultRuntime.key) {
+    toWrite = encryptRecordForDisk(toWrite, WEBDAV_SENSITIVE_FIELDS, vaultRuntime.key);
+  }
+  writeWebdavConfigRaw(toWrite);
 }
 
 function prepareWebdavConfigForClient(cfg = readWebdavConfig()) {
@@ -2112,6 +1981,11 @@ function buildWebdavUrl(baseUrl, remoteDir, relPath = '', isDir = false) {
 
 async function webdavRequest(cfg, method, relPath = '', opts = {}) {
   const url = buildWebdavUrl(cfg.url, opts.skipRemoteDir ? '' : cfg.remoteDir, relPath, Boolean(opts.isDir));
+  await assertSafeExternalUrl(url, {
+    allowPrivateNetwork: true,
+    selfPort: PORT,
+    skipDnsLookup: Boolean(cfg.useProxy)
+  });
   const auth = Buffer.from(`${cfg.username || ''}:${cfg.password || ''}`).toString('base64');
   const headers = {
     Authorization: `Basic ${auth}`,
@@ -3644,6 +3518,12 @@ async function handleProxyRequest(req, res, endpointPath) {
       body = JSON.stringify(data.payload || {});
     }
 
+    await assertSafeExternalUrl(upstreamUrl, {
+      allowPrivateNetwork: true,
+      selfPort: PORT,
+      skipDnsLookup: useProxy
+    });
+
     if (useProxy) {
       const proxyUrl = getSystemProxyUrl(true);
       if (!proxyUrl) {
@@ -3788,8 +3668,9 @@ const MIME_TYPES = {
 function serveStatic(req, res, pathname) {
   let relPath = pathname === '/' ? '/index.html' : pathname;
   relPath = path.normalize(relPath).replace(/^(\.\.[/\\])+/, '');
-  const fullPath = path.join(PUBLIC_DIR, relPath);
-  if (!fullPath.startsWith(PUBLIC_DIR) || !fs.existsSync(fullPath) || fs.statSync(fullPath).isDirectory()) {
+  const fullPath = path.resolve(PUBLIC_DIR, relPath.replace(/^[/\\]+/, ''));
+  const publicPrefix = PUBLIC_DIR.endsWith(path.sep) ? PUBLIC_DIR : PUBLIC_DIR + path.sep;
+  if (!fullPath.startsWith(publicPrefix) || !fs.existsSync(fullPath) || fs.statSync(fullPath).isDirectory()) {
     res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
     res.end('Not Found');
     return;
@@ -3835,6 +3716,8 @@ function clearAiRuntimeModelCache() {
 
 // ==================== OmniDesk 2.0 模块化 AI 路由桥接 ====================
 const { createAiRouter } = require('./src/routes/ai-router');
+const { handleGatewayRoute, verifyGatewayAuth } = require('./src/gateway/handler');
+const { readGatewayConfig } = require('./src/gateway/config');
 const { createReminderScheduler } = require('./src/scheduler/reminders');
 const { createLearningManager } = require('./src/learning/manager');
 const { createLearningStudio } = require('./src/learning/studio');
@@ -4124,10 +4007,36 @@ const aiBridge = {
 const handleAiRoute = createAiRouter(aiBridge);
 
 const server = http.createServer(async (req, res) => {
+  applySecurityHeaders(res);
   const urlObj = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
   const pathname = urlObj.pathname;
 
+  const isClipWithBearer =
+    pathname === '/api/ai/brain/clip' &&
+    req.method === 'POST' &&
+    String(req.headers.origin || '').startsWith('chrome-extension://') &&
+    verifyGatewayAuth(req, readGatewayConfig());
+
+  const guard = isClipWithBearer
+    ? validateIncomingRequest({ method: 'GET', headers: { host: req.headers.host } }, { port: PORT, host: HOST })
+    : validateIncomingRequest(req, { port: PORT, host: HOST });
+  if (!guard.ok) {
+    writeAppLog('WARN', 'SECURITY', guard.reason, {
+      method: req.method,
+      url: req.url,
+      host: req.headers.host,
+      origin: req.headers.origin
+    });
+    return sendJson(res, guard.status || 403, { error: guard.reason });
+  }
+
   try {
+    // OmniDesk 本地个人 AI Gateway（OpenAI 兼容 /v1/* 端点，独立 Bearer Token 鉴权）
+    if (pathname.startsWith('/v1/')) {
+      const handled = await handleGatewayRoute(req, res, pathname, aiBridge);
+      if (handled) return;
+    }
+
     // OmniDesk 2.0 AI 路由优先分发（/api/ai/*）
     if (pathname.startsWith('/api/ai')) {
       const handled = await handleAiRoute(req, res, pathname, urlObj);
@@ -4780,19 +4689,21 @@ const server = http.createServer(async (req, res) => {
     const memoFileMatch = pathname.match(/^\/api\/memo-files\/([A-Za-z0-9._-]+)$/);
     if (memoFileMatch && req.method === 'GET') {
       const safeName = path.basename(memoFileMatch[1]);
-      const fullPath = path.join(MEMO_FILES_DIR, safeName);
-      if (!fullPath.startsWith(MEMO_FILES_DIR) || !fs.existsSync(fullPath)) {
+      const fullPath = path.resolve(MEMO_FILES_DIR, safeName);
+      const memoPrefix = MEMO_FILES_DIR.endsWith(path.sep) ? MEMO_FILES_DIR : MEMO_FILES_DIR + path.sep;
+      if (!fullPath.startsWith(memoPrefix) || !fs.existsSync(fullPath)) {
         res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
         res.end('Not Found');
         return;
       }
       const ext = path.extname(fullPath).toLowerCase();
-      const contentType = MIME_TYPES[ext] || 'application/octet-stream';
-      const isInline = contentType.startsWith('image/') || contentType === 'application/pdf' || contentType.startsWith('text/');
-      const dlName = urlObj.searchParams.get('name') || safeName;
+      const rawContentType = MIME_TYPES[ext] || 'application/octet-stream';
+      const isInline = isSafeInlineMime(rawContentType);
+      const dlName = String(urlObj.searchParams.get('name') || safeName).replace(/[\r\n"\\]/g, '_');
       res.writeHead(200, {
-        'Content-Type': contentType,
+        'Content-Type': isInline ? rawContentType : 'application/octet-stream',
         'Content-Disposition': `${isInline ? 'inline' : 'attachment'}; filename*=UTF-8''${encodeURIComponent(dlName)}`,
+        'X-Content-Type-Options': 'nosniff',
         'Cache-Control': 'public, max-age=86400'
       });
       fs.createReadStream(fullPath).pipe(res);
@@ -5175,6 +5086,37 @@ const server = http.createServer(async (req, res) => {
         writeAppLog('ERROR', 'AI_HOME_TODOS', err.message);
         return sendJson(res, err.statusCode || 502, { error: err.message });
       }
+    }
+    if (req.method === 'GET' && pathname === '/api/favicon') {
+      const domain = sanitizeFaviconDomain(urlObj.searchParams.get('domain'));
+      if (!domain) {
+        res.writeHead(400, { 'Content-Type': 'text/plain; charset=utf-8' });
+        res.end('Invalid domain');
+        return;
+      }
+      const cached = await fetchAndCacheFavicon(domain);
+      if (!cached) {
+        res.writeHead(404, { 'Cache-Control': 'public, max-age=3600' });
+        res.end();
+        return;
+      }
+      if (cached.etag && req.headers['if-none-match'] === cached.etag) {
+        res.writeHead(304, {
+          ETag: cached.etag,
+          'Cache-Control': 'public, max-age=2592000, immutable'
+        });
+        res.end();
+        return;
+      }
+      res.writeHead(200, {
+        'Content-Type': cached.contentType,
+        'Content-Length': cached.buffer.length,
+        ...(cached.etag ? { ETag: cached.etag } : {}),
+        'Cache-Control': 'public, max-age=2592000, immutable',
+        'X-Content-Type-Options': 'nosniff'
+      });
+      res.end(cached.buffer);
+      return;
     }
     if (req.method === 'GET' && pathname === '/api/bookmarks') {
       return sendJson(res, 200, { items: readBookmarks() });
@@ -5866,436 +5808,77 @@ const server = http.createServer(async (req, res) => {
     console.error('[Server Error]', err);
     writeAppLog('ERROR', 'SERVER', `未捕获请求异常: ${err.message || String(err)}`, { method: req.method, pathname });
     if (!res.headersSent) {
-      sendJson(res, 500, { error: err.message || '服务器内部错误' });
+      const code = Number(err && err.statusCode) || 500;
+      sendJson(res, code, { error: err.message || '服务器内部错误' });
     }
   }
 });
 
-/**
- * 后台静默启动器（供 start.bat 通过 `node server.js --daemon` 调用）
- * 避免批处理中文编码截断与 for /f 管道句柄继承导致的黑窗卡死问题
- */
-async function runDaemonLauncher() {
-  const pidFile = path.join(ROOT_DIR, '.omnidesk.pid');
-  const logOut = path.join(LOGS_DIR, 'server.log');
-  const logErr = path.join(LOGS_DIR, 'server.err.log');
-  fs.mkdirSync(LOGS_DIR, { recursive: true });
+// 进程守护、开机自启与 CLI 控制服务（已抽离至 src/services/lifecycle.js）
+const {
+  runDaemonLauncher,
+  handleAutostartCli,
+  handleOpenOrReloadCli
+} = createLifecycleService({
+  rootDir: ROOT_DIR,
+  logsDir: LOGS_DIR,
+  dataFile: DATA_FILE,
+  serverScriptPath: __filename,
+  host: HOST,
+  port: PORT
+});
 
-  const isAlive = (pid) => {
-    if (!Number.isInteger(pid) || pid <= 0) return false;
-    try {
-      process.kill(pid, 0);
-      return true;
-    } catch {
-      return false;
-    }
-  };
+let shutdownInProgress = false;
+async function gracefulShutdown(signal = 'SIGTERM') {
+  if (shutdownInProgress) return;
+  shutdownInProgress = true;
+  console.log(`[OmniDesk] 收到 ${signal}，正在执行优雅停机...`);
+  writeAppLog('INFO', 'SERVER', `收到 ${signal} 信号，开始优雅停机`);
 
-  // 查找正在监听目标端口的进程 PID（跨平台兼容 Windows / macOS / Linux）
-  const findPortPid = () => {
-    try {
-      if (process.platform === 'win32') {
-        const out = execFileSync('netstat', ['-ano', '-p', 'TCP'], {
-          encoding: 'utf8',
-          windowsHide: true
-        });
-        for (const line of out.split(/\r?\n/)) {
-          const cols = line.trim().split(/\s+/);
-          if (cols.length >= 5 && cols[3].toUpperCase() === 'LISTENING' && cols[1].endsWith(`:${PORT}`)) {
-            return Number(cols[4]) || 0;
-          }
-        }
-      } else {
-        const out = execFileSync('lsof', [`-tiTCP:${PORT}`, '-sTCP:LISTEN'], {
-          encoding: 'utf8'
-        }).trim();
-        const firstPid = Number((out.split(/\r?\n/)[0] || '').trim());
-        if (firstPid > 0) return firstPid;
-      }
-    } catch {
-      // 忽略探测异常（如无权限或未安装 lsof）
-    }
-    return 0;
-  };
-
-  const probeTcp = () => new Promise((resolve) => {
-    const socket = net.createConnection({ host: HOST, port: PORT });
-    socket.setTimeout(800);
-    socket.on('connect', () => { socket.destroy(); resolve(true); });
-    socket.on('timeout', () => { socket.destroy(); resolve(false); });
-    socket.on('error', () => resolve(false));
-  });
-
-  const checkOmniDesk = () => new Promise((resolve) => {
-    const req = http.get({ host: HOST, port: PORT, path: '/', timeout: 1500 }, (res) => {
-      let body = '';
-      res.on('data', (chunk) => {
-        if (body.length < 4096) body += chunk.toString('utf8');
-      });
-      res.on('end', () => resolve(res.statusCode === 200 && body.includes('OmniDesk')));
-    });
-    req.on('timeout', () => { req.destroy(); resolve(false); });
-    req.on('error', () => resolve(false));
-  });
-
-  // 1. 端口已被监听：识别是已运行的 OmniDesk 还是端口冲突
-  if (await probeTcp()) {
-    if (await checkOmniDesk()) {
-      let pid = 0;
-      if (fs.existsSync(pidFile)) {
-        const oldPid = Number(fs.readFileSync(pidFile, 'utf8').trim());
-        if (isAlive(oldPid)) pid = oldPid;
-      }
-      if (!pid) {
-        pid = findPortPid();
-        if (pid > 0) fs.writeFileSync(pidFile, String(pid));
-      }
-      console.log(`OmniDesk 已在运行中${pid > 0 ? ` (PID: ${pid})` : ''}`);
-      console.log(`访问地址: http://${HOST}:${PORT}`);
-      process.exit(0);
-    }
-
-    const occupyPid = findPortPid();
-    const changePortHint = process.platform === 'win32'
-      ? 'set PORT=3457 && start.bat'
-      : 'PORT=3457 ./start.sh';
-    console.error(`[错误] 端口 ${PORT} 已被其他程序占用${occupyPid > 0 ? ` (PID: ${occupyPid})` : ''}`);
-    console.error(`建议: 关闭占用程序，或在命令行执行 ${changePortHint} 更换端口`);
+  const forceTimer = setTimeout(() => {
+    console.error('[OmniDesk] 优雅停机超时，强制退出');
     process.exit(1);
-  }
+  }, 5000);
+  if (forceTimer.unref) forceTimer.unref();
 
-  // 2. 后台静默拉起 server.js（脱离控制台且隐藏窗口）
-  console.log('正在启动 OmniDesk...');
-  const outFd = fs.openSync(logOut, 'w');
-  const errFd = fs.openSync(logErr, 'w');
-  const child = spawn(process.execPath, [__filename], {
-    cwd: ROOT_DIR,
-    env: process.env,
-    detached: true,
-    windowsHide: true,
-    stdio: ['ignore', outFd, errFd]
-  });
-  child.unref();
-  fs.closeSync(outFd);
-  fs.closeSync(errFd);
-  fs.writeFileSync(pidFile, String(child.pid));
-
-  // 3. 轮询等待端口就绪（最多 6 秒）
-  for (let i = 0; i < 40; i++) {
-    if (!isAlive(child.pid)) {
-      try { fs.unlinkSync(pidFile); } catch {}
-      console.error('[错误] OmniDesk 启动后异常退出，错误信息如下：');
-      if (fs.existsSync(logErr)) {
-        console.error(fs.readFileSync(logErr, 'utf8'));
-      }
-      process.exit(1);
-    }
-    if (await probeTcp()) {
-      console.log(`OmniDesk 启动成功 (PID: ${child.pid})`);
-      console.log(`访问地址: http://${HOST}:${PORT}`);
-      console.log(`数据文件: ${DATA_FILE}`);
-      process.exit(0);
-    }
-    await new Promise((r) => setTimeout(r, 150));
-  }
-
-  console.log(`OmniDesk 已启动 (PID: ${child.pid})，正在初始化...`);
-  process.exit(0);
-}
-
-/**
- * 跨平台开机静默自启管理（无需管理员/sudo权限，开机仅后台启动服务，绝不弹出浏览器）
- * - Windows: %APPDATA%\...\Startup\OmniDesk-AutoStart.vbs
- * - macOS:   ~/Library/LaunchAgents/com.omnidesk.server.plist (launchctl)
- * - Linux:   ~/.config/systemd/user/omnidesk.service (systemd --user)，无 systemd 时自动回退 crontab @reboot
- */
-const os = require('os');
-
-function getAutostartTarget() {
-  if (process.platform === 'win32') {
-    const appData = process.env.APPDATA || '';
-    const filePath = appData
-      ? path.join(appData, 'Microsoft', 'Windows', 'Start Menu', 'Programs', 'Startup', 'OmniDesk-AutoStart.vbs')
-      : '';
-    return { platform: 'win32', filePath, hintScript: 'autostart.bat' };
-  }
-  if (process.platform === 'darwin') {
-    const home = os.homedir();
-    const filePath = home ? path.join(home, 'Library', 'LaunchAgents', 'com.omnidesk.server.plist') : '';
-    return { platform: 'darwin', filePath, hintScript: './autostart.sh' };
-  }
-  const home = os.homedir();
-  const filePath = home ? path.join(home, '.config', 'systemd', 'user', 'omnidesk.service') : '';
-  return { platform: 'linux', filePath, hintScript: './autostart.sh' };
-}
-
-function hasSystemctlUser() {
   try {
-    execFileSync('systemctl', ['--user', '--version'], { stdio: 'ignore' });
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-function isAutostartInstalled() {
-  const t = getAutostartTarget();
-  if (t.platform === 'win32' || t.platform === 'darwin') {
-    return Boolean(t.filePath && fs.existsSync(t.filePath));
-  }
-  if (t.filePath && fs.existsSync(t.filePath)) return true;
-  // 兜底检查 Linux crontab
-  try {
-    const out = execFileSync('crontab', ['-l'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
-    return out.includes('# OmniDesk-AutoStart');
-  } catch {
-    return false;
-  }
-}
-
-function installAutostart() {
-  const t = getAutostartTarget();
-  if (!t.filePath) {
-    throw new Error('无法定位当前用户的开机启动配置目录');
-  }
-
-  if (t.platform === 'win32') {
-    const nodeExe = process.execPath.replace(/"/g, '""');
-    const serverJs = __filename.replace(/"/g, '""');
-    const workDir = ROOT_DIR.replace(/"/g, '""');
-    const vbsContent = [
-      'Set WshShell = CreateObject("WScript.Shell")',
-      `WshShell.CurrentDirectory = "${workDir}"`,
-      `WshShell.Run """${nodeExe}"" ""${serverJs}"" --daemon", 0, False`,
-      'Set WshShell = Nothing'
-    ].join('\r\n') + '\r\n';
-    fs.mkdirSync(path.dirname(t.filePath), { recursive: true });
-    fs.writeFileSync(t.filePath, vbsContent, 'utf8');
-    return t.filePath;
-  }
-
-  if (t.platform === 'darwin') {
-    const xmlEsc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-    const logOut = path.join(LOGS_DIR, 'server.log');
-    const logErr = path.join(LOGS_DIR, 'server.err.log');
-    fs.mkdirSync(LOGS_DIR, { recursive: true });
-    const plist = `<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-  <key>Label</key>
-  <string>com.omnidesk.server</string>
-  <key>ProgramArguments</key>
-  <array>
-    <string>${xmlEsc(process.execPath)}</string>
-    <string>${xmlEsc(__filename)}</string>
-  </array>
-  <key>WorkingDirectory</key>
-  <string>${xmlEsc(ROOT_DIR)}</string>
-  <key>EnvironmentVariables</key>
-  <dict>
-    <key>PORT</key>
-    <string>${xmlEsc(String(PORT))}</string>
-  </dict>
-  <key>RunAtLoad</key>
-  <true/>
-  <key>KeepAlive</key>
-  <false/>
-  <key>StandardOutPath</key>
-  <string>${xmlEsc(logOut)}</string>
-  <key>StandardErrorPath</key>
-  <string>${xmlEsc(logErr)}</string>
-</dict>
-</plist>
-`;
-    fs.mkdirSync(path.dirname(t.filePath), { recursive: true });
-    fs.writeFileSync(t.filePath, plist, 'utf8');
-    try { execFileSync('launchctl', ['unload', t.filePath], { stdio: 'ignore' }); } catch {}
-    try { execFileSync('launchctl', ['load', '-w', t.filePath], { stdio: 'ignore' }); } catch {}
-    return t.filePath;
-  }
-
-  // Linux: 优先 systemd --user，不可用时回退 crontab @reboot
-  if (hasSystemctlUser()) {
-    const unit = `[Unit]
-Description=OmniDesk Personal Workspace Server
-After=network.target
-
-[Service]
-Type=simple
-WorkingDirectory=${ROOT_DIR}
-Environment=PORT=${PORT}
-ExecStart="${process.execPath}" "${__filename}"
-Restart=on-failure
-RestartSec=3
-
-[Install]
-WantedBy=default.target
-`;
-    fs.mkdirSync(path.dirname(t.filePath), { recursive: true });
-    fs.writeFileSync(t.filePath, unit, 'utf8');
-    try { execFileSync('systemctl', ['--user', 'daemon-reload'], { stdio: 'ignore' }); } catch {}
-    try { execFileSync('systemctl', ['--user', 'enable', 'omnidesk.service'], { stdio: 'ignore' }); } catch {}
-    return t.filePath;
-  }
-
-  let curCron = '';
-  try {
-    curCron = execFileSync('crontab', ['-l'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
-  } catch {}
-  const lines = curCron.split(/\r?\n/).filter(l => l.trim() && !l.includes('# OmniDesk-AutoStart'));
-  lines.push(`@reboot cd "${ROOT_DIR}" && PORT=${PORT} "${process.execPath}" "${__filename}" --daemon >/dev/null 2>&1 # OmniDesk-AutoStart`);
-  execFileSync('crontab', ['-'], { input: lines.join('\n') + '\n', encoding: 'utf8' });
-  return 'crontab (@reboot)';
-}
-
-function uninstallAutostart() {
-  const t = getAutostartTarget();
-  let removed = false;
-
-  if (t.platform === 'win32') {
-    if (t.filePath && fs.existsSync(t.filePath)) {
-      fs.unlinkSync(t.filePath);
-      removed = true;
-    }
-    return removed;
-  }
-
-  if (t.platform === 'darwin') {
-    if (t.filePath && fs.existsSync(t.filePath)) {
-      try { execFileSync('launchctl', ['unload', '-w', t.filePath], { stdio: 'ignore' }); } catch {}
-      fs.unlinkSync(t.filePath);
-      removed = true;
-    }
-    return removed;
-  }
-
-  if (t.filePath && fs.existsSync(t.filePath)) {
-    try { execFileSync('systemctl', ['--user', 'disable', 'omnidesk.service'], { stdio: 'ignore' }); } catch {}
-    fs.unlinkSync(t.filePath);
-    try { execFileSync('systemctl', ['--user', 'daemon-reload'], { stdio: 'ignore' }); } catch {}
-    removed = true;
-  }
-  try {
-    const curCron = execFileSync('crontab', ['-l'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
-    if (curCron.includes('# OmniDesk-AutoStart')) {
-      const kept = curCron.split(/\r?\n/).filter(l => !l.includes('# OmniDesk-AutoStart')).join('\n').trim();
-      execFileSync('crontab', ['-'], { input: kept ? kept + '\n' : '', encoding: 'utf8' });
-      removed = true;
-    }
-  } catch {}
-  return removed;
-}
-
-function handleAutostartCli(action) {
-  const t = getAutostartTarget();
-
-  if (action === 'status') {
-    process.exit(isAutostartInstalled() ? 0 : 1);
-  }
-
-  if (action === 'uninstall') {
-    const removed = uninstallAutostart();
-    console.log(removed ? '[开机自启] 已成功取消 OmniDesk 开机自动启动。' : '[开机自启] 当前未注册开机自动启动。');
-    process.exit(0);
-  }
-
-  if (action === 'install') {
-    try {
-      const targetLoc = installAutostart();
-      console.log('[开机自启] 注册成功！下次开机将自动在后台静默启动服务（不弹出浏览器）。');
-      console.log(`[开机自启] 配置位置: ${targetLoc}`);
-    } catch (err) {
-      console.error(`[开机自启] 注册失败: ${err.message}`);
-      process.exit(1);
-    }
-    if (process.argv.includes('--install-autostart')) process.exit(0);
-    return;
-  }
-
-  if (action === 'prompt') {
-    if (isAutostartInstalled()) {
-      console.log(`[开机自启] 已注册（开机自动静默启动服务；如需管理或取消请运行 ${t.hintScript}）`);
-      process.exit(0);
-    }
-    if (!process.stdin.isTTY) {
-      process.exit(0);
-    }
-    const readline = require('readline');
-    const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
-    rl.question('\n是否将 OmniDesk 注册为开机自动启动（后台静默运行，不弹浏览器）？[Y/N，默认 N]: ', (ans) => {
-      rl.close();
-      if (/^y(es)?$/i.test(String(ans || '').trim())) {
-        handleAutostartCli('install');
-      }
-      process.exit(0);
-    });
-    return;
-  }
-
-  if (action === 'menu') {
-    const readline = require('readline');
-    const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
-    const showMenu = () => {
-      const installed = isAutostartInstalled();
-      console.log('\n==================================================');
-      console.log('        OmniDesk 开机自动启动管理工具');
-      console.log('==================================================');
-      console.log(`  当前状态: ${installed ? '[ 已注册开机自动启动（后台静默运行，不弹浏览器） ]' : '[ 未注册开机自动启动 ]'}`);
-      console.log('');
-      console.log('  [1] 注册开机自动启动');
-      console.log('  [2] 取消开机自动启动');
-      console.log('  [0] 退出');
-      console.log('');
-      rl.question('请输入数字并按回车 [1 / 2 / 0]: ', (ans) => {
-        const c = String(ans || '').trim();
-        if (c === '1') {
-          console.log('');
-          try {
-            const targetLoc = installAutostart();
-            console.log('[开机自启] 注册成功！下次开机将自动在后台静默启动服务（不弹出浏览器）。');
-            console.log(`[开机自启] 配置位置: ${targetLoc}`);
-          } catch (err) {
-            console.error(`[开机自启] 注册失败: ${err.message}`);
-          }
-          showMenu();
-        } else if (c === '2') {
-          console.log('');
-          const removed = uninstallAutostart();
-          console.log(removed ? '[开机自启] 已成功取消 OmniDesk 开机自动启动。' : '[开机自启] 当前未注册开机自动启动。');
-          showMenu();
-        } else if (c === '0') {
-          rl.close();
-          process.exit(0);
-        } else {
-          showMenu();
-        }
-      });
-    };
-    showMenu();
-  }
-}
-
-/**
- * CLI 辅助：询问正在运行的服务是否已有打开的工作台页面
- * - 有活跃页面：触发自动刷新，进程退出码 0（启动脚本不再重复开浏览器）
- * - 无活跃页面：进程退出码 10（启动脚本继续调用系统浏览器打开工作台）
- */
-async function handleOpenOrReloadCli() {
-  try {
-    const resp = await fetch(`http://${HOST}:${PORT}/api/ai/system/open-or-reload`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ waitMs: 1400 }),
-      signal: AbortSignal.timeout(3000)
-    });
-    const data = await resp.json().catch(() => ({}));
-    if (resp.ok && data.reloaded) {
-      console.log(`[OmniDesk] 检测到浏览器已打开工作台，已通知现有页面自动刷新，无需重复打开新标签页。`);
-      process.exit(0);
+    if (webdavAutoSyncTimer) {
+      clearTimeout(webdavAutoSyncTimer);
+      webdavAutoSyncTimer = null;
     }
   } catch (_) {}
-  process.exit(10);
+
+  try { reminderScheduler.stop?.(); } catch (_) {}
+  try { require('./src/scheduler/curator').stopHeartbeatScheduler?.(); } catch (_) {}
+  try { require('./src/email/manager').stopEmailBackgroundJobs?.(); } catch (_) {}
+  try { require('./src/workflows/engine').stopWorkflowScheduler?.(); } catch (_) {}
+  try { require('./src/core/event-bus').aiEventBus?.closeAll?.(); } catch (_) {}
+
+  try {
+    await require('./src/mcp/manager').mcpManager?.disconnectAll?.();
+  } catch (err) {
+    console.error('[OmniDesk] 断开 MCP 服务异常:', err?.message || err);
+  }
+  try {
+    await require('./src/channels/feishu').feishuChannel?.stop?.();
+  } catch (_) {}
+
+  try {
+    require('./src/core/db').closeAiDb?.();
+  } catch (err) {
+    console.error('[OmniDesk] 关闭 SQLite 异常:', err?.message || err);
+  }
+
+  await new Promise((resolve) => {
+    try {
+      server.close(() => resolve());
+    } catch (_) {
+      resolve();
+    }
+  });
+
+  writeAppLog('INFO', 'SERVER', 'OmniDesk 优雅停机完成');
+  process.exit(0);
 }
 
 if (process.argv.includes('--open-or-reload')) {
@@ -6316,9 +5899,25 @@ if (process.argv.includes('--open-or-reload')) {
     process.exit(1);
   });
 } else {
+  process.on('SIGINT', () => gracefulShutdown('SIGINT'));
+  process.on('SIGTERM', () => gracefulShutdown('SIGTERM'));
+  process.on('unhandledRejection', (reason) => {
+    const msg = reason instanceof Error ? reason.stack || reason.message : String(reason);
+    console.error('[OmniDesk UnhandledRejection]', msg);
+    writeAppLog('ERROR', 'PROCESS', `未捕获 Promise 拒绝: ${msg}`);
+  });
+  process.on('uncaughtException', (err) => {
+    const msg = err instanceof Error ? err.stack || err.message : String(err);
+    console.error('[OmniDesk UncaughtException]', msg);
+    writeAppLog('ERROR', 'PROCESS', `未捕获同步异常: ${msg}`);
+  });
+
   ensureDataFile();
   server.listen(PORT, HOST, () => {
     reminderScheduler.start(5000);
+    try {
+      require('./src/channels/feishu').feishuChannel?.start?.(aiBridge).catch(() => {});
+    } catch (_) {}
     console.log(`OmniDesk 已启动: http://${HOST}:${PORT}`);
     console.log(`本地数据文件: ${DATA_FILE}`);
     writeAppLog('INFO', 'SERVER', `OmniDesk 服务启动成功`, {

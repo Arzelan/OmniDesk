@@ -56,7 +56,8 @@ function buildAgentSystemPrompt(agent, sessionSystemPrompt = '', workspaceDir = 
   const peerBlock = Array.isArray(peerAgents) && peerAgents.length > 0
     ? `\n\n=== 可协作子助手名录（可通过 delegate_to_agent 工具委派专长子任务）===\n${peerAgents.map((p) => `- ID: \`${p.id}\` | 名称: ${p.avatar || '🤖'} ${p.name} | 专长: ${p.description || '通用协作'}`).join('\n')}\n使用原则：仅当任务明显属于某位子助手专长、或用户通过 @名称 明确指定时，再调用 \`delegate_to_agent\` 派发精炼子任务并汇总结果；普通简单问题请直接回答。`
     : '';
-  sections.push(`=== 运行环境上下文 ===\n当前本地时间：${now.toLocaleString('zh-CN')}；操作系统：Windows；你可以按需调用已授权工具来查询真实信息。${wsHint}${peerBlock}`);
+  const osName = process.platform === 'win32' ? 'Windows' : process.platform === 'darwin' ? 'macOS' : 'Linux';
+  sections.push(`=== 运行环境上下文 ===\n当前本地时间：${now.toLocaleString('zh-CN')}；操作系统：${osName}；你可以按需调用已授权工具来查询真实信息。${wsHint}${peerBlock}`);
   return sections.join('\n\n');
 }
 
@@ -275,7 +276,17 @@ async function runAgentLoop(options, ctx) {
           `tool_${fnName}_${step}`
         );
         const rawOut = execRes.output;
-        toolOutputStr = typeof rawOut === 'string' ? rawOut : JSON.stringify(rawOut);
+        let outForLlm = rawOut;
+        if (rawOut && typeof rawOut === 'object' && Array.isArray(rawOut.uiWidgets) && rawOut.uiWidgets.length > 0) {
+          traceItem.uiWidgets = rawOut.uiWidgets;
+          // 回传给 LLM 时剥离巨型 HTML，仅保留组件标题摘要以节省上下文 Token
+          const { uiWidgets, raw, ...rest } = rawOut;
+          outForLlm = {
+            ...rest,
+            renderedWidgets: uiWidgets.map((w) => ({ id: w.id, title: w.title, source: w.source }))
+          };
+        }
+        toolOutputStr = typeof outForLlm === 'string' ? outForLlm : JSON.stringify(outForLlm);
         if (toolOutputStr.length > 8000) {
           toolOutputStr = toolOutputStr.slice(0, 8000) + '\n...(工具返回过长已截断)';
         }

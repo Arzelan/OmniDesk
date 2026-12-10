@@ -157,6 +157,22 @@ class AiEventBus {
       bootId: this.bootId
     };
   }
+
+  /**
+   * 优雅停机：停止心跳定时器并关闭所有 SSE 连接
+   */
+  closeAll() {
+    if (this.heartbeatTimer) {
+      clearInterval(this.heartbeatTimer);
+      this.heartbeatTimer = null;
+    }
+    for (const client of this.clients.values()) {
+      try {
+        if (client.res && !client.res.writableEnded) client.res.end();
+      } catch (_) {}
+    }
+    this.clients.clear();
+  }
 }
 
 const aiEventBus = new AiEventBus();

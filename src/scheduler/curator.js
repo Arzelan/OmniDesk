@@ -200,7 +200,15 @@ async function runReflectionForAgent(agentId, bridge, options = {}) {
             title: pendingRems.length > 0 ? `有 ${pendingRems.length} 条待触发日程提醒` : '定期复盘问候',
             content: pendingRems.length > 0
               ? `我刚复盘了你近期的记录，目前有 ${pendingRems.length} 条待触发提醒（最近一条：${pendingRems[0]}）。需要我帮你按优先级梳理一下本周安排吗？`
-              : '我刚回顾了你近期的对话记录，一切运转井然有序！如果接下来有新的项目计划或目标，随时告诉我。'
+              : '我刚回顾了你近期的对话记录，一切运转井然有序！如果接下来有新的项目计划或目标，随时告诉我。',
+            suggestedActions: pendingRems.length > 0
+              ? [
+                  { label: '▶ 按优先级排本周计划', prompt: '好的，请帮我按优先级梳理这几条待触发提醒，给出本周执行顺序。' },
+                  { label: '✏️ 先补充我的空闲时间', prompt: '我想先告诉你我这周的空闲时段，再一起安排这些提醒。' }
+                ]
+              : [
+                  { label: '📋 梳理本周重点目标', prompt: '帮我一起梳理一下我本周最值得推进的 3 件重点事项。' }
+                ]
           }
         };
       } else {
@@ -213,7 +221,10 @@ async function runReflectionForAgent(agentId, bridge, options = {}) {
   "proactiveMessage": {
     "shouldNotify": true或false（只有在有明确价值、重要待跟进事项、临期提醒或值得主动提醒用户的关怀时才设为 true；否则必须设为 false 避免打扰）,
     "title": "简短标题（不超过20字）",
-    "content": "自然真诚、简洁具体的主动开场白（不超过180字）"
+    "content": "自然真诚、简洁具体的主动开场白（不超过180字）",
+    "suggestedActions": [
+      { "label": "简短按钮文案（不超过12字，如：拆解每月复习重点）", "prompt": "用户点击该按钮后发给你的具体执行指令" }
+    ]（2~3 条贴合本条提醒的可直接执行下一步建议；第一条应为直接落实你提议的主动作）
   }
 }`;
 
@@ -271,7 +282,8 @@ async function runReflectionForAgent(agentId, bridge, options = {}) {
             agentAvatar: agent.avatar || '✨',
             kind: 'proactive',
             title: parsed.proactiveMessage.title || '小助手主动找你沟通',
-            content: parsed.proactiveMessage.content
+            content: parsed.proactiveMessage.content,
+            suggestedActions: parsed.proactiveMessage.suggestedActions
           });
           actionsTaken.proactiveSent = true;
           actionsTaken.inboxItem = item;
@@ -313,6 +325,13 @@ function startHeartbeatScheduler(bridge) {
   if (schedulerTimer.unref) schedulerTimer.unref();
 }
 
+function stopHeartbeatScheduler() {
+  if (schedulerTimer) {
+    clearInterval(schedulerTimer);
+    schedulerTimer = null;
+  }
+}
+
 function getSchedulerStatus() {
   const settings = readAiSettings();
   const hb = settings.heartbeat || {};
@@ -335,5 +354,6 @@ module.exports = {
   writeAgentHeartbeatMd,
   runReflectionForAgent,
   startHeartbeatScheduler,
+  stopHeartbeatScheduler,
   getSchedulerStatus
 };

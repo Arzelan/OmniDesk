@@ -28,6 +28,7 @@
       <button type="button" class="ai-nav-btn" data-view="mcp" data-active="false">MCP 工具</button>
       <button type="button" class="ai-nav-btn" data-view="memory" data-active="false">记忆 Skill</button>
       <button type="button" class="ai-nav-btn" data-view="email" data-active="false">📧 邮箱</button>
+      <button type="button" class="ai-nav-btn" data-view="gateway" data-active="false">🛰️ AI 网关</button>
     </nav>
 
     <div class="ai-topbar-right">
@@ -145,7 +146,8 @@
                 <input id="chat-file-input" type="file" multiple accept="image/*,audio/*,.txt,.md,.json,.pdf" class="hidden" />
               </label>
               <button type="button" class="btn btn-outline btn-xs" id="btn-chat-stt">🎙 语音</button>
-              <span class="text-xs text-muted">输入 <code>/</code> 快捷套用提示词</span>
+              <button type="button" class="btn btn-outline btn-xs" id="btn-chat-prompts" title="快速选择常用提示词模板">✨ 提示词</button>
+              <span class="text-xs text-muted">也可输入 <code>/</code> 呼出</span>
             </div>
             <div class="row" style="gap:6px;">
               <button type="button" class="btn btn-outline btn-xs hidden" id="btn-chat-stop" style="color:var(--error); border-color:var(--error);">⏹ 停止生成</button>
@@ -155,42 +157,82 @@
         </div>
       </section>
 
-      <!-- ==================== 视图 2：提示词管理中心 ==================== -->
+      <!-- ==================== 视图 2：常用提示词 ==================== -->
       <section class="ai-view" data-view="prompts" data-active="false">
         <div class="ai-card">
           <div class="ai-card-header">
             <div>
-              <h2 class="ai-card-title">提示词管理库</h2>
-              <div class="ai-card-sub">支持 <code>{{变量}}</code> 自动识别（支持点路径语法）、版本自动快照与对话输入框 <code>/指令</code> 快捷呼出。</div>
+              <h2 class="ai-card-title">常用提示词</h2>
+              <div class="ai-card-sub">把常用的提问方式存成模板，点一下就能直接用；聊天时也可以点输入框旁的「✨ 提示词」或输入 <code>/</code> 快速呼出。</div>
             </div>
             <button type="button" class="btn btn-primary btn-xs" id="btn-new-prompt">+ 新建提示词</button>
           </div>
-          <div class="row" style="gap:8px; margin-bottom:14px;">
-            <input id="prompt-search" type="text" placeholder="搜索标题、/指令、标签或内容..." style="flex:1;" />
-            <select id="prompt-category-filter" style="width:auto;">
-              <option value="all">全部分类</option>
-            </select>
+          <div class="prompt-toolbar">
+            <div id="prompt-category-pills" class="prompt-cat-pills" role="tablist" aria-label="提示词分类"></div>
+            <input id="prompt-search" type="text" placeholder="搜索提示词名称或内容..." class="prompt-search-input" />
           </div>
 
-          <!-- 新建 / 编辑提示词面板 -->
-          <div id="prompt-editor-card" class="slot-item hidden" style="margin-bottom:14px; padding:14px;">
-            <div class="slot-item-head" style="margin-bottom:6px;">
+          <!-- 新建 / 编辑提示词面板（核心 3 项直出，高级选项默认折叠） -->
+          <div id="prompt-editor-card" class="slot-item hidden" style="margin-bottom:14px; padding:16px; gap:10px;">
+            <div class="slot-item-head" style="margin-bottom:2px;">
               <strong id="prompt-editor-title">新建提示词</strong>
               <button type="button" class="btn btn-outline btn-xs" id="btn-cancel-prompt">取消</button>
             </div>
-            <div class="form-grid-2" style="gap:8px; margin-bottom:8px;">
-              <input id="pf-title" type="text" placeholder="提示词标题 *" />
-              <input id="pf-slash" type="text" class="mono" placeholder="快捷斜杠指令（可选，如 review）" />
-              <input id="pf-category" type="text" placeholder="分类（如 开发工程 / 阅读写作）" />
-              <input id="pf-tags" type="text" placeholder="标签（逗号分隔）" />
+            <div class="form-grid-2" style="gap:10px;">
+              <div>
+                <div class="text-xs fw-600" style="margin-bottom:4px;">名称 *</div>
+                <input id="pf-title" type="text" placeholder="例如：周报整理、文章总结、代码检查" />
+              </div>
+              <div>
+                <div class="text-xs fw-600" style="margin-bottom:4px;">分类</div>
+                <input id="pf-category" type="text" placeholder="默认：通用" />
+                <div class="prompt-quick-cats" id="pf-quick-cats">
+                  <button type="button" class="prompt-mini-pill" data-pick-cat="通用">通用</button>
+                  <button type="button" class="prompt-mini-pill" data-pick-cat="阅读写作">阅读写作</button>
+                  <button type="button" class="prompt-mini-pill" data-pick-cat="效率规划">效率规划</button>
+                  <button type="button" class="prompt-mini-pill" data-pick-cat="开发工程">开发工程</button>
+                </div>
+              </div>
             </div>
-            <input id="pf-desc" type="text" placeholder="简短描述（可选）" style="margin-bottom:8px;" />
-            <textarea id="pf-content" class="ai-md-editor" style="min-height:140px;" placeholder="提示词正文，可用 {{变量名}} 占位..."></textarea>
-            <div id="pf-versions-box" class="hidden" style="margin-top:10px;">
-              <div class="text-xs fw-600 text-muted" style="margin-bottom:6px;">历史版本快照</div>
-              <div id="pf-versions-list" class="col" style="gap:6px; max-height:150px; overflow-y:auto;"></div>
+
+            <div>
+              <div class="row-between" style="margin-bottom:6px; gap:8px; flex-wrap:wrap;">
+                <span class="text-xs fw-600">提示词内容 *</span>
+                <div class="row" style="gap:5px; flex-wrap:wrap;">
+                  <span class="text-xs text-muted">需要每次填不同内容？点此插入：</span>
+                  <button type="button" class="prompt-mini-pill" data-insert-var="text">+ 文本内容</button>
+                  <button type="button" class="prompt-mini-pill" data-insert-var="goal">+ 目标</button>
+                  <button type="button" class="prompt-mini-pill" id="btn-insert-custom-var">+ 自定义填空</button>
+                </div>
+              </div>
+              <textarea id="pf-content" class="ai-md-editor" style="min-height:130px; font-family:inherit;" placeholder="直接写你想对 AI 说的话，例如：请帮我把下面这段内容提炼成 3 条核心要点：\n\n{{text}}"></textarea>
             </div>
-            <div class="row" style="justify-content:flex-end; margin-top:10px;">
+
+            <details id="pf-advanced-box" class="prompt-adv-details">
+              <summary id="pf-advanced-summary">更多设置（可选：快捷指令、说明、标签、历史版本）</summary>
+              <div class="col" style="gap:8px; margin-top:10px;">
+                <div class="form-grid-2" style="gap:8px;">
+                  <div>
+                    <div class="text-xs text-muted" style="margin-bottom:3px;">快捷指令（聊天输入 /指令 快速呼出）</div>
+                    <input id="pf-slash" type="text" class="mono" placeholder="如 sum、plan（可留空）" />
+                  </div>
+                  <div>
+                    <div class="text-xs text-muted" style="margin-bottom:3px;">标签（逗号分隔，方便搜索）</div>
+                    <input id="pf-tags" type="text" placeholder="如 总结, 周报" />
+                  </div>
+                </div>
+                <div>
+                  <div class="text-xs text-muted" style="margin-bottom:3px;">一句话用途说明</div>
+                  <input id="pf-desc" type="text" placeholder="简单说明这个提示词适合什么场景（可选）" />
+                </div>
+                <div id="pf-versions-box" class="hidden" style="margin-top:4px;">
+                  <div class="text-xs fw-600 text-muted" style="margin-bottom:6px;">历史修改记录（可一键恢复）</div>
+                  <div id="pf-versions-list" class="col" style="gap:6px; max-height:140px; overflow-y:auto;"></div>
+                </div>
+              </div>
+            </details>
+
+            <div class="row" style="justify-content:flex-end; gap:8px; margin-top:4px;">
               <button type="button" class="btn btn-primary btn-xs" id="btn-save-prompt">保存提示词</button>
             </div>
           </div>
@@ -770,6 +812,114 @@
           </aside>
         </div>
       </section>
+
+      <!-- ==================== 视图：本地个人 AI Gateway（统一路由 + 降级 + 账单 + Trace） ==================== -->
+      <section class="ai-view" data-view="gateway" data-active="false" style="padding:16px 20px; overflow:auto;">
+        <div class="row" style="justify-content:space-between; margin-bottom:14px; flex-wrap:wrap; gap:8px;">
+          <div>
+            <h2 style="margin:0; font-size:17px;">🛰️ 本地个人 AI Gateway</h2>
+            <div class="text-xs text-muted" style="margin-top:2px;">向 Cursor / Claude Code / Python SDK 暴露统一 OpenAI 兼容网关（/v1/*），支持虚拟路由、429/5xx 自动降级、Prompt Cache 省钱统计与 Trace 回放</div>
+          </div>
+          <div class="row" style="gap:8px;">
+            <select id="gw-days-select" style="font-size:12px; padding:4px 8px;">
+              <option value="1">近 24 小时</option>
+              <option value="7" selected>近 7 天</option>
+              <option value="30">近 30 天</option>
+            </select>
+            <button type="button" id="btn-gw-refresh" class="btn btn-outline btn-xs">刷新</button>
+            <button type="button" id="btn-gw-save" class="btn btn-primary btn-xs">保存配置</button>
+          </div>
+        </div>
+
+        <div id="gw-kpi-grid" style="display:grid; grid-template-columns:repeat(auto-fit, minmax(200px, 1fr)); gap:10px; margin-bottom:14px;"></div>
+
+        <div class="card" style="padding:14px; margin-bottom:14px; display:flex; flex-direction:column; gap:10px;">
+          <div class="row" style="justify-content:space-between; flex-wrap:wrap; gap:8px;">
+            <strong style="font-size:13px;">🔑 网关接入凭据与开关</strong>
+            <div class="row" style="gap:14px;">
+              <label class="row text-xs" style="gap:5px; cursor:pointer;"><input type="checkbox" id="gw-enabled" checked /> 启用本地网关 (/v1/*)</label>
+              <label class="row text-xs" style="gap:5px; cursor:pointer;"><input type="checkbox" id="gw-require-auth" checked /> 强制 Bearer API Key 鉴权</label>
+            </div>
+          </div>
+          <div class="row" style="gap:8px; flex-wrap:wrap;">
+            <div style="flex:1; min-width:220px;">
+              <div class="text-xs text-muted" style="margin-bottom:4px;">OpenAI Base URL</div>
+              <div class="row" style="gap:6px;">
+                <input id="gw-base-url" type="text" readonly style="flex:1; font-size:12px; font-family:monospace;" />
+                <button type="button" id="btn-gw-copy-url" class="btn btn-outline btn-xs">复制</button>
+              </div>
+            </div>
+            <div style="flex:1; min-width:260px;">
+              <div class="text-xs text-muted" style="margin-bottom:4px;">本地 Gateway API Key</div>
+              <div class="row" style="gap:6px;">
+                <input id="gw-api-key" type="password" readonly style="flex:1; font-size:12px; font-family:monospace;" />
+                <button type="button" id="btn-gw-toggle-key" class="btn btn-outline btn-xs">显示</button>
+                <button type="button" id="btn-gw-copy-key" class="btn btn-outline btn-xs">复制</button>
+                <button type="button" id="btn-gw-rotate-key" class="btn btn-outline btn-xs">轮换</button>
+              </div>
+            </div>
+          </div>
+          <pre id="gw-code-snippet" style="margin:0; padding:10px 12px; border-radius:8px; background:var(--bg-subtle, rgba(127,127,127,0.08)); font-size:11.5px; overflow:auto;"></pre>
+        </div>
+
+        <div style="margin-bottom:14px;">
+          <div class="row" style="justify-content:space-between; align-items:center; margin-bottom:6px; flex-wrap:wrap; gap:6px;">
+            <div class="fw-600" style="font-size:13px;">🔀 模型快捷代号与故障备胎（给外部软件用）</div>
+            <span class="text-xs text-muted">修改下拉框会自动保存生效</span>
+          </div>
+          <div class="card" style="padding:10px 12px; margin-bottom:10px; font-size:12px; line-height:1.65; background:var(--bg-subtle, rgba(99,102,241,0.06)); border-left:3px solid var(--accent, #6366f1);">
+            <strong>💡 这是干嘛的？</strong> 当你在 <strong>Cursor、Cherry Studio、沉浸式翻译、Python 脚本</strong> 等外部软件接入本网关时，不必填一长串真实模型 ID，只需把模型名填成 <code>auto</code> 或 <code>coding</code>：<br/>
+            ① <strong>统一换模型</strong>：以后想换新模型，只需在这里改一下「① 优先使用」，所有外部软件立刻同步生效；<br/>
+            ② <strong>防限流断线</strong>：万一主模型额度用完、限流 (429) 或官网故障 (5xx)，网关会自动无缝切到「② 备用模型」继续回答。
+          </div>
+          <div id="gw-alias-list" style="display:flex; flex-direction:column; gap:8px;"></div>
+        </div>
+
+        <div class="card" style="padding:14px; margin-bottom:14px;">
+          <div class="fw-600" style="font-size:13px; margin-bottom:8px;">📊 按模型用量分布</div>
+          <div id="gw-model-breakdown"></div>
+        </div>
+
+        <div class="card" style="padding:14px; margin-bottom:14px;">
+          <div class="row" style="justify-content:space-between; align-items:flex-start; margin-bottom:8px; gap:8px;">
+            <div>
+              <strong style="font-size:13px;">🧾 外部调用记录与费用明细（最近 50 条）</strong>
+              <div class="text-xs text-muted" style="margin-top:2px;">仅当外部软件（如 Cursor / 脚本）或上方「🧪 测一下」通过 <code>/v1/*</code> 调用本网关时才会记录，不会自动跑定时任务。</div>
+            </div>
+            <button type="button" id="btn-gw-clear-logs" class="btn btn-outline btn-xs">清空记录</button>
+          </div>
+          <div id="gw-logs-list"></div>
+        </div>
+
+        <div class="card" style="padding:14px; display:flex; flex-direction:column; gap:10px;">
+          <div class="row" style="justify-content:space-between; flex-wrap:wrap; gap:8px;">
+            <div>
+              <strong style="font-size:13px;">🤖 飞书机器人（长连接免公网 IP + 卡片审批）</strong>
+              <span id="feishu-status-badge" class="text-xs text-muted" style="margin-left:8px;">未连接</span>
+            </div>
+            <div class="row" style="gap:8px;">
+              <label class="row text-xs" style="gap:4px; cursor:pointer;"><input type="checkbox" id="feishu-enabled" /> 启用飞书</label>
+              <label class="row text-xs" style="gap:4px; cursor:pointer;"><input type="checkbox" id="feishu-push-approvals" checked /> 推送高危审批卡片</label>
+              <button type="button" id="btn-feishu-test" class="btn btn-outline btn-xs">发送测试消息</button>
+              <button type="button" id="btn-feishu-save" class="btn btn-primary btn-xs">保存并连接</button>
+            </div>
+          </div>
+          <div id="feishu-error-banner" class="text-xs" style="color:var(--warning, #f59e0b); display:none;"></div>
+          <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(210px, 1fr)); gap:8px;">
+            <label class="text-xs">App ID<input id="feishu-app-id" type="text" placeholder="cli_xxxxxxxx" style="margin-top:4px; width:100%; font-size:12px;" /></label>
+            <label class="text-xs">App Secret（留空则保持不变）<input id="feishu-app-secret" type="password" placeholder="已保存则无需重填" style="margin-top:4px; width:100%; font-size:12px;" /></label>
+            <label class="text-xs">默认推送目标 ID（chat_id / open_id）<input id="feishu-receive-id" type="text" placeholder="oc_xxxx 或 ou_xxxx" style="margin-top:4px; width:100%; font-size:12px;" /></label>
+            <label class="text-xs">目标 ID 类型
+              <select id="feishu-receive-type" style="margin-top:4px; width:100%; font-size:12px;">
+                <option value="chat_id">群聊 chat_id</option>
+                <option value="open_id">个人 open_id</option>
+                <option value="user_id">用户 user_id</option>
+              </select>
+            </label>
+          </div>
+          <div class="text-xs text-muted">💡 支持指令：<code>/memo 内容</code>（记随手记并推荐关联旧笔记）、<code>/search 关键词</code>（搜第二大脑）、<code>/approve &lt;ID&gt;</code>（远程审批）或直接提问 AI。</div>
+        </div>
+      </section>
     </main>
 
     <!-- 右栏：运行态检视器 -->
@@ -980,6 +1130,35 @@
         <div class="row" style="gap:8px;">
           <button type="button" class="btn btn-outline btn-xs" id="btn-ws-cancel">取消</button>
           <button type="button" class="btn btn-primary btn-xs" id="btn-ws-confirm">确认绑定此目录</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== 提示词可视化填空弹窗（替代浏览器原生 window.prompt） ==================== -->
+  <div id="ai-prompt-fill-modal" class="ai-modal-backdrop hidden">
+    <div class="ai-modal-card" style="max-width:560px; max-height:86vh; display:flex; flex-direction:column;">
+      <div class="ai-card-header" style="margin-bottom:10px; flex-shrink:0;">
+        <div style="min-width:0;">
+          <h3 class="ai-card-title" id="prompt-fill-title">填写提示词内容</h3>
+          <div class="ai-card-sub" id="prompt-fill-desc">填写下方内容即可生成完整提问（留空也可直接填入对话再修改，Ctrl+Enter 直接发送）。</div>
+        </div>
+        <button type="button" class="btn btn-outline btn-xs" id="btn-prompt-fill-close">关闭</button>
+      </div>
+      <div class="prompt-fill-target-row" style="margin-bottom:10px; flex-shrink:0;">
+        <label class="text-xs fw-600" for="prompt-fill-target-session" style="white-space:nowrap;">发送到：</label>
+        <select id="prompt-fill-target-session" style="flex:1; min-width:0; font-size:12px; padding:5px 8px;"></select>
+      </div>
+      <div id="prompt-fill-fields" class="col" style="gap:10px; overflow-y:auto; flex:1; min-height:0; padding-right:2px;"></div>
+      <details id="prompt-fill-preview-details" class="prompt-adv-details" style="margin-top:10px; flex-shrink:0;">
+        <summary>预览最终生成的提问内容</summary>
+        <pre id="prompt-fill-preview" class="prompt-preview-clean" style="margin-top:8px; max-height:130px; overflow-y:auto;"></pre>
+      </details>
+      <div class="row-between" style="margin-top:12px; flex-shrink:0; gap:8px; flex-wrap:wrap;">
+        <span class="text-xs text-muted">提示：可直接粘贴多行文本或代码</span>
+        <div class="row" style="gap:6px;">
+          <button type="button" class="btn btn-outline btn-xs" id="btn-prompt-fill-insert">填入输入框</button>
+          <button type="button" class="btn btn-primary btn-xs" id="btn-prompt-fill-send">直接发送 ↵</button>
         </div>
       </div>
     </div>

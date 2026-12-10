@@ -17,6 +17,7 @@ function getAiDb() {
   ensureAiDirs();
 
   const db = new DatabaseSync(AI_PATHS.dbFile);
+  db.exec('PRAGMA busy_timeout = 5000;');
   db.exec('PRAGMA journal_mode = WAL;');
   db.exec('PRAGMA synchronous = NORMAL;');
   db.exec('PRAGMA foreign_keys = ON;');
@@ -94,6 +95,37 @@ function getAiDb() {
       updated_at INTEGER NOT NULL
     );
     CREATE INDEX IF NOT EXISTS idx_media_jobs_status ON media_jobs(status, updated_at DESC);
+  `);
+
+  // 6. 本地个人 AI Gateway 链路追踪与 Token/费用账单表
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS gateway_logs (
+      trace_id TEXT PRIMARY KEY,
+      created_at INTEGER NOT NULL,
+      client_app TEXT DEFAULT '',
+      endpoint TEXT NOT NULL,
+      requested_model TEXT DEFAULT '',
+      resolved_model_id TEXT DEFAULT '',
+      resolved_model_name TEXT DEFAULT '',
+      provider_name TEXT DEFAULT '',
+      route_rule TEXT DEFAULT '',
+      fallback_count INTEGER NOT NULL DEFAULT 0,
+      stream INTEGER NOT NULL DEFAULT 0,
+      status_code INTEGER NOT NULL DEFAULT 200,
+      ttft_ms INTEGER DEFAULT 0,
+      duration_ms INTEGER DEFAULT 0,
+      prompt_tokens INTEGER NOT NULL DEFAULT 0,
+      completion_tokens INTEGER NOT NULL DEFAULT 0,
+      cached_tokens INTEGER NOT NULL DEFAULT 0,
+      total_tokens INTEGER NOT NULL DEFAULT 0,
+      estimated_cost_usd REAL NOT NULL DEFAULT 0,
+      saved_cost_usd REAL NOT NULL DEFAULT 0,
+      error_text TEXT DEFAULT '',
+      request_preview TEXT DEFAULT '',
+      response_preview TEXT DEFAULT ''
+    );
+    CREATE INDEX IF NOT EXISTS idx_gw_logs_created ON gateway_logs(created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_gw_logs_model ON gateway_logs(resolved_model_id);
   `);
 
   // 5. 跨会话记忆检索元数据与 FTS5 全文索引表
@@ -360,12 +392,179 @@ function getDbStatus() {
   };
 }
 
+/**
+ * 优雅关闭 SQLite 连接并在关闭前执行 WAL checkpoint，防止进程退出留下脏 WAL
+ */
+function closeAiDb() {
+  if (!dbInstance) return;
+  try {
+    dbInstance.exec('PRAGMA wal_checkpoint(PASSIVE);');
+  } catch (_) {}
+  try {
+    dbInstance.close();
+  } catch (_) {}
+  dbInstance = null;
+}
+
+/**
+ * 写入一条本地 AI Gateway 请求账单与 Trace 轨迹记录
+ */
+function insertGatewayLog(entry = {}) {
+  const db = getAiDb();
+  const stmt = db.prepare(`
+    INSERT INTO gateway_logs (
+      trace_id, created_at, client_app, endpoint, requested_model,
+      resolved_model_id, resolved_model_name, provider_name, route_rule, fallback_count,
+      stream, status_code, ttft_ms, duration_ms,
+      prompt_tokens, completion_tokens, cached_tokens, total_tokens,
+      estimated_cost_usd, saved_cost_usd, error_text, request_preview, response_preview
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `);
+  stmt.run(
+    String(entry.traceId || ''),
+    Number(entry.createdAt || Date.now()),
+    String(entry.clientApp || '').slice(0, 120),
+    String(entry.endpoint || '/v1/chat/completions'),
+    String(entry.requestedModel || ''),
+    String(entry.resolvedModelId || ''),
+    String(entry.resolvedModelName || ''),
+    String(entry.providerName || ''),
+    String(entry.routeRule || ''),
+    Number(entry.fallbackCount || 0),
+    entry.stream ? 1 : 0,
+    Number(entry.statusCode || 200),
+    Number(entry.ttftMs || 0),
+    Number(entry.durationMs || 0),
+    Number(entry.promptTokens || 0),
+    Number(entry.completionTokens || 0),
+    Number(entry.cachedTokens || 0),
+    Number(entry.totalTokens || 0),
+    Number(entry.estimatedCostUsd || 0),
+    Number(entry.savedCostUsd || 0),
+    String(entry.errorText || '').slice(0, 1000),
+    String(entry.requestPreview || '').slice(0, 2000),
+    String(entry.responsePreview || '').slice(0, 2000)
+  );
+}
+
+/**
+ * 查询最近的 Gateway Trace 流水
+ */
+function listGatewayLogs({ limit = 50, model = '', status = '' } = {}) {
+  const db = getAiDb();
+  const safeLimit = Math.max(1, Math.min(200, Number(limit) || 50));
+  const where = [];
+  const params = [];
+  if (model) {
+    where.push('(requested_model LIKE ? OR resolved_model_name LIKE ? OR resolved_model_id = ?)');
+    params.push(`%${model}%`, `%${model}%`, model);
+  }
+  if (status === 'ok') {
+    where.push('status_code >= 200 AND status_code < 400');
+  } else if (status === 'error') {
+    where.push('status_code >= 400');
+  }
+  const sql = `SELECT * FROM gateway_logs ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY created_at DESC LIMIT ?`;
+  params.push(safeLimit);
+  return db.prepare(sql).all(...params);
+}
+
+/**
+ * 聚合统计最近 N 天的 Gateway 用量、Prompt Cache 命中、费用与模型分布
+ */
+function getGatewayStats(days = 7) {
+  const db = getAiDb();
+  const safeDays = Math.max(1, Math.min(90, Number(days) || 7));
+  const since = Date.now() - safeDays * 86400 * 1000;
+
+  const summary = db.prepare(`
+    SELECT
+      COUNT(*) AS totalRequests,
+      SUM(CASE WHEN status_code >= 200 AND status_code < 400 THEN 1 ELSE 0 END) AS successRequests,
+      SUM(CASE WHEN fallback_count > 0 THEN 1 ELSE 0 END) AS fallbackRequests,
+      COALESCE(SUM(prompt_tokens), 0) AS promptTokens,
+      COALESCE(SUM(completion_tokens), 0) AS completionTokens,
+      COALESCE(SUM(cached_tokens), 0) AS cachedTokens,
+      COALESCE(SUM(total_tokens), 0) AS totalTokens,
+      COALESCE(SUM(estimated_cost_usd), 0) AS totalCostUsd,
+      COALESCE(SUM(saved_cost_usd), 0) AS totalSavedUsd,
+      COALESCE(AVG(CASE WHEN ttft_ms > 0 THEN ttft_ms END), 0) AS avgTtftMs,
+      COALESCE(AVG(CASE WHEN duration_ms > 0 THEN duration_ms END), 0) AS avgDurationMs
+    FROM gateway_logs
+    WHERE created_at >= ?
+  `).get(since) || {};
+
+  const byModel = db.prepare(`
+    SELECT
+      COALESCE(NULLIF(resolved_model_name, ''), requested_model, 'unknown') AS modelName,
+      COUNT(*) AS requests,
+      COALESCE(SUM(total_tokens), 0) AS totalTokens,
+      COALESCE(SUM(cached_tokens), 0) AS cachedTokens,
+      COALESCE(SUM(estimated_cost_usd), 0) AS costUsd,
+      COALESCE(AVG(CASE WHEN ttft_ms > 0 THEN ttft_ms END), 0) AS avgTtftMs
+    FROM gateway_logs
+    WHERE created_at >= ?
+    GROUP BY modelName
+    ORDER BY totalTokens DESC
+    LIMIT 12
+  `).all(since);
+
+  const rawRows = db.prepare(`
+    SELECT created_at, total_tokens, cached_tokens, estimated_cost_usd, status_code
+    FROM gateway_logs
+    WHERE created_at >= ?
+    ORDER BY created_at ASC
+  `).all(since);
+
+  const dayMap = new Map();
+  for (const r of rawRows) {
+    const d = new Date(Number(r.created_at || 0));
+    const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+    const cur = dayMap.get(key) || { date: key, requests: 0, errors: 0, totalTokens: 0, cachedTokens: 0, costUsd: 0 };
+    cur.requests += 1;
+    if (Number(r.status_code) >= 400) cur.errors += 1;
+    cur.totalTokens += Number(r.total_tokens || 0);
+    cur.cachedTokens += Number(r.cached_tokens || 0);
+    cur.costUsd += Number(r.estimated_cost_usd || 0);
+    dayMap.set(key, cur);
+  }
+
+  return {
+    days: safeDays,
+    summary: {
+      totalRequests: Number(summary.totalRequests || 0),
+      successRequests: Number(summary.successRequests || 0),
+      fallbackRequests: Number(summary.fallbackRequests || 0),
+      promptTokens: Number(summary.promptTokens || 0),
+      completionTokens: Number(summary.completionTokens || 0),
+      cachedTokens: Number(summary.cachedTokens || 0),
+      totalTokens: Number(summary.totalTokens || 0),
+      totalCostUsd: Number(Number(summary.totalCostUsd || 0).toFixed(6)),
+      totalSavedUsd: Number(Number(summary.totalSavedUsd || 0).toFixed(6)),
+      avgTtftMs: Math.round(Number(summary.avgTtftMs || 0)),
+      avgDurationMs: Math.round(Number(summary.avgDurationMs || 0))
+    },
+    byModel,
+    daily: Array.from(dayMap.values())
+  };
+}
+
+function clearGatewayLogs() {
+  const db = getAiDb();
+  db.prepare('DELETE FROM gateway_logs').run();
+}
+
 module.exports = {
   getAiDb,
+  closeAiDb,
   getDbStatus,
   upsertRun,
   upsertRunStep,
   listRecentRuns,
   listWorkflowRuns,
-  getRunDetailWithSteps
+  getRunDetailWithSteps,
+  insertGatewayLog,
+  listGatewayLogs,
+  getGatewayStats,
+  clearGatewayLogs
 };

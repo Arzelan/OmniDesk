@@ -9,9 +9,11 @@
   },
   "scripts": {
     "start": "node server.js",
-    "daemon": "node server.js --daemon"
+    "daemon": "node server.js --daemon",
+    "test": "node --test tests/*.test.js tests/*.test.mjs"
   },
   "dependencies": {
+    "@larksuiteoapi/node-sdk": "^1.77.0",
     "@modelcontextprotocol/sdk": "^1.32.2",
     "imapflow": "^2.12.2",
     "mailparser": "^3.15.2",

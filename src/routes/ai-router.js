@@ -16,6 +16,7 @@ const { execFile } = require('child_process');
 const { AI_PATHS, ensureAiDirs } = require('../core/paths');
 const { aiEventBus } = require('../core/event-bus');
 const { getDbStatus, listRecentRuns, listWorkflowRuns, getRunDetailWithSteps } = require('../core/db');
+const { createExtendedAiSubRouter } = require('./gateway-brain-channels');
 const { MODEL_SLOT_DEFS, readAiSettings, writeAiSettings, resolveModelSlot } = require('../core/ai-settings');
 const { RunContext, nodeTypeRegistry } = require('../core/runnable');
 const { saveAssetFromBase64, serveAssetStream, listMediaJobs } = require('../core/assets');
@@ -51,6 +52,12 @@ function createAiRouter(bridge) {
   emailManager.startEmailBackgroundJobs(bridge);
   workflowStore.ensureStarterWorkflows();
   workflowEngine.startWorkflowScheduler(bridge);
+
+  const handleExtendedAiRoute = createExtendedAiSubRouter({
+    sendJson: bridge.sendJson,
+    readJsonBody: bridge.readJsonBody,
+    bridge
+  });
 
   return async function handleAiRoute(req, res, pathname, urlObj) {
     if (!pathname.startsWith('/api/ai')) return false;
@@ -425,16 +432,34 @@ function createAiRouter(bridge) {
       const item = notifier.listInbox().find((x) => x.id === id);
       if (!item) return sendJson(res, 404, { error: '收件箱消息不存在' }), true;
       notifier.markInboxRead(id);
-      const sess = sessionStore.createSession({
-        title: item.title || '小助手主动沟通',
-        agentId: item.agentId || 'default'
-      });
-      sessionStore.appendMessage(sess.id, {
-        role: 'assistant',
-        content: `**${item.title}**\n\n${item.content}`,
-        modelName: `${item.agentAvatar || '✨'} ${item.agentName} · 主动发起`
-      });
-      return sendJson(res, 200, { ok: true, session: sess }), true;
+
+      const actions = Array.isArray(item.suggestedActions) && item.suggestedActions.length
+        ? item.suggestedActions
+        : notifier.buildFallbackSuggestedActions(item);
+      const autoPrompt = actions[0]?.prompt || `好的，请直接按照你刚才关于「${item.title || '这件事'}」的建议继续帮我处理。`;
+
+      // 幂等复用：如果该收件箱条目已绑定有效会话，直接复用，避免重复创建空白会话
+      let sess = item.sessionId ? sessionStore.getSessionMeta(item.sessionId) : null;
+      let reused = Boolean(sess);
+      if (!sess) {
+        sess = sessionStore.createSession({
+          title: item.title || '小助手主动沟通',
+          agentId: item.agentId || 'default'
+        });
+        sessionStore.appendMessage(sess.id, {
+          role: 'assistant',
+          content: `**${item.title}**\n\n${item.content}`,
+          modelName: `${item.agentAvatar || '✨'} ${item.agentName} · 主动发起`,
+          meta: {
+            proactive: true,
+            inboxId: item.id,
+            suggestedActions: actions
+          }
+        });
+        notifier.bindInboxSession(item.id, sess.id);
+        reused = false;
+      }
+      return sendJson(res, 200, { ok: true, session: sess, reused, autoPrompt, suggestedActions: actions }), true;
     }
 
     const inboxReadMatch = pathname.match(/^\/api\/ai\/inbox\/([^/]+)\/read$/);
@@ -770,6 +795,9 @@ function createAiRouter(bridge) {
           return sendJson(res, 200, { ok: true, current: '', parent: '', dirs: drives }), true;
         }
         const resolved = path.resolve(dir);
+        if (workspace.isForbiddenPath(resolved)) {
+          return sendJson(res, 403, { error: `安全策略禁止浏览受保护目录: ${resolved}` }), true;
+        }
         if (!fs.existsSync(resolved) || !fs.statSync(resolved).isDirectory()) {
           return sendJson(res, 400, { error: `目录不存在: ${resolved}` }), true;
         }
@@ -779,7 +807,9 @@ function createAiRouter(bridge) {
         for (const ent of entries) {
           if (!ent.isDirectory()) continue;
           if (ent.name.startsWith('$') || ent.name === 'System Volume Information') continue;
-          dirs.push({ name: ent.name, path: path.join(resolved, ent.name) });
+          const childPath = path.join(resolved, ent.name);
+          if (workspace.isForbiddenPath(childPath)) continue;
+          dirs.push({ name: ent.name, path: childPath });
         }
         dirs.sort((a, b) => a.name.localeCompare(b.name));
         return sendJson(res, 200, { ok: true, current: resolved, parent, dirs: dirs.slice(0, 200) }), true;
@@ -1258,6 +1288,23 @@ function createAiRouter(bridge) {
       return true;
     }
 
+    const sessMsgDelMatch = pathname.match(/^\/api\/ai\/sessions\/([^/]+)\/messages\/([^/]+)$/);
+    if (req.method === 'DELETE' && sessMsgDelMatch) {
+      try {
+        const sessionId = decodeURIComponent(sessMsgDelMatch[1]);
+        const nodeId = decodeURIComponent(sessMsgDelMatch[2]);
+        const activeSnap = activeRunManager.getActiveRunBySession(sessionId);
+        if (activeSnap && activeSnap.status === 'running') {
+          return sendJson(res, 409, { error: '当前会话正在生成中，请先停止生成再删除消息' }), true;
+        }
+        const result = sessionStore.deleteMessageSubtree(sessionId, nodeId);
+        bridge.writeAppLog('INFO', 'AI_SESSION', `删除会话消息子树 (${result.deletedCount} 条)`, { sessionId, nodeId });
+        return sendJson(res, 200, { ok: true, deletedCount: result.deletedCount, ...result.detail }), true;
+      } catch (err) {
+        return sendJson(res, 400, { error: err.message }), true;
+      }
+    }
+
     const sessBranchMatch = pathname.match(/^\/api\/ai\/sessions\/([^/]+)\/branch$/);
     if (req.method === 'POST' && sessBranchMatch) {
       const sessionId = decodeURIComponent(sessBranchMatch[1]);
@@ -1433,6 +1480,10 @@ function createAiRouter(bridge) {
         return sendJson(res, 200, { ok: true }), true;
       }
     }
+
+    // 3.0 领域子路由委托（本地 AI Gateway / 个人第二大脑 / 飞书 IM 网关）
+    const extHandled = await handleExtendedAiRoute(req, res, pathname, urlObj);
+    if (extHandled) return true;
 
     // 未匹配的 /api/ai/* 路径返回 false，交回 1.0 server.js 继续处理既有路由
     return false;

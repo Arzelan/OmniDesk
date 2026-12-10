@@ -11,6 +11,9 @@ const { aiEventBus } = require('./event-bus');
 // 只读安全命令白名单正则（自动放行，不打扰用户）
 const SAFE_READONLY_CMD_RE = /^(git\s+(status|diff|log|branch|show|rev-parse)|node\s+-v|npm\s+-v|python\s+--version|dir\b|ls\b|pwd\b|echo\b|Get-ChildItem\b|Get-Location\b)/i;
 
+// 禁止在只读免审批命令中出现的危险参数（防 git 写文件/执行外部程序/跨目录探查）
+const UNSAFE_READONLY_ARG_RE = /(?:^|\s)(-c\b|--output(?:=|\s|$)|--exec-path\b|--git-dir\b|--work-tree\b|--no-index\b|-o\b|--ext-diff\b|--textconv\b)|(?:^|[\s"'])(?:\.\.[\\/]|[a-zA-Z]:[\\/]|\\\\|\/etc\/|\/root\/|~\/)/i;
+
 // 高危命令特征（强制标记高风险，绝不自动放行）
 const HIGH_RISK_CMD_RE = /(\brm\s+-rf\b|\bdel\s+\/[sqf]|\brmdir\s+\/s|\bformat\b|\bRemove-Item\b.*-Recurse|\bshutdown\b|\breg\s+delete\b|\bcurl\b.*\|\s*(sh|bash|pwsh|iex)|\biwr\b.*\|\s*iex)/i;
 
@@ -23,7 +26,10 @@ class ApprovalGateway {
   isSafeReadonlyCommand(command) {
     const cmd = String(command || '').trim();
     if (!cmd) return false;
-    if (/[;&|`$<>]/.test(cmd)) return false; // 含管道/链式命令/重定向一律视为非只读，走审批
+    // 拦截换行符、NUL/控制字符、管道/链式命令/重定向/子壳/Windows 环境变量与转义符
+    if (/[\r\n\0]/.test(cmd)) return false;
+    if (/[;&|`$<>%^()]/.test(cmd)) return false;
+    if (UNSAFE_READONLY_ARG_RE.test(cmd)) return false;
     return SAFE_READONLY_CMD_RE.test(cmd);
   }
 
@@ -99,7 +105,24 @@ class ApprovalGateway {
         runId: payload.runId,
         sessionId: payload.sessionId
       });
+      // 若用户已配置飞书机器人，同步推送交互式审批卡片到手机端
+      try {
+        const { feishuChannel } = require('../channels/feishu');
+        feishuChannel.pushApprovalCard(payload).catch(() => {});
+      } catch (_) {}
     });
+  }
+
+  /**
+   * 远程渠道（如飞书卡片按钮 / 指令）提交审批决策的统一便捷入口
+   */
+  resolveApproval(approvalId, { approved = false, reason = '' } = {}) {
+    try {
+      const res = this.decide(approvalId, approved ? 'approve' : 'reject', reason);
+      return Boolean(res);
+    } catch (_) {
+      return false;
+    }
   }
 
   /**

@@ -504,12 +504,12 @@
       try { host = new URL(bm.url).hostname; } catch (_) {}
       const initial = (bm.name || host || '?').trim().slice(0, 1).toUpperCase();
       const colorCls = `dopamine-tag-${getBookmarkColorIdx(bm.name || bm.url)}`;
-      const faviconUrl = host ? `https://www.google.com/s2/favicons?sz=64&domain=${encodeURIComponent(host)}` : '';
+      const faviconUrl = host ? `/api/favicon?domain=${encodeURIComponent(host)}` : '';
       return `
         <div class="home-bm-card" data-bm-id="${escapeHtml(bm.id)}">
           <a class="home-bm-link" href="${escapeHtml(bm.url)}" target="_blank" rel="noopener noreferrer" title="${escapeHtml(bm.desc || bm.url)}">
             <span class="home-bm-icon ${colorCls}">
-              ${faviconUrl ? `<img src="${escapeHtml(faviconUrl)}" alt="" onerror="this.remove()" />` : ''}
+              ${faviconUrl ? `<img src="${escapeHtml(faviconUrl)}" alt="" decoding="async" onerror="this.remove()" />` : ''}
               <span class="home-bm-fallback">${escapeHtml(initial)}</span>
             </span>
             <div class="home-bm-info">

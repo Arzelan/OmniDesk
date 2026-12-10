@@ -219,6 +219,26 @@ function indexSessionMessage({ sessionId, agentId = 'default', sessionTitle = ''
 }
 
 /**
+ * 精准清理指定会话中被删除的消息节点对应的 FTS5 与 memory_docs 索引（避免重算其余消息向量）
+ */
+function removeSessionMessageDocs(sessionId, nodeIds = []) {
+  if (!sessionId || !Array.isArray(nodeIds) || !nodeIds.length) return 0;
+  const db = getAiDb();
+  const delFts = db.prepare('DELETE FROM memory_fts WHERE doc_id = ?');
+  const delDoc = db.prepare('DELETE FROM memory_docs WHERE doc_id = ?');
+  let removed = 0;
+  for (const nid of nodeIds) {
+    const cleanId = String(nid || '').trim();
+    if (!cleanId) continue;
+    const docId = `sessmsg:${sessionId}:${cleanId}`;
+    try { delFts.run(docId); } catch (_) {}
+    const info = delDoc.run(docId);
+    if (info && info.changes > 0) removed += info.changes;
+  }
+  return removed;
+}
+
+/**
  * 删除会话时级联清理其所有检索索引与向量
  */
 function removeSessionMemoryDocs(sessionId) {
@@ -1107,6 +1127,7 @@ nodeTypeRegistry.register({
 module.exports = {
   indexMemoryDoc,
   indexSessionMessage,
+  removeSessionMessageDocs,
   removeSessionMemoryDocs,
   searchSessionIdsByContent,
   searchMemory,

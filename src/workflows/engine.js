@@ -7,6 +7,7 @@
  */
 
 const { RunContext, nodeTypeRegistry, renderTemplate, getByPath } = require('../core/runnable');
+const { assertSafeExternalUrl } = require('../core/security');
 const { resolveModelSlot } = require('../core/ai-settings');
 const { getRunDetailWithSteps } = require('../core/db');
 const agentStore = require('../agent/store');
@@ -342,6 +343,10 @@ async function executeStepList(steps, ctx, workflow, runtimeMeta) {
         if (!/^https?:\/\//i.test(url)) {
           throw new Error(`步骤「${step.name}」的 HTTP URL 无效（需以 http:// 或 https:// 开头）`);
         }
+        await assertSafeExternalUrl(url, {
+          allowPrivateNetwork: false,
+          selfPort: Number(process.env.PORT || 3456)
+        });
         const method = String(step.config?.method || 'GET').toUpperCase();
         const headers = renderValue(step.config?.headers || {}, scope);
         const rawBody = step.config?.body;
@@ -689,6 +694,17 @@ function startWorkflowScheduler(bridge) {
   if (typeof schedulerTimer.unref === 'function') schedulerTimer.unref();
 }
 
+function stopWorkflowScheduler() {
+  if (schedulerTimer) {
+    clearInterval(schedulerTimer);
+    schedulerTimer = null;
+  }
+  for (const ctrl of activeWorkflowRuns.values()) {
+    try { ctrl.abort(); } catch (_) {}
+  }
+  activeWorkflowRuns.clear();
+}
+
 /* ==================== AI 自然语言生成 / 改写工作流 ==================== */
 
 function extractJsonObject(raw) {
@@ -889,6 +905,7 @@ module.exports = {
   executeWorkflow,
   abortWorkflowRun,
   startWorkflowScheduler,
+  stopWorkflowScheduler,
   matchCron,
   generateWorkflowByAi
 };

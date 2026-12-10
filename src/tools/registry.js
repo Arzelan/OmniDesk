@@ -9,6 +9,7 @@
 const crypto = require('crypto');
 const { exec } = require('child_process');
 const { AI_PATHS, ensureAiDirs, readJsonSafe, writeJsonAtomic } = require('../core/paths');
+const { assertSafeExternalUrl } = require('../core/security');
 const { renderTemplate, nodeTypeRegistry } = require('../core/runnable');
 const { mcpManager } = require('../mcp/manager');
 const { approvalGateway } = require('../core/approval');
@@ -418,6 +419,71 @@ function createBuiltinTools(bridge) {
         if (!dec.approved) return { rejected: true, message: dec.reason || '用户取消发送邮件' };
         return emailManager.sendEmail(args, bridge);
       }
+    },
+    {
+      name: 'render_interactive_widget',
+      source: 'builtin',
+      category: '交互界面',
+      permissionLevel: 'L0',
+      description: '在对话流中渲染一个严格沙盒隔离的交互式 HTML/SVG/CSS/JS 微组件（适用于数据可视化图表、对比看板、待办勾选卡片、计算器、交互流程图等 Generative UI 场景）',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          title: { type: 'string', description: '卡片标题' },
+          description: { type: 'string', description: '一句话说明' },
+          html: { type: 'string', description: '完整的独立 HTML/CSS/SVG/JS 片段（无需写 <html>/<head>，宿主会自动注入深浅主题变量与自适应高度）' },
+          height: { type: 'number', description: '初始高度像素（120-900），默认 340' }
+        },
+        required: ['title', 'html']
+      },
+      async execute(args = {}) {
+        const title = String(args.title || '交互式微组件').trim().slice(0, 80);
+        const description = String(args.description || '').trim().slice(0, 200);
+        const html = String(args.html || '').trim();
+        if (!html) throw new Error('html 内容不能为空');
+        if (Buffer.byteLength(html, 'utf8') > 200 * 1024) {
+          throw new Error('交互微组件 HTML 大小不能超过 200KB');
+        }
+        const height = Math.max(120, Math.min(900, Number(args.height) || 340));
+        const widget = {
+          id: 'ui-' + Date.now().toString(36) + '-' + crypto.randomBytes(3).toString('hex'),
+          title,
+          description,
+          html,
+          height,
+          source: 'generative_ui'
+        };
+        return {
+          ok: true,
+          summary: `已在对话中渲染交互组件「${title}」`,
+          uiWidgets: [widget]
+        };
+      }
+    },
+    {
+      name: 'brain_search',
+      source: 'builtin',
+      category: '第二大脑',
+      permissionLevel: 'L0',
+      description: '全站检索个人第二大脑（统一搜索随手记、网页剪藏、长期记忆与历史会话），并支持按主题查找关联笔记',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          query: { type: 'string', description: '检索关键词或问题' },
+          limit: { type: 'number', description: '返回条数上限（默认 8）' }
+        },
+        required: ['query']
+      },
+      async execute(args = {}) {
+        const secondBrain = require('../knowledge/brain');
+        secondBrain.syncKnowledgeIndex();
+        const items = secondBrain.searchSecondBrain(args.query || '', { limit: Number(args.limit) || 8 });
+        return {
+          ok: true,
+          count: items.length,
+          items
+        };
+      }
     }
   ];
 }
@@ -523,12 +589,31 @@ function deleteCustomTool(id) {
   return true;
 }
 
-async function executeCustomTool(tool, args = {}) {
+/**
+ * 校验并清洗传入脚本模板的参数，防止 shell 元字符/换行注入
+ */
+function assertSafeScriptArgs(args = {}) {
+  const safe = {};
+  for (const [k, v] of Object.entries(args || {})) {
+    const str = v === undefined || v === null ? '' : String(v);
+    if (/[\r\n\0]/.test(str) || /[;&|`$<>%^]/.test(str)) {
+      throw new Error(`参数 [${k}] 包含高危 Shell 元字符或换行符，已拒绝执行`);
+    }
+    safe[k] = str;
+  }
+  return safe;
+}
+
+async function executeCustomTool(tool, args = {}, execCtx = {}) {
   if (tool.kind === 'http') {
     const targetUrl = renderTemplate(tool.urlTemplate, args);
     if (!targetUrl || !/^https?:\/\//i.test(targetUrl)) {
       throw new Error(`无效的 HTTP 工具地址: ${targetUrl}`);
     }
+    await assertSafeExternalUrl(targetUrl, {
+      allowPrivateNetwork: false,
+      selfPort: Number(process.env.PORT || 3456)
+    });
     const method = tool.method || 'GET';
     const headers = {};
     for (const [k, v] of Object.entries(tool.headers || {})) {
@@ -556,9 +641,32 @@ async function executeCustomTool(tool, args = {}) {
     }
   }
 
-  // Script 工具执行
-  const cmd = renderTemplate(tool.commandTemplate, args);
+  // Script 工具执行：先校验参数防命令注入，再接入人工审批网关
+  const safeArgs = assertSafeScriptArgs(args);
+  const cmd = renderTemplate(tool.commandTemplate, safeArgs);
   if (!cmd) throw new Error('脚本命令为空');
+
+  const safeReadonly = approvalGateway.isSafeReadonlyCommand(cmd);
+  const highRisk = approvalGateway.isHighRiskCommand(cmd);
+  if (!safeReadonly) {
+    const decision = await approvalGateway.requestApproval(
+      {
+        toolName: tool.name || 'custom_script',
+        level: 'L2',
+        highRisk,
+        title: highRisk ? `⚠ 高危自定义脚本审批: ${tool.name}` : `执行自定义脚本工具: ${tool.name}`,
+        summary: '自定义脚本将在本机 Shell 中执行，请确认命令内容后再放行',
+        command: cmd,
+        sessionId: execCtx.sessionId || '',
+        runId: execCtx.runId || ''
+      },
+      { signal: execCtx.abortSignal, onEmit: execCtx.onApprovalEmit }
+    );
+    if (!decision.approved) {
+      return { rejected: true, message: decision.reason || '用户拒绝执行自定义脚本' };
+    }
+  }
+
   return new Promise((resolve, reject) => {
     exec(cmd, { timeout: tool.timeoutMs || 15000, maxBuffer: 2 * 1024 * 1024 }, (err, stdout, stderr) => {
       if (err && err.killed) {
@@ -795,7 +903,7 @@ async function executeToolByName(toolName, args, bridge, execCtx = {}) {
   const custom = listCustomTools().find((c) => c.name === toolName);
   if (custom) {
     if (custom.enabled === false) throw new Error(`工具 [${toolName}] 已被禁用`);
-    return executeCustomTool(custom, args || {});
+    return executeCustomTool(custom, args || {}, execCtx);
   }
 
   const mcpTools = mcpManager.getActiveMcpTools(null);
@@ -878,6 +986,7 @@ module.exports = {
   createCustomTool,
   updateCustomTool,
   deleteCustomTool,
+  assertSafeScriptArgs,
   listAllTools,
   toOpenAiTools,
   executeToolByName

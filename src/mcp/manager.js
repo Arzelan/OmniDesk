@@ -8,6 +8,51 @@
 const crypto = require('crypto');
 const { AI_PATHS, ensureAiDirs, readJsonSafe, writeJsonAtomic } = require('../core/paths');
 
+/**
+ * 从标准 MCP Apps (ext-apps / mcp-ui) 工具返回值中提取可沙盒渲染的交互式 HTML 微组件
+ */
+function extractUiWidgetsFromMcpResult(result, serverName = '', toolName = '') {
+  const widgets = [];
+  const items = Array.isArray(result?.content) ? result.content : [];
+  for (let i = 0; i < items.length; i++) {
+    const c = items[i];
+    if (!c || typeof c !== 'object') continue;
+    let html = '';
+    let title = '';
+    let height = 340;
+
+    if (c.type === 'resource' && c.resource && typeof c.resource === 'object') {
+      const mime = String(c.resource.mimeType || '').toLowerCase();
+      if (mime.includes('text/html') || mime === 'application/vnd.omnidesk.ui+html') {
+        if (typeof c.resource.text === 'string' && c.resource.text.trim()) {
+          html = c.resource.text;
+        } else if (typeof c.resource.blob === 'string' && c.resource.blob.trim()) {
+          try {
+            html = Buffer.from(c.resource.blob, 'base64').toString('utf8');
+          } catch (_) {}
+        }
+        title = String(c.resource.title || c.resource.uri || `${serverName}:${toolName}`).trim();
+      }
+    } else if (c.type === 'ui' && typeof c.html === 'string' && c.html.trim()) {
+      html = c.html;
+      title = String(c.title || `${serverName}:${toolName}`).trim();
+      if (Number(c.height)) height = Number(c.height);
+    }
+
+    if (html && Buffer.byteLength(html, 'utf8') <= 200 * 1024) {
+      widgets.push({
+        id: `mcp-ui-${Date.now().toString(36)}-${i}-${crypto.randomBytes(2).toString('hex')}`,
+        title: title || `MCP App (${toolName})`,
+        description: `来自 MCP 服务 ${serverName || 'unknown'}`,
+        html,
+        height: Math.max(120, Math.min(900, Number(height) || 340)),
+        source: 'mcp_app'
+      });
+    }
+  }
+  return widgets;
+}
+
 class McpManager {
   constructor() {
     /** @type {Map<string, { client: any, transport: any, status: string, tools: any[], error: string, connectedAt: number }>} */
@@ -228,6 +273,14 @@ class McpManager {
   }
 
   /**
+   * 优雅停机：断开所有已连接的 MCP 客户端并关闭 stdio 子进程，防止僵尸进程残留
+   */
+  async disconnectAll() {
+    const ids = Array.from(this.runtime.keys());
+    await Promise.allSettled(ids.map((id) => this.disconnectServer(id)));
+  }
+
+  /**
    * 获取所有已连接且启用的 MCP 工具列表（供统一工具总线装配）
    */
   getActiveMcpTools(allowedServerIds = null) {
@@ -268,12 +321,17 @@ class McpManager {
       name: toolName,
       arguments: args && typeof args === 'object' ? args : {}
     });
+    const uiWidgets = extractUiWidgetsFromMcpResult(result, rt.config?.name || serverId, toolName);
     const textParts = Array.isArray(result?.content)
-      ? result.content.map((c) => (c.type === 'text' ? c.text : JSON.stringify(c))).join('\n')
+      ? result.content
+          .filter((c) => !(c?.type === 'resource' && String(c?.resource?.mimeType || '').toLowerCase().includes('text/html')))
+          .map((c) => (c.type === 'text' ? c.text : JSON.stringify(c)))
+          .join('\n')
       : JSON.stringify(result);
     return {
       isError: Boolean(result?.isError),
-      text: textParts,
+      text: textParts || (uiWidgets.length ? `已返回 ${uiWidgets.length} 个交互式 MCP App 组件` : ''),
+      uiWidgets,
       raw: result
     };
   }
@@ -283,5 +341,6 @@ const mcpManager = new McpManager();
 
 module.exports = {
   McpManager,
-  mcpManager
+  mcpManager,
+  extractUiWidgetsFromMcpResult
 };

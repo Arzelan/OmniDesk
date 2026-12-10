@@ -241,6 +241,78 @@ function getSessionDetail(sessionId) {
 }
 
 /**
+ * 删除指定消息节点及其后续所有子孙节点（截断式回退），原子重写 JSONL 并精准清理记忆索引
+ */
+function deleteMessageSubtree(sessionId, targetNodeId) {
+  const meta = getSessionMeta(sessionId);
+  if (!meta) throw new Error('会话不存在');
+  const cleanTargetId = String(targetNodeId || '').trim();
+  if (!cleanTargetId) throw new Error('缺少要删除的消息 ID');
+
+  const nodes = readAllNodes(sessionId);
+  const byId = new Map();
+  const childrenByParent = new Map();
+  for (const n of nodes) {
+    byId.set(n.id, n);
+    const pKey = n.parentId || '__root__';
+    if (!childrenByParent.has(pKey)) childrenByParent.set(pKey, []);
+    childrenByParent.get(pKey).push(n.id);
+  }
+
+  const target = byId.get(cleanTargetId);
+  if (!target) throw new Error('目标消息不存在');
+
+  // BFS 收集目标节点及所有后代节点
+  const removedIds = new Set([cleanTargetId]);
+  const queue = [cleanTargetId];
+  while (queue.length) {
+    const cur = queue.shift();
+    const children = childrenByParent.get(cur) || [];
+    for (const cid of children) {
+      if (!removedIds.has(cid)) {
+        removedIds.add(cid);
+        queue.push(cid);
+      }
+    }
+  }
+
+  const remaining = nodes.filter((n) => !removedIds.has(n.id));
+  const remainingIds = new Set(remaining.map((n) => n.id));
+
+  // 原子重写 JSONL 文件，避免写入中断导致会话文件损坏
+  const fp = sessionFilePath(sessionId);
+  const tmp = `${fp}.${process.pid}.${Date.now()}.tmp`;
+  const payload = remaining.length ? remaining.map((n) => JSON.stringify(n)).join('\n') + '\n' : '';
+  fs.writeFileSync(tmp, payload, 'utf8');
+  fs.renameSync(tmp, fp);
+
+  // 计算删除后的活跃叶子节点：未受影响则保持原样，否则回退到被删节点的父节点
+  let nextLeafId = meta.activeLeafId || '';
+  if (!nextLeafId || !remainingIds.has(nextLeafId)) {
+    if (target.parentId && remainingIds.has(target.parentId)) {
+      nextLeafId = target.parentId;
+    } else {
+      nextLeafId = remaining.length ? remaining[remaining.length - 1].id : '';
+    }
+  }
+
+  updateSessionMeta(sessionId, {
+    activeLeafId: nextLeafId,
+    messageCount: remaining.length
+  });
+
+  try {
+    memoryManager.removeSessionMessageDocs(sessionId, Array.from(removedIds));
+  } catch (_) {}
+
+  return {
+    deletedCount: removedIds.size,
+    deletedIds: Array.from(removedIds),
+    detail: getSessionDetail(sessionId)
+  };
+}
+
+/**
  * 切换分支：给定目标节点 ID，自动向下追踪到该分支最新的叶子节点
  */
 function switchBranch(sessionId, targetNodeId) {
@@ -370,6 +442,7 @@ module.exports = {
   updateSessionMeta,
   deleteSession,
   appendMessage,
+  deleteMessageSubtree,
   getSessionDetail,
   switchBranch,
   forkSessionFromNode,

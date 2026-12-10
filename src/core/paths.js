@@ -5,6 +5,7 @@
 
 const fs = require('fs');
 const path = require('path');
+const crypto = require('crypto');
 
 const ROOT_DIR = path.resolve(__dirname, '..', '..');
 const DATA_DIR = path.join(ROOT_DIR, 'data');
@@ -23,6 +24,8 @@ const AI_PATHS = {
   customToolsFile: path.join(AI_DATA_DIR, 'custom-tools.json'),
   emailConfigFile: path.join(AI_DATA_DIR, 'email-config.json'),
   emailStateFile: path.join(AI_DATA_DIR, 'email-state.json'),
+  gatewayConfigFile: path.join(AI_DATA_DIR, 'gateway.json'),
+  channelsConfigFile: path.join(AI_DATA_DIR, 'channels.json'),
   agentsDir: path.join(AI_DATA_DIR, 'agents'),
   skillsDir: path.join(AI_DATA_DIR, 'skills'),
   sessionsDir: path.join(AI_DATA_DIR, 'sessions'),
@@ -48,26 +51,52 @@ const DEFAULT_USER_MD = `# 用户画像 (USER.md)
 `;
 
 /**
- * 原子写入 JSON 文件，防止意外中断导致文件损坏
+ * 原子写入 JSON 文件，防止意外中断与同毫秒并发撞名导致文件损坏
+ * 兼容 Windows 下偶发的 EPERM / EBUSY 短暂重命名重试
  */
 function writeJsonAtomic(filePath, data) {
   const dir = path.dirname(filePath);
   if (!fs.existsSync(dir)) {
     fs.mkdirSync(dir, { recursive: true });
   }
-  const tmpFile = `${filePath}.tmp.${process.pid}.${Date.now()}`;
-  fs.writeFileSync(tmpFile, JSON.stringify(data, null, 2), 'utf8');
-  fs.renameSync(tmpFile, filePath);
+  const suffix = `${process.pid}.${Date.now()}.${crypto.randomBytes(4).toString('hex')}`;
+  const tmpFile = `${filePath}.tmp.${suffix}`;
+  const payload = JSON.stringify(data, null, 2);
+  fs.writeFileSync(tmpFile, payload, 'utf8');
+
+  let lastErr = null;
+  for (let attempt = 0; attempt < 5; attempt++) {
+    try {
+      fs.renameSync(tmpFile, filePath);
+      return;
+    } catch (err) {
+      lastErr = err;
+      const code = err && err.code;
+      if (code !== 'EPERM' && code !== 'EBUSY' && code !== 'EACCES') break;
+      // 同步短暂退避（避免 Windows 杀毒/句柄短暂占用导致重命名失败）
+      const waitUntil = Date.now() + 15 * (attempt + 1);
+      while (Date.now() < waitUntil) {}
+    }
+  }
+  try {
+    if (fs.existsSync(tmpFile)) fs.unlinkSync(tmpFile);
+  } catch (_) {}
+  throw lastErr;
 }
 
 /**
- * 安全读取 JSON 文件，不存在或解析失败时返回默认值
+ * 安全读取 JSON 文件；若文件存在但内容损坏，自动备份为 .corrupt.<ts> 保留现场，绝不静默丢失数据
  */
 function readJsonSafe(filePath, fallback) {
   if (!fs.existsSync(filePath)) return fallback;
   try {
     return JSON.parse(fs.readFileSync(filePath, 'utf8'));
-  } catch (_) {
+  } catch (err) {
+    try {
+      const corruptCopy = `${filePath}.corrupt.${Date.now()}`;
+      fs.copyFileSync(filePath, corruptCopy);
+      console.error(`[OmniDesk] 检测到损坏 JSON 文件，已自动隔离备份至 ${corruptCopy}: ${err.message}`);
+    } catch (_) {}
     return fallback;
   }
 }

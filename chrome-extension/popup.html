@@ -1,0 +1,45 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <title>OmniDesk 剪藏</title>
+  <style>
+    body { width: 360px; margin: 0; padding: 14px; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", sans-serif; font-size: 13px; background: #0f172a; color: #e2e8f0; }
+    h3 { margin: 0 0 10px; font-size: 15px; display: flex; justify-content: space-between; align-items: center; }
+    label { display: block; margin-bottom: 8px; font-size: 12px; color: #94a3b8; }
+    input, textarea { width: 100%; box-sizing: border-box; margin-top: 4px; padding: 7px 9px; border-radius: 6px; border: 1px solid #334155; background: #1e293b; color: #f8fafc; font-size: 12px; }
+    textarea { resize: vertical; min-height: 76px; }
+    .row { display: flex; gap: 8px; align-items: center; }
+    button { cursor: pointer; border: 0; border-radius: 6px; padding: 8px 12px; font-size: 13px; font-weight: 600; background: #6366f1; color: #fff; width: 100%; }
+    button:hover { background: #4f46e5; }
+    button:disabled { opacity: 0.6; cursor: wait; }
+    .status { margin-top: 8px; font-size: 12px; }
+    .ok { color: #34d399; }
+    .err { color: #f87171; }
+    .related { margin-top: 10px; border-top: 1px solid #334155; padding-top: 8px; }
+    .rel-item { padding: 6px 8px; border-radius: 6px; background: #1e293b; margin-top: 6px; font-size: 12px; }
+    .rel-meta { font-size: 11px; color: #94a3b8; margin-top: 2px; }
+    details { margin-bottom: 8px; }
+    summary { cursor: pointer; font-size: 12px; color: #94a3b8; }
+  </style>
+</head>
+<body>
+  <h3>📥 剪藏到 OmniDesk</h3>
+  <details id="cfg-box">
+    <summary>⚙️ 本地服务与 API Key 配置</summary>
+    <div style="margin-top:6px;">
+      <label>OmniDesk 地址<input id="endpoint" value="http://127.0.0.1:3456" /></label>
+      <label>Gateway API Key (sk-omni-...)<input id="apiKey" type="password" placeholder="在 AI 工作台 → AI 网关复制" /></label>
+    </div>
+  </details>
+  <label>标题<input id="title" /></label>
+  <label>来源链接<input id="url" /></label>
+  <label>摘录内容（自动获取当前选中文本）<textarea id="selection"></textarea></label>
+  <label>个人批注（可选）<input id="note" placeholder="记录你的思考或待办..." /></label>
+  <label>标签（空格分隔）<input id="tags" placeholder="例如：AI 架构 灵感" /></label>
+  <button id="btn-clip">📥 保存到随手记 & 关联旧笔记</button>
+  <div id="status" class="status"></div>
+  <div id="related" class="related" style="display:none;"></div>
+  <script src="popup.js"></script>
+</body>
+</html>

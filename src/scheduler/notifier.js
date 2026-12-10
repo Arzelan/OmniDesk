@@ -153,8 +153,58 @@ function sendDesktopNotification(title, body, options = {}) {
  * - 若当前有活跃网页连接（sseClients > 0），交由网页端统一展示，不再重复弹出 Windows 原生 Toast；
  * - 若网页全部关闭（sseClients === 0）且开启了桌面通知，则由 Windows 原生 Toast 兜底触达。
  */
+/**
+ * 规范化主动消息附带的快捷建议动作（最多保留 3 条，兼容字符串或 { label, prompt }）
+ */
+function normalizeSuggestedActions(raw) {
+  if (!Array.isArray(raw)) return [];
+  const out = [];
+  const seen = new Set();
+  for (const entry of raw) {
+    let label = '';
+    let prompt = '';
+    if (typeof entry === 'string') {
+      label = entry.trim();
+      prompt = label;
+    } else if (entry && typeof entry === 'object') {
+      label = String(entry.label || entry.title || entry.text || '').trim();
+      prompt = String(entry.prompt || entry.message || label).trim();
+    }
+    if (!label || !prompt) continue;
+    const shortLabel = label.slice(0, 24);
+    if (seen.has(shortLabel)) continue;
+    seen.add(shortLabel);
+    out.push({ label: shortLabel, prompt: prompt.slice(0, 400) });
+    if (out.length >= 3) break;
+  }
+  return out;
+}
+
+/**
+ * 为未自带 suggestedActions 的历史/普通主动消息生成兜底快捷回复胶囊
+ */
+function buildFallbackSuggestedActions(item = {}) {
+  const title = String(item.title || '').trim();
+  const topic = title ? `关于「${title}」` : '针对你刚才的提醒';
+  return [
+    {
+      label: '▶ 立即按建议帮我做',
+      prompt: `好的，${topic}，请直接按照你刚才的建议帮我落地执行并给出具体方案。`
+    },
+    {
+      label: '✏️ 先聊聊我的具体情况',
+      prompt: `${topic}，我想先补充一下我目前的时间安排和限制条件，你可以先问我 2~3 个关键问题再开始规划。`
+    },
+    {
+      label: '📋 先帮我列成待办清单',
+      prompt: `${topic}，请先帮我整理成 3~5 条按优先级排序的可执行待办步骤。`
+    }
+  ];
+}
+
 function pushInboxMessage(payload = {}) {
   const now = Date.now();
+  const suggestedActions = normalizeSuggestedActions(payload.suggestedActions);
   const item = {
     id: 'inb-' + now.toString(36) + '-' + crypto.randomBytes(3).toString('hex'),
     agentId: String(payload.agentId || 'default'),
@@ -164,6 +214,7 @@ function pushInboxMessage(payload = {}) {
     title: String(payload.title || '小助手主动发起沟通').trim(),
     content: String(payload.content || '').trim(),
     sessionId: String(payload.sessionId || ''),
+    suggestedActions,
     read: false,
     createdAt: now
   };
@@ -200,6 +251,18 @@ function emitInboxUpdated(action, ids = []) {
     unreadCount
   });
   return unreadCount;
+}
+
+function bindInboxSession(id, sessionId) {
+  const list = readInbox();
+  const target = list.find((x) => x.id === id);
+  if (!target) return false;
+  const sid = String(sessionId || '').trim();
+  if (target.sessionId !== sid) {
+    target.sessionId = sid;
+    saveInbox(list);
+  }
+  return true;
 }
 
 function markInboxRead(id) {
@@ -272,7 +335,10 @@ function clearReadInbox() {
 module.exports = {
   listInbox,
   countTodayProactive,
+  normalizeSuggestedActions,
+  buildFallbackSuggestedActions,
   pushInboxMessage,
+  bindInboxSession,
   markInboxRead,
   markInboxBatchRead,
   markAllInboxRead,

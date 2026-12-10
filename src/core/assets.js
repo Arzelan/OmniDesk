@@ -9,6 +9,9 @@ const path = require('path');
 const crypto = require('crypto');
 const { AI_PATHS, ensureAiDirs } = require('./paths');
 const { getAiDb } = require('./db');
+const { isSafeInlineMime } = require('./security');
+
+const MAX_ASSET_BYTES = 50 * 1024 * 1024;
 
 const MIME_TO_EXT = {
   'image/png': '.png',
@@ -32,8 +35,8 @@ const MIME_TO_EXT = {
 };
 
 function guessExt(mimeType, filename = '') {
-  const fromName = filename ? path.extname(filename).toLowerCase() : '';
-  if (fromName && fromName.length <= 8) return fromName;
+  const fromName = filename ? path.extname(String(filename)).toLowerCase() : '';
+  if (fromName && /^\.[a-z0-9]{1,8}$/.test(fromName)) return fromName;
   return MIME_TO_EXT[String(mimeType || '').toLowerCase()] || '.bin';
 }
 
@@ -61,6 +64,9 @@ function toAssetRef(row) {
 function saveAssetFromBuffer(buffer, options = {}) {
   ensureAiDirs();
   const buf = Buffer.isBuffer(buffer) ? buffer : Buffer.from(buffer);
+  if (buf.length > MAX_ASSET_BYTES) {
+    throw new Error(`媒体资产大小超过上限 (${Math.round(MAX_ASSET_BYTES / 1024 / 1024)}MB)`);
+  }
   const mimeType = String(options.mimeType || 'application/octet-stream').trim().toLowerCase();
   const assetId = 'ast-' + Date.now().toString(36) + '-' + crypto.randomBytes(4).toString('hex');
   const ext = guessExt(mimeType, options.filename);
@@ -153,8 +159,13 @@ function serveAssetStream(req, res, assetId) {
     res.end(JSON.stringify({ error: '媒体资产不存在' }));
     return;
   }
+  const rawMime = String(row.mime_type || 'application/octet-stream').trim().toLowerCase();
+  const safeInline = isSafeInlineMime(rawMime);
+  const safeDlName = String(row.filename || `${assetId}.bin`).replace(/[\r\n"\\]/g, '_');
   res.writeHead(200, {
-    'Content-Type': row.mime_type || 'application/octet-stream',
+    'Content-Type': safeInline ? rawMime : 'application/octet-stream',
+    'Content-Disposition': `${safeInline ? 'inline' : 'attachment'}; filename*=UTF-8''${encodeURIComponent(safeDlName)}`,
+    'X-Content-Type-Options': 'nosniff',
     'Content-Length': fs.statSync(row.local_path).size,
     'Cache-Control': 'public, max-age=86400'
   });

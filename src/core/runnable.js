@@ -41,7 +41,7 @@ function renderTemplate(template, scope = {}) {
   };
   const fullScope = { sys, ...scope };
 
-  return template.replace(/\{\{\s*([a-zA-Z0-9_.-]+)\s*\}\}/g, (match, expr) => {
+  return template.replace(/\{\{\s*([\u4e00-\u9fa5a-zA-Z0-9_.-]+)\s*\}\}/g, (match, expr) => {
     const val = getByPath(fullScope, expr);
     if (val === undefined || val === null) return match;
     if (typeof val === 'object') {

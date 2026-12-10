@@ -663,6 +663,13 @@ function startEmailBackgroundJobs(bridge) {
   if (bgTimer.unref) bgTimer.unref();
 }
 
+function stopEmailBackgroundJobs() {
+  if (bgTimer) {
+    clearInterval(bgTimer);
+    bgTimer = null;
+  }
+}
+
 module.exports = {
   EMAIL_PROVIDER_PRESETS,
   getEmailConfigForClient,
@@ -676,5 +683,6 @@ module.exports = {
   sendEmail,
   syncInboundEmailsToMemos,
   checkOverdueRemindersForEmail,
-  startEmailBackgroundJobs
+  startEmailBackgroundJobs,
+  stopEmailBackgroundJobs
 };

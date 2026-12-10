@@ -7,6 +7,7 @@
  * 4. 6 大极简核心原语：ws_list / ws_read / ws_grep / ws_write / ws_edit / ws_exec。
  */
 
+const os = require('os');
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
@@ -17,11 +18,39 @@ const IGNORED_DIRS = new Set([
   '.git', 'node_modules', '.next', 'dist', 'build', '.venv', 'venv', '__pycache__', '.idea', '.vscode'
 ]);
 
+const HOME_DIR = os.homedir ? os.homedir() : '';
 const FORBIDDEN_ROOTS = [
   path.resolve(AI_PATHS.dataDir).toLowerCase(),
+  path.resolve(AI_PATHS.rootDir, '.git').toLowerCase(),
   'c:\\windows\\system32',
-  'c:\\windows\\syswow64'
+  'c:\\windows\\syswow64',
+  ...(HOME_DIR ? [
+    path.resolve(HOME_DIR, '.ssh').toLowerCase(),
+    path.resolve(HOME_DIR, '.aws').toLowerCase(),
+    path.resolve(HOME_DIR, '.gnupg').toLowerCase()
+  ] : [])
 ];
+
+/**
+ * 判断某路径是否命中系统/金库受保护目录（兼容不存在的路径做前缀检查）
+ */
+function isForbiddenPath(targetPath) {
+  const raw = String(targetPath || '').trim();
+  if (!raw) return false;
+  let candidate = path.resolve(raw);
+  try {
+    if (fs.existsSync(candidate)) {
+      candidate = fs.realpathSync(candidate);
+    }
+  } catch (_) {}
+  const lower = candidate.toLowerCase();
+  for (const forb of FORBIDDEN_ROOTS) {
+    if (lower === forb || lower.startsWith(forb + path.sep)) {
+      return true;
+    }
+  }
+  return false;
+}
 
 /**
  * 校验工作区根目录是否合法
@@ -459,6 +488,7 @@ const WORKSPACE_TOOL_SPECS = [
 
 module.exports = {
   WORKSPACE_TOOL_SPECS,
+  isForbiddenPath,
   validateWorkspaceRoot,
   resolveSafePath,
   computeSimpleDiff,

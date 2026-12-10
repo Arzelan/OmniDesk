@@ -1,0 +1,12 @@
+{
+  "manifest_version": 3,
+  "name": "OmniDesk 第二大脑剪藏器",
+  "version": "1.0.0",
+  "description": "一键将网页标题、链接与选中内容剪藏到本地 OmniDesk 随手记，并自动推荐相关历史笔记（Zettelkasten 双链）",
+  "permissions": ["activeTab", "storage", "scripting"],
+  "host_permissions": ["http://127.0.0.1:3456/*", "http://localhost:3456/*"],
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "剪藏到 OmniDesk"
+  }
+}

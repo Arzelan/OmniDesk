@@ -66,7 +66,7 @@ function extractVariables(content) {
   const vars = [];
   const seen = new Set();
   const str = String(content || '');
-  const re = /\{\{\s*([a-zA-Z0-9_.-]+)\s*\}\}/g;
+  const re = /\{\{\s*([\u4e00-\u9fa5a-zA-Z0-9_.-]+)\s*\}\}/g;
   let m;
   while ((m = re.exec(str)) !== null) {
     const key = m[1];

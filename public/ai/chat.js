@@ -8,8 +8,18 @@
 
 import { $, $$, escapeHtml, fetchJson, showToast, fileToDataUrl } from './api.js';
 import { renderMarkdown } from './markdown.js';
+import { ensureWidgetMessageBridge, renderUiWidgetCard, renderMarkdownWithWidgets } from './ui-widget.js';
 
 export function createChatModule({ getModels, getPrompts, getAgents, onSwitchToChat, onRunsChanged, onRequestVaultUnlock }) {
+  ensureWidgetMessageBridge({
+    onFillPrompt: (text) => {
+      const input = $('#chat-input');
+      if (input) {
+        input.value = text;
+        input.focus();
+      }
+    }
+  });
   const state = {
     sessions: [],
     currentSessionId: '',
@@ -66,16 +76,18 @@ export function createChatModule({ getModels, getPrompts, getAgents, onSwitchToC
       .join('');
   }
 
-  async function createNewSession(agentId = '') {
+  async function createNewSession(agentId = '', title = '新对话') {
     const safeArg = typeof agentId === 'string' ? agentId.trim() : '';
     const chosenAgentId = safeArg || $('#chat-agent-select')?.value || 'default';
+    const safeTitle = typeof title === 'string' && title.trim() ? title.trim() : '新对话';
     const res = await fetchJson('/api/ai/sessions', {
       method: 'POST',
-      body: JSON.stringify({ title: '新对话', agentId: chosenAgentId })
+      body: JSON.stringify({ title: safeTitle, agentId: chosenAgentId })
     });
     await loadSessions(false);
     await selectSession(res.session.id);
     onSwitchToChat?.();
+    return res.session;
   }
 
   async function selectSession(sessionId) {
@@ -445,12 +457,15 @@ export function createChatModule({ getModels, getPrompts, getAgents, onSwitchToC
     const argsJson = JSON.stringify(tc.arguments || {}, null, 2);
     const resText = tc.error || tc.resultPreview || '';
     const liveAttr = isLive ? ` data-live-tool-key="${escapeHtml(cid)}"${isOpen ? ' open' : ''}` : '';
+    const widgetsHtml = Array.isArray(tc.uiWidgets) && tc.uiWidgets.length
+      ? tc.uiWidgets.map((w) => renderUiWidgetCard(w)).join('')
+      : '';
     return `<details class="msg-tool-card"${liveAttr}>
       <summary>🔧 工具调用：<code>${escapeHtml(tc.toolName)}</code> · ${stText}</summary>
       <div class="text-xs text-muted" style="margin-top:4px;">参数：</div>
       <pre class="msg-tool-pre mono">${escapeHtml(argsJson)}</pre>
       ${resText ? `<div class="text-xs text-muted" style="margin-top:4px;">结果：</div><pre class="msg-tool-pre mono">${escapeHtml(resText)}</pre>` : ''}
-    </details>`;
+    </details>${widgetsHtml}`;
   }
 
   function renderSingleApprovalCardHtml(ap) {
@@ -493,7 +508,7 @@ export function createChatModule({ getModels, getPrompts, getAgents, onSwitchToC
           return `<details class="msg-thinking" data-live-thinking-key="${tKey}"${openAttr}><summary>💭 思考过程（${b.text.length} 字）</summary><div class="msg-thinking-body">${escapeHtml(b.text)}</div></details>`;
         }
         if (b.type === 'text') {
-          return `<div class="msg-md">${renderMarkdown(b.text)}</div>`;
+          return `<div class="msg-md">${renderMarkdownWithWidgets(b.text, renderMarkdown)}</div>`;
         }
         if (b.type === 'delegation') {
           const dlg = (stream.delegations || []).find((d) => (d.callId || d.subRunId) === b.callId);
@@ -605,7 +620,8 @@ export function createChatModule({ getModels, getPrompts, getAgents, onSwitchToC
     }
 
     box.innerHTML = path
-      .map((m) => {
+      .map((m, mIdx) => {
+        const isLastMsg = mIdx === path.length - 1;
         const isUser = m.role === 'user';
         const roleLabel = isUser ? '你' : (m.modelName || 'AI 助手');
         const branchNav =
@@ -632,7 +648,7 @@ export function createChatModule({ getModels, getPrompts, getAgents, onSwitchToC
                 return `<details class="msg-thinking"><summary>💭 思考过程（${String(b.text || '').length} 字）</summary><div class="msg-thinking-body">${escapeHtml(b.text || '')}</div></details>`;
               }
               if (b.type === 'text') {
-                return `<div class="msg-md">${renderMarkdown(b.text || '')}</div>`;
+                return `<div class="msg-md">${renderMarkdownWithWidgets(b.text || '', renderMarkdown)}</div>`;
               }
               if (b.type === 'delegation') {
                 const dlg = delegations.find((d) => (d.callId || d.subRunId) === b.callId);
@@ -658,7 +674,7 @@ export function createChatModule({ getModels, getPrompts, getAgents, onSwitchToC
             : '';
           const contentHtml = isUser
             ? `<div class="msg-user-text">${escapeHtml(m.content)}</div>`
-            : `<div class="msg-md">${renderMarkdown(m.content)}</div>`;
+            : `<div class="msg-md">${renderMarkdownWithWidgets(m.content, renderMarkdown)}</div>`;
           bodyBlocksHtml = `${reasoningHtml}${toolsHtml}${contentHtml}`;
         }
 
@@ -673,11 +689,38 @@ export function createChatModule({ getModels, getPrompts, getAgents, onSwitchToC
           ? `<button type="button" class="msg-act-btn" data-copy-msg="${escapeHtml(m.id)}">复制</button>
              <button type="button" class="msg-act-btn" data-edit-fork="${escapeHtml(m.id)}" title="修改此提问并从原位置创建会话内新分支">✏️ 编辑并分叉</button>
              <button type="button" class="msg-act-btn" data-regen-user="${escapeHtml(m.id)}" title="基于此消息重新生成新分支">🔄 重生成</button>
-             <button type="button" class="msg-act-btn" data-fork-session="${escapeHtml(m.id)}" title="复制截至此消息的上下文为一条独立新会话">🌿 新建分支会话</button>`
+             <button type="button" class="msg-act-btn" data-fork-session="${escapeHtml(m.id)}" title="复制截至此消息的上下文为一条独立新会话">🌿 新建分支会话</button>
+             <button type="button" class="msg-act-btn" data-del-msg="${escapeHtml(m.id)}" style="color:var(--error);" title="删除此消息及其后续回复">🗑 删除</button>`
           : `<button type="button" class="msg-act-btn" data-copy-msg="${escapeHtml(m.id)}">复制</button>
              <button type="button" class="msg-act-btn" data-tts-msg="${escapeHtml(m.id)}" title="调用 TTS 槽位朗读此回复">🔊 朗读</button>
              ${m.parentId ? `<button type="button" class="msg-act-btn" data-regen-user="${escapeHtml(m.parentId)}" title="创建新分支重新生成">🔄 换一个</button>` : ''}
-             <button type="button" class="msg-act-btn" data-fork-session="${escapeHtml(m.id)}" title="复制截至此消息的上下文为一条独立新会话">🌿 新建分支会话</button>`;
+             <button type="button" class="msg-act-btn" data-fork-session="${escapeHtml(m.id)}" title="复制截至此消息的上下文为一条独立新会话">🌿 新建分支会话</button>
+             <button type="button" class="msg-act-btn" data-del-msg="${escapeHtml(m.id)}" style="color:var(--error);" title="删除此消息及其后续内容">🗑 删除</button>`;
+
+        // 主动提醒或带有 suggestedActions 的最后一条助手消息，展示一键可点的快捷回复胶囊（Quick Reply Chips）
+        let quickRepliesHtml = '';
+        if (!isUser && isLastMsg && !activeStream) {
+          let suggested = Array.isArray(m.meta?.suggestedActions) ? m.meta.suggestedActions : [];
+          if (!suggested.length && String(m.modelName || '').includes('主动发起')) {
+            suggested = [
+              { label: '▶ 立即按建议帮我做', prompt: '好的，请直接按照你刚才的建议帮我落地执行并给出具体方案。' },
+              { label: '✏️ 先聊聊我的具体情况', prompt: '我想先补充一下我目前的时间安排和限制条件，你可以先问我 2~3 个关键问题再开始规划。' },
+              { label: '📋 先帮我列成待办清单', prompt: '请先帮我把这件事拆解成 3~5 条按优先级排序的可执行待办步骤。' }
+            ];
+          }
+          if (suggested.length) {
+            quickRepliesHtml = `
+              <div class="quick-reply-bar">
+                <span class="quick-reply-hint">快捷继续：</span>
+                ${suggested
+                  .map(
+                    (act, idx) =>
+                      `<button type="button" class="quick-reply-chip${idx === 0 ? ' is-primary' : ''}" data-quick-reply="${escapeHtml(act.prompt || act.label || '')}">${escapeHtml(act.label || act.prompt || '')}</button>`
+                  )
+                  .join('')}
+              </div>`;
+          }
+        }
 
         return `
           <article class="chat-msg ${isUser ? 'msg-user' : 'msg-assistant'}" data-msg-id="${escapeHtml(m.id)}">
@@ -689,6 +732,7 @@ export function createChatModule({ getModels, getPrompts, getAgents, onSwitchToC
             </div>
             ${bodyBlocksHtml}
             ${renderAssetsHtml(m.assets)}
+            ${quickRepliesHtml}
             <div class="msg-actions">${actionsHtml}</div>
           </article>
         `;
@@ -1253,11 +1297,204 @@ export function createChatModule({ getModels, getPrompts, getAgents, onSwitchToC
     }
   }
 
-  /* ==================== "/" 提示词 & "@" 协同助手快捷弹窗 ==================== */
+  /* ==================== "/" 提示词 & "@" 协同助手快捷弹窗 + 可视化填空弹窗 ==================== */
+  const PROMPT_VAR_LABELS = {
+    text: '原文内容',
+    code: '代码片段',
+    lang: '语言 / 背景',
+    tone: '语气风格（如：专业简洁、通俗友好）',
+    goal: '你想达成的目标',
+    constraints: '限制条件 / 时间要求',
+    topic: '主题'
+  };
+
+  let activeFillPrompt = null;
+
+  function renderPromptPopupItems(list) {
+    const popup = $('#chat-slash-popup');
+    if (!popup) return;
+    if (!list.length) {
+      popup.classList.add('hidden');
+      return;
+    }
+    popup.classList.remove('hidden');
+    popup.innerHTML = list
+      .map((p) => {
+        const varCount = Array.isArray(p.variables) ? p.variables.length : 0;
+        return `
+        <div class="slash-item" data-slash-prompt="${escapeHtml(p.id)}">
+          <div class="row" style="gap:6px; align-items:center;">
+            <strong>${escapeHtml(p.title)}</strong>
+            ${p.slashCommand ? `<span class="prompt-slash-pill mono">/${escapeHtml(p.slashCommand)}</span>` : ''}
+            ${varCount ? `<span class="prompt-fill-badge">需填 ${varCount} 项</span>` : ''}
+          </div>
+          <div class="text-xs text-muted truncate">${escapeHtml(p.description || p.content)}</div>
+        </div>`;
+      })
+      .join('');
+  }
+
+  function toggleChatPromptsPopup() {
+    const popup = $('#chat-slash-popup');
+    if (!popup) return;
+    const isShowingPrompts = !popup.classList.contains('hidden') && popup.dataset.mode === 'prompts-btn';
+    if (isShowingPrompts) {
+      popup.classList.add('hidden');
+      popup.dataset.mode = '';
+      return;
+    }
+    const list = getPrompts().slice(0, 12);
+    if (!list.length) {
+      showToast('暂无提示词，可前往顶部「提示词」页面新建');
+      return;
+    }
+    popup.dataset.mode = 'prompts-btn';
+    renderPromptPopupItems(list);
+  }
+
+  function renderLocalPromptPreview(content, values) {
+    return String(content || '').replace(/\{\{\s*([\u4e00-\u9fa5a-zA-Z0-9_.-]+)\s*\}\}/g, (match, key) => {
+      const val = values[key];
+      return val !== undefined && String(val).trim() !== '' ? String(val) : match;
+    });
+  }
+
+  function collectFillModalValues() {
+    const values = {};
+    $$('#prompt-fill-fields [data-fill-var]').forEach((el) => {
+      const k = el.dataset.fillVar;
+      if (k && el.value.trim()) values[k] = el.value;
+    });
+    return values;
+  }
+
+  function updateFillModalPreview() {
+    if (!activeFillPrompt) return;
+    const pre = $('#prompt-fill-preview');
+    if (!pre) return;
+    pre.textContent = renderLocalPromptPreview(activeFillPrompt.content, collectFillModalValues());
+  }
+
+  function closePromptFillModal() {
+    activeFillPrompt = null;
+    $('#ai-prompt-fill-modal')?.classList.add('hidden');
+  }
+
+  async function finalizePromptFill(sendImmediately = false) {
+    if (!activeFillPrompt) return;
+    const prompt = activeFillPrompt;
+    const targetVal = $('#prompt-fill-target-session')?.value || '__new__';
+    const values = collectFillModalValues();
+    let finalText = renderLocalPromptPreview(prompt.content, values);
+    if (Object.keys(values).length > 0) {
+      try {
+        const res = await fetchJson(`/api/ai/prompts/${encodeURIComponent(prompt.id)}/render`, {
+          method: 'POST',
+          body: JSON.stringify({ variables: values })
+        });
+        if (res?.rendered) finalText = res.rendered;
+      } catch (_) {}
+    }
+    closePromptFillModal();
+    onSwitchToChat?.();
+
+    let targetSessionId = state.currentSessionId;
+    if (targetVal === '__new__') {
+      const created = await createNewSession('', prompt.title || '新对话');
+      targetSessionId = created?.id || state.currentSessionId;
+    } else if (targetVal && targetVal !== state.currentSessionId) {
+      await selectSession(targetVal);
+      targetSessionId = targetVal;
+    }
+
+    if (sendImmediately) {
+      await sendChat({ contentOverride: finalText, sessionIdOverride: targetSessionId });
+    } else {
+      const input = $('#chat-input');
+      if (input) {
+        input.value = finalText;
+        input.focus();
+      }
+      showToast(targetVal === '__new__' ? '已新建对话并填入提示词，按回车发送' : '已填入对话输入框，可直接修改或按回车发送');
+    }
+  }
+
+  function populateFillTargetSessionSelect(defaultToNew = false) {
+    const sel = $('#prompt-fill-target-session');
+    if (!sel) return;
+    const sessions = Array.isArray(state.sessions) ? state.sessions : [];
+    const curId = state.currentSessionId || '';
+    const curSess = sessions.find((s) => s.id === curId);
+    const otherSessions = sessions.filter((s) => s.id !== curId).slice(0, 20);
+
+    const opts = [
+      `<option value="__new__">✨ 新建独立对话（推荐，不干扰旧话题）</option>`
+    ];
+    if (curSess) {
+      opts.push(
+        `<option value="${escapeHtml(curSess.id)}">💬 当前对话：${escapeHtml(curSess.title || '新对话')}（${curSess.messageCount || 0} 条）</option>`
+      );
+    }
+    for (const s of otherSessions) {
+      opts.push(
+        `<option value="${escapeHtml(s.id)}">现有会话：${escapeHtml(s.title || '新对话')}（${s.messageCount || 0} 条）</option>`
+      );
+    }
+    sel.innerHTML = opts.join('');
+    sel.value = defaultToNew || !curSess ? '__new__' : curSess.id;
+  }
+
+  function openPromptFillModal(prompt, { source = 'chat-input' } = {}) {
+    activeFillPrompt = prompt;
+    const modal = $('#ai-prompt-fill-modal');
+    const fieldsEl = $('#prompt-fill-fields');
+    const previewDetails = $('#prompt-fill-preview-details');
+    if (!modal || !fieldsEl) return;
+
+    const vars = Array.isArray(prompt.variables) ? prompt.variables : [];
+    const hasVars = vars.length > 0;
+
+    $('#prompt-fill-title').textContent = `✨ ${prompt.title || '使用提示词'}`;
+    $('#prompt-fill-desc').textContent = hasVars
+      ? (prompt.description ? `${prompt.description}（按 Ctrl+Enter 可直接发送）` : '选择目标对话并填写下方内容（Ctrl+Enter 直接发送）。')
+      : '请选择要新建对话或发送到现有会话，确认后可直接发送或先填入输入框微调。';
+
+    populateFillTargetSessionSelect(source === 'prompts-page');
+
+    if (hasVars) {
+      fieldsEl.classList.remove('hidden');
+      fieldsEl.innerHTML = vars
+        .map((v, idx) => {
+          const friendly = PROMPT_VAR_LABELS[v] || v;
+          const isLong = /^(text|code|content|原文|内容|代码)/i.test(v);
+          const rows = isLong ? 4 : 2;
+          const labelHtml = friendly !== v ? `${escapeHtml(friendly)} <span class="text-muted mono" style="font-weight:400;">(${escapeHtml(v)})</span>` : escapeHtml(v);
+          return `
+            <div class="prompt-fill-field">
+              <label class="text-xs fw-600" for="pfill-input-${idx}">${labelHtml}</label>
+              <textarea id="pfill-input-${idx}" data-fill-var="${escapeHtml(v)}" rows="${rows}" placeholder="请输入${escapeHtml(friendly)}..."></textarea>
+            </div>`;
+        })
+        .join('');
+      if (previewDetails) previewDetails.open = false;
+    } else {
+      fieldsEl.innerHTML = '';
+      fieldsEl.classList.add('hidden');
+      if (previewDetails) previewDetails.open = true;
+    }
+
+    updateFillModalPreview();
+    modal.classList.remove('hidden');
+    if (hasVars) {
+      setTimeout(() => fieldsEl.querySelector('textarea')?.focus(), 30);
+    }
+  }
+
   function updateSlashPopup() {
     const input = $('#chat-input');
     const popup = $('#chat-slash-popup');
     if (!input || !popup) return;
+    popup.dataset.mode = '';
     const val = input.value;
 
     // 1. 支持在光标处输入 @ 呼出可协作子助手列表
@@ -1303,49 +1540,25 @@ export function createChatModule({ getModels, getPrompts, getAgents, onSwitchToC
       (p.title || '').toLowerCase().includes(q)
     ).slice(0, 8);
 
-    if (!list.length) {
-      popup.classList.add('hidden');
-      return;
-    }
-    popup.classList.remove('hidden');
-    popup.innerHTML = list
-      .map(
-        (p) => `
-        <div class="slash-item" data-slash-prompt="${escapeHtml(p.id)}">
-          <div class="row" style="gap:6px;">
-            <strong>${escapeHtml(p.title)}</strong>
-            ${p.slashCommand ? `<span class="prompt-slash-pill mono">/${escapeHtml(p.slashCommand)}</span>` : ''}
-          </div>
-          <div class="text-xs text-muted truncate">${escapeHtml(p.description || p.content)}</div>
-        </div>`
-      )
-      .join('');
+    renderPromptPopupItems(list);
   }
 
-  async function applyPromptToInput(prompt) {
-    let finalText = prompt.content;
-    if (Array.isArray(prompt.variables) && prompt.variables.length > 0) {
-      const values = {};
-      for (const v of prompt.variables) {
-        const entered = window.prompt(`请填写模板变量 {{${v}}}（留空则保留占位符）：`, '');
-        if (entered === null) return; // 用户取消
-        if (entered.trim()) values[v] = entered;
-      }
-      try {
-        const res = await fetchJson(`/api/ai/prompts/${encodeURIComponent(prompt.id)}/render`, {
-          method: 'POST',
-          body: JSON.stringify({ variables: values })
-        });
-        finalText = res.rendered;
-      } catch (_) {}
+  async function applyPromptToInput(prompt, { source = 'chat-input' } = {}) {
+    $('#chat-slash-popup')?.classList.add('hidden');
+    const hasVars = Array.isArray(prompt.variables) && prompt.variables.length > 0;
+    // 从提示词页面点「使用」时始终弹出目标选择（默认新建独立对话，避免误发到无关旧会话）；
+    // 在对话页内部通过 / 或按钮呼出且无变量时，直接填入当前输入框
+    if (hasVars || source === 'prompts-page') {
+      openPromptFillModal(prompt, { source });
+      return;
     }
     const input = $('#chat-input');
     if (input) {
-      input.value = finalText;
+      input.value = prompt.content || '';
       input.focus();
     }
-    $('#chat-slash-popup')?.classList.add('hidden');
     onSwitchToChat?.();
+    showToast('已填入提示词，按回车发送或继续补充');
   }
 
   /* ==================== 事件绑定 ==================== */
@@ -1570,6 +1783,20 @@ export function createChatModule({ getModels, getPrompts, getAgents, onSwitchToC
     });
 
     $('#btn-chat-stt')?.addEventListener('click', toggleVoiceRecord);
+    $('#btn-chat-prompts')?.addEventListener('click', toggleChatPromptsPopup);
+    $('#btn-prompt-fill-close')?.addEventListener('click', closePromptFillModal);
+    $('#btn-prompt-fill-insert')?.addEventListener('click', () => finalizePromptFill(false));
+    $('#btn-prompt-fill-send')?.addEventListener('click', () => finalizePromptFill(true));
+    $('#prompt-fill-fields')?.addEventListener('input', updateFillModalPreview);
+    $('#prompt-fill-fields')?.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
+        e.preventDefault();
+        finalizePromptFill(true);
+      }
+    });
+    $('#ai-prompt-fill-modal')?.addEventListener('click', (e) => {
+      if (e.target === e.currentTarget) closePromptFillModal();
+    });
     $('#btn-tts-pause')?.addEventListener('click', toggleTtsPause);
     $('#btn-tts-stop')?.addEventListener('click', () => {
       stopTtsPlayback();
@@ -1729,6 +1956,46 @@ export function createChatModule({ getModels, getPrompts, getAgents, onSwitchToC
         }
         return;
       }
+      const quickReplyBtn = e.target.closest('[data-quick-reply]');
+      if (quickReplyBtn) {
+        const promptText = (quickReplyBtn.dataset.quickReply || '').trim();
+        if (promptText) {
+          sendChat({ contentOverride: promptText });
+        }
+        return;
+      }
+      const delMsgBtn = e.target.closest('[data-del-msg]');
+      if (delMsgBtn && state.currentSessionId) {
+        if (state.activeStreams.has(state.currentSessionId)) {
+          showToast('当前会话正在生成中，请先停止生成再删除消息');
+          return;
+        }
+        const msgId = delMsgBtn.dataset.delMsg;
+        const path = state.currentDetail?.activePath || [];
+        const idx = path.findIndex((m) => m.id === msgId);
+        const followCount = idx >= 0 ? path.length - 1 - idx : 0;
+        const confirmText = followCount > 0
+          ? `确定删除此消息及其后的 ${followCount} 条后续内容吗？（删除后不可恢复）`
+          : '确定删除这条消息吗？（删除后不可恢复）';
+        if (!confirm(confirmText)) return;
+        try {
+          const res = await fetchJson(`/api/ai/sessions/${encodeURIComponent(state.currentSessionId)}/messages/${encodeURIComponent(msgId)}`, {
+            method: 'DELETE'
+          });
+          state.currentDetail = {
+            meta: res.meta,
+            activeLeafId: res.activeLeafId,
+            activePath: res.activePath || [],
+            totalNodes: res.totalNodes || 0
+          };
+          renderMessages();
+          await loadSessions(false);
+          showToast(`🗑 已删除 ${res.deletedCount || 1} 条消息`);
+        } catch (err) {
+          showToast(`删除失败：${err.message}`);
+        }
+        return;
+      }
       const regenBtn = e.target.closest('[data-regen-user]');
       if (regenBtn) {
         sendChat({ regenerateFromNodeId: regenBtn.dataset.regenUser });
@@ -1741,6 +2008,9 @@ export function createChatModule({ getModels, getPrompts, getAgents, onSwitchToC
   return {
     loadSessions,
     createNewSession,
+    selectSession,
+    sendChat,
+    getCurrentMessages: () => state.currentDetail?.activePath || [],
     syncChatAgentSelect,
     syncChatModelSelect,
     applyPromptToInput,

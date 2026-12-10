@@ -12,6 +12,7 @@ import { createMemorySkillsModule } from './memory-skills.js';
 import { createEmailModule } from './email.js';
 import { createWorkflowsModule } from './workflows.js';
 import { createPixelOfficeModule } from './pixel-office.js';
+import { createGatewayModule } from './gateway.js';
 
 const state = {
   status: null,
@@ -52,6 +53,7 @@ function switchView(target) {
   if (target === 'agents') agentsMod.loadAgents();
   if (target === 'mcp') mcpToolsMod.loadAll();
   if (target === 'email') emailMod.loadConfig();
+  if (target === 'gateway') gatewayMod.loadAll();
   if (target === 'workflows') workflowsMod.loadAll();
   if (target === 'office') pixelOfficeMod.start();
   else pixelOfficeMod.stop();
@@ -563,7 +565,8 @@ function renderInboxList() {
             <div class="row" style="gap:5px; flex-shrink:0; flex-wrap:wrap;">
               ${!it.read ? `<button type="button" class="btn btn-outline btn-xs" data-inbox-read="${escapeHtml(it.id)}" title="标为已读并同步消除小宠物提醒">✓ 已读</button>` : ''}
               ${isLong && it.read ? `<button type="button" class="btn btn-outline btn-xs" data-inbox-toggle="${escapeHtml(it.id)}">${expanded ? '收起' : '展开全文'}</button>` : ''}
-              <button type="button" class="btn btn-primary btn-xs" data-inbox-chat="${escapeHtml(it.id)}">💬 接着聊</button>
+              <button type="button" class="btn btn-primary btn-xs" data-inbox-run="${escapeHtml(it.id)}" title="进入对话并立即让小助手按建议开始执行">▶ 立即帮我办</button>
+              <button type="button" class="btn btn-outline btn-xs" data-inbox-chat="${escapeHtml(it.id)}" title="进入对话，先自己补充要求或选择快捷回复">💬 接着聊</button>
               <button type="button" class="btn btn-outline btn-xs" data-inbox-del="${escapeHtml(it.id)}" style="color:var(--error);">删</button>
             </div>
           </div>
@@ -671,7 +674,7 @@ async function saveUserMd() {
 
 // 初始化业务子模块
 const promptsMod = createPromptsModule({
-  onUseInChat: (prompt) => chatMod.applyPromptToInput(prompt)
+  onUseInChat: (prompt) => chatMod.applyPromptToInput(prompt, { source: 'prompts-page' })
 });
 
 const agentsMod = createAgentsModule({
@@ -718,6 +721,10 @@ const emailMod = createEmailModule({
 const workflowsMod = createWorkflowsModule({
   onStatusChanged: () => loadStatusAndModels(),
   ensureVaultUnlocked: (reason) => openVaultUnlockModal(reason)
+});
+
+const gatewayMod = createGatewayModule({
+  getModels: () => state.models
 });
 
 const pixelOfficeMod = createPixelOfficeModule({
@@ -834,18 +841,31 @@ $('#ai-inbox-list')?.addEventListener('click', async (e) => {
     renderInboxList();
     return;
   }
+  const runBtn = e.target.closest('[data-inbox-run]');
   const chatBtn = e.target.closest('[data-inbox-chat]');
-  if (chatBtn) {
-    const res = await fetchJson(`/api/ai/inbox/${encodeURIComponent(chatBtn.dataset.inboxChat)}/open-chat`, { method: 'POST' });
+  if (runBtn || chatBtn) {
+    const inboxId = (runBtn || chatBtn).dataset[runBtn ? 'inboxRun' : 'inboxChat'];
+    const autoRun = Boolean(runBtn);
+    const res = await fetchJson(`/api/ai/inbox/${encodeURIComponent(inboxId)}/open-chat`, { method: 'POST' });
     $('#ai-inbox-modal')?.classList.add('hidden');
     await loadInbox();
     await chatMod.loadSessions(false);
     if (res.session?.id) {
-      await fetchJson(`/api/ai/sessions/${encodeURIComponent(res.session.id)}`);
-      // 切换到该新会话继续聊
       switchView('chat');
-      const item = document.querySelector(`.session-item[data-id="${res.session.id}"]`);
-      if (item) item.click();
+      await chatMod.selectSession(res.session.id);
+      if (autoRun) {
+        // 如果会话里还没有用户回复，立即触发 AI 落实建议；若已经聊过则直接回到原会话
+        const hasUserMsg = (chatMod.getCurrentMessages?.() || []).some((m) => m.role === 'user');
+        if (!hasUserMsg && res.autoPrompt) {
+          chatMod.sendChat({ contentOverride: res.autoPrompt, sessionIdOverride: res.session.id });
+        } else {
+          showToast('已回到该提醒关联的对话');
+          $('#chat-input')?.focus();
+        }
+      } else {
+        if (res.reused) showToast('已回到该提醒关联的对话');
+        $('#chat-input')?.focus();
+      }
     }
     return;
   }
